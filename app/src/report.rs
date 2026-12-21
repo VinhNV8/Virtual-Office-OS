@@ -206,6 +206,18 @@ fn runs_line(s: &Stats) -> String {
     if bad.is_empty() { format!("{}", s.runs) } else { format!("{} (không ổn: {})", s.runs, bad.join(", ")) }
 }
 
+/// G9.5: "Phòng: N tin, M chủ đề mới, K chờ CEO, X task phát sinh" trong khoảng ngày (K tính tại lúc viết).
+pub fn room_line(o: &Office, from: NaiveDate, to: NaiveDate) -> String {
+    let (f, t) = (from.format("%Y-%m-%d").to_string(), to.format("%Y-%m-%d").to_string());
+    let inr = |ts: &str| { let d = day(ts); d >= f.as_str() && d <= t.as_str() };
+    let n = o.messages.iter().filter(|m| inr(&m.ts)).count();
+    let ths = crate::room::threads(o);
+    let opened = ths.iter().filter(|th| inr(&th.opened)).count();
+    let ceo = ths.iter().filter(|th| !th.closed && th.waiting_on.iter().any(|w| w == "ceo")).count();
+    let spawned: usize = o.messages.iter().filter(|m| inr(&m.ts)).map(|m| m.new_tasks.len()).sum();
+    format!("Phòng: {n} tin, {opened} chủ đề mới, {ceo} chờ CEO, {spawned} task phát sinh")
+}
+
 fn header(out: &mut String, title: &str, now: NaiveDateTime, cfg: &Config) {
     let _ = writeln!(out, "# {title}\n");
     let _ = writeln!(
@@ -233,6 +245,7 @@ pub fn daily(o: &Office, cfg: &Config, d: NaiveDate, now: NaiveDateTime) -> Stri
     let _ = writeln!(out, "- Task mới tạo: {}", s.new_tasks);
     let _ = writeln!(out, "- Yêu cầu mới: {}", s.new_reqs);
     let _ = writeln!(out, "- Lần chạy agent: {}", runs_line(&s));
+    let _ = writeln!(out, "- {}", room_line(o, d, d));
 
     projects_section(o, &mut out);
 
@@ -288,6 +301,7 @@ pub fn weekly(o: &Office, cfg: &Config, d: NaiveDate, now: NaiveDateTime) -> Str
     row(&mut out, "Lần chạy agent", s.runs as u64, p.runs as u64, false);
     row(&mut out, "Lần chạy không ổn", s.runs_bad.values().sum::<usize>() as u64, p.runs_bad.values().sum::<usize>() as u64, false);
     row(&mut out, "Token", s.tokens, p.tokens, true);
+    let _ = writeln!(out, "\n{}", room_line(o, from, d.min(end)));
     if !s.done.is_empty() {
         let _ = writeln!(out, "\nToken trung bình mỗi task xong: {}", fmt_n(s.tokens / s.done.len() as u64));
     }

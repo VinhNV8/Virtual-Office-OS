@@ -64,6 +64,9 @@
     <span class="muted">+ {{ cache_today }} đọc từ cache</span>
   </a>
 </section>
+{% if waiting > 0 || nav.room_ceo > 0 %}
+<div class="flash" role="status"><a href="/room?state=ceo">Phòng dự án</a>: {{ nav.room_ceo }} chủ đề chờ CEO trả lời · {{ waiting }} việc chờ đồng nghiệp.</div>
+{% endif %}
 
 <div class="grid2">
   <section class="card">

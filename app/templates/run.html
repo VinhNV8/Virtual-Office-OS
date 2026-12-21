@@ -43,4 +43,5 @@
     <div class="prop-b"><span class="muted small">File</span><a href="{{ log_href }}"><code class="small">{{ id }}.log</code></a>{% if !json_href.is_empty() %}<a href="{{ json_href }}"><code class="small">{{ id }}.json</code></a>{% endif %}</div>
   </aside>
 </div>
+{% if !room.is_empty() %}<div class="mt16">{{ room|safe }}</div>{% endif %}
 {% endblock %}

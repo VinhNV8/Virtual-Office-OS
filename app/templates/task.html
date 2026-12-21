@@ -23,6 +23,7 @@
     </div>
 
     {% if tab == "overview" %}
+    {{ room|safe }}
       {% for s in sections %}
       <section class="card pad">
         {% if !s.title.is_empty() %}<h2>{% if s.title == "Acceptance Criteria" %}Tiêu chí nghiệm thu <span class="muted small">· đạt {{ criteria }} · Reviewer chấm theo danh sách này</span>{% else %}{{ s.title }}{% endif %}</h2>{% endif %}

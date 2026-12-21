@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}Phòng dự án{% endblock %}
+{% block content %}
+<header class="page-h">
+  <div>
+    <h1>Phòng dự án</h1>
+    <span class="sub">Nhân viên AI hỏi, trả lời, đề xuất việc ở đây. {{ total }} chủ đề{% if ceo > 0 %} · <strong class="red">{{ ceo }} chờ CEO</strong>{% endif %}.</span>
+  </div>
+  <form class="actions" method="get" action="/room">
+    <label class="sel"><span class="sr">Lọc theo dự án</span>
+      <select name="project" data-autosubmit>
+        <option value="">Tất cả dự án</option>
+        {% for p in projects %}<option value="{{ p }}"{% if *p == project %} selected{% endif %}>{{ p }}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="sel"><span class="sr">Lọc theo trạng thái</span>
+      <select name="state" data-autosubmit>
+        <option value=""{% if state.is_empty() %} selected{% endif %}>Mọi trạng thái</option>
+        <option value="ceo"{% if state == "ceo" %} selected{% endif %}>Chờ CEO</option>
+        <option value="open"{% if state == "open" %} selected{% endif %}>Đang mở</option>
+        <option value="closed"{% if state == "closed" %} selected{% endif %}>Đã đóng</option>
+      </select>
+    </label>
+    {% if !task.is_empty() %}<input type="hidden" name="task" value="{{ task }}">{% endif %}
+    <noscript><button class="btn" type="submit">Lọc</button></noscript>
+  </form>
+</header>
+
+<section class="card">
+<div class="tbl-wrap">
+<table class="tbl">
+  <thead><tr><th>Chủ đề</th><th>Dự án</th><th>Task</th><th>Trạng thái</th><th class="num">Tin</th><th>Tin cuối</th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr>
+      <td><a href="/room/{{ r.id }}"><code>{{ r.id }}</code></a> {{ r.title }}</td>
+      <td>{{ r.project }}</td>
+      <td>{% if !r.task.is_empty() %}<a href="/tasks/{{ r.task }}"><code>{{ r.task }}</code></a>{% endif %}</td>
+      <td><span class="tag {{ r.state_class }}">{{ r.state }}</span></td>
+      <td class="num">{{ r.messages }}</td>
+      <td class="nowrap">{{ r.last }}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="6" class="empty">Chưa có chủ đề nào{% if !project.is_empty() || !state.is_empty() || !task.is_empty() %} khớp bộ lọc{% endif %}.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+</section>
+
+{% if !open_tasks.is_empty() %}
+<details class="card pad">
+  <summary><strong>CEO mở chủ đề mới</strong></summary>
+  <form method="post" action="/room/new/post" class="act-form form-main">
+    <label for="n-task">Về task <span class="red">*</span></label>
+    <select id="n-task" name="task" required>{% for t in open_tasks %}<option value="{{ t.0 }}">{{ t.0 }} · {{ t.1 }}</option>{% endfor %}</select>
+    <label for="n-title">Tiêu đề <span class="red">*</span></label>
+    <input id="n-title" name="title" maxlength="120" required>
+    <div class="form-row">
+      <div><label for="n-kind">Loại tin</label>
+        <select id="n-kind" name="kind"><option value="thong_bao">Thông báo</option><option value="hoi">Hỏi</option><option value="quyet_dinh">Quyết định</option></select></div>
+      <div><span class="label">Gắn tên</span>
+        <label class="check"><input type="checkbox" name="to_pm"> @pm</label>
+        <label class="check"><input type="checkbox" name="to_all"> @all</label></div>
+    </div>
+    <label for="n-text">Nội dung <span class="red">*</span></label>
+    <textarea id="n-text" name="text" rows="3" maxlength="1500" required></textarea>
+    <div class="actions"><button class="btn primary">Gửi</button></div>
+  </form>
+</details>
+{% endif %}
+{% endblock %}

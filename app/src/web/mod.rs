@@ -5,6 +5,7 @@
 mod data;
 pub mod fmt;
 mod pages;
+mod room;
 
 use crate::config::{Config, Workers};
 use crate::dispatcher;
@@ -658,6 +659,10 @@ pub fn router(state: AppState) -> Router {
         .route("/requests/{id}/plan", post(plan_post))
         .route("/tasks/{id}/action", post(task_post))
         .route("/tasks/{id}/run", post(run_post))
+        .route("/tasks/{id}/skip", post(room::skip))
+        .route("/room", get(room::list_get))
+        .route("/room/{id}", get(room::thread_get))
+        .route("/room/{id}/post", post(room::post))
         .route("/requests/{id}/run", post(run_post))
         .route("/runs/{id}", get(run_page))
         .route("/runs/{id}/stop", post(stop_post))

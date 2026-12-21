@@ -43,6 +43,8 @@ pub struct Nav {
     pub office_jam: usize,
     /// Số việc chạy cùng lúc (cố định hoặc tự điều chỉnh)
     pub disp_workers: String,
+    /// G9.5: số chủ đề trong phòng dự án đang chờ CEO trả lời
+    pub room_ceo: usize,
 }
 
 impl Nav {
@@ -180,6 +182,7 @@ impl Ctx {
             disp_workers: String::new(),
             office_on: false,
             office_jam: 0,
+            room_ceo: super::room::ceo_waiting(&self.c),
         }
         .with_dispatcher(&self.s)
         .with_flash(self.s.take_flash())
@@ -197,6 +200,11 @@ impl Ctx {
             .filter(|r| ids.contains(&r.task_id.as_str()))
             .fold((0, 0), |(a, b), r| (a + r.fresh_tokens(), b + r.cache_read_tokens))
     }
+}
+
+/// Thanh bên cho trang ngoài file này (G9.5 phòng dự án).
+pub(super) fn nav_for(s: &AppState, active: &'static str) -> Result<Nav> {
+    Ok(Ctx::load(s)?.nav(active))
 }
 
 pub fn file_href(path: &str) -> String {
@@ -495,6 +503,8 @@ struct DashboardPage {
     decisions: Vec<DecisionItem>,
     doing: Vec<QueueItem>,
     review: usize,
+    /// G9.5: task chờ đồng nghiệp trả lời
+    waiting: usize,
     blocked: usize,
     blocked_hint: String,
     done_week: usize,
@@ -566,6 +576,7 @@ pub fn dashboard(s: &AppState) -> R {
         summary: format!("{active} dự án đang chạy · {working} task đang làm · {} việc cần bạn quyết định", decisions.len()),
         doing: queue_items(c.tasks.iter().filter(|t| t.status == "doing")),
         review: c.tasks.iter().filter(|t| t.status == "review").count(),
+        waiting: c.tasks.iter().filter(|t| t.status == "waiting").count(),
         blocked: blocked.len(),
         blocked_hint: blocked.first().map(|t| format!("{} · {}", t.id, t.blocked_reason)).unwrap_or_else(|| "Không có task nào bị chặn".into()),
         done_week,
@@ -870,6 +881,8 @@ struct TaskPage {
     events: Vec<EventItem>,
     runs: Vec<RunItem>,
     raw: String,
+    /// G9.5: phần Phòng dự án (HTML dựng sẵn, rỗng nếu không có)
+    room: String,
     deps: Vec<DepItem>,
     dependents: Vec<DepItem>,
     used: String,
@@ -988,6 +1001,7 @@ pub fn task(s: &AppState, id: &str, tab: &str) -> Result<Option<askama::Result<S
         outputs,
         events: event_items(&c, data::events(&c.c, &[id], 500)?),
         runs: run_items(&c, c.runs_all.iter().filter(|r| r.task_id == id)),
+        room: super::room::task_panel(&c.c, &t.id, &t.status),
         raw,
         deps: t.depends_on.iter().map(|d| dep_item(&c, d)).collect(),
         dependents: c.tasks.iter().filter(|x| x.depends_on.iter().any(|d| d == id)).map(|x| dep_item(&c, &x.id)).collect(),
@@ -1695,6 +1709,8 @@ struct RunPage {
     changed: Vec<String>,
     reverted: Vec<String>,
     violations: Vec<String>,
+    /// G9.5: tin nhắn của lần chạy trong phòng dự án (HTML dựng sẵn)
+    room: String,
     tokens: String,
     cache: String,
     dur: String,
@@ -1773,6 +1789,7 @@ pub fn run(s: &AppState, id: &str) -> Result<Option<askama::Result<String>>> {
         changed: str_list(&json["changed"]),
         reverted: str_list(&json["reverted"]),
         violations: str_list(&json["violations"]),
+        room: super::room::run_panel(&c.c, id),
         tokens: row.map(|r| fmt::tok(r.fresh_tokens())).unwrap_or_default(),
         cache: row.map(|r| fmt::tok(r.cache_read_tokens)).unwrap_or_default(),
         dur: row.map(|r| fmt::dur(r.duration_ms)).unwrap_or_default(),

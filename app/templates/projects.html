@@ -23,7 +23,7 @@
     <section class="card pad">
       <div class="row between"><h2 class="h-big"><code class="id">{{ cur.p.id }}</code>{{ cur.p.title }}</h2><span class="tag {{ cur.p.status_class }}">{{ cur.p.status_label }}</span></div>
       <p><strong>Mục tiêu:</strong> {{ cur.goal }}</p>
-      <p class="small muted">Từ yêu cầu {% if !cur.request_href.is_empty() %}<a href="{{ cur.request_href }}">{{ cur.request_id }}</a>{% else %}{{ cur.request_id }}{% endif %} · <a href="{{ cur.path_href }}">project.md</a> · <a href="/board?project={{ cur.p.id }}">Xem trên bảng</a></p>
+      <p class="small muted">Từ yêu cầu {% if !cur.request_href.is_empty() %}<a href="{{ cur.request_href }}">{{ cur.request_id }}</a>{% else %}{{ cur.request_id }}{% endif %} · <a href="{{ cur.path_href }}">project.md</a> · <a href="/board?project={{ cur.p.id }}">Xem trên bảng</a> · <a href="/room?project={{ cur.p.id }}">Phòng dự án</a></p>
       <div class="metrics">
         <div><span class="muted small">Tiến độ</span><b>{{ cur.p.pct }}%</b><span class="small muted">{{ cur.p.done }}/{{ cur.p.total }} task xong</span></div>
         <div><span class="muted small">Token đã dùng</span><b>{{ cur.used }}</b><span class="small muted">/ {{ cur.budget }} ngân sách ({{ cur.used_pct }}%)</span></div>

@@ -448,3 +448,69 @@ impl Ceo {
         }
     }
 }
+
+// ---------- Phòng dự án (G9.5) ----------
+
+impl Ceo {
+    /// CEO nhắn trong phòng dự án: kiểm tra như agent (trừ trần, `seen`, `fallback`), ghi `room/ceo-<tháng>.jsonl`.
+    /// Tin của CEO trả lời thay mọi câu hỏi trước đó trong chủ đề: task đang chờ hết chủ đề chặn thì về `todo` ngay.
+    pub fn room_post(&self, input: &crate::room::PostInput) -> Result<Change> {
+        let o = self.load();
+        let cfg = o.config.as_ref().map(|c| c.room.clone()).unwrap_or_default();
+        let me = crate::room::Poster::ceo(self.now);
+        let m = crate::room::check_post(&o, &cfg, &me, input, self.now).map_err(|e| anyhow::anyhow!(e))?;
+        let rel = me.journal(self.now);
+        crate::room::append(&self.root, &rel, &m).with_context(|| format!("không ghi được {rel}"))?;
+        let mut files = vec![rel];
+        let released = crate::runner::release_waiting(&self.root, "", self.now)?;
+        let ids: Vec<String> = released.iter().filter_map(|p| p.rsplit('/').next()).map(|f| f.trim_end_matches(".md").to_string()).collect();
+        files.extend(released);
+        let mut flash = format!("Đã nhắn vào {}.", m.thread);
+        if !ids.is_empty() {
+            flash.push_str(&format!(" {} hết chờ, Dispatcher sẽ giao lại.", ids.join(", ")));
+        }
+        Ok(Change { files, subject: format!("ceo: nhắn {}", m.thread), body: one_line(&m.text).chars().take(200).collect(), flash })
+    }
+
+    /// Nút "Bỏ qua, làm theo phương án mặc định" của task `waiting`: CEO chốt (`quyet_dinh`) từng chủ đề đang chặn task,
+    /// người hỏi làm theo `fallback` của mình. Không còn chủ đề nào chặn thì chỉ trả task về `todo`.
+    pub fn skip_wait(&self, id: &str, note: &str) -> Result<Change> {
+        let o = self.load();
+        let t = find_task(&o, id)?;
+        if t.status != TaskStatus::Waiting {
+            bail!("{id} không ở trạng thái Chờ đồng nghiệp.");
+        }
+        let all = crate::room::threads(&o);
+        let blocking: Vec<String> = crate::room::blocking(&all, id).iter().map(|t| t.id.clone()).collect();
+        let me = crate::room::Poster::ceo(self.now);
+        let rel = me.journal(self.now);
+        let n = one_line(note);
+        let mut files = vec![];
+        for th in &blocking {
+            let text = if n.is_empty() { format!("CEO: bỏ qua, {id} làm theo phương án mặc định (fallback).") } else { format!("CEO: bỏ qua, {id} làm theo phương án mặc định (fallback). {n}") };
+            let input = crate::room::PostInput { thread: th.clone(), kind: "quyet_dinh".into(), to: vec![id.to_string()], text, ..Default::default() };
+            let cur = self.load();
+            let cfg = cur.config.as_ref().map(|c| c.room.clone()).unwrap_or_default();
+            let m = crate::room::check_post(&cur, &cfg, &me, &input, self.now).map_err(|e| anyhow::anyhow!(e))?;
+            crate::room::append(&self.root, &rel, &m).with_context(|| format!("không ghi được {rel}"))?;
+            if !files.contains(&rel) {
+                files.push(rel.clone());
+            }
+        }
+        let mut released = crate::runner::release_waiting(&self.root, "", self.now)?;
+        if !released.contains(&t.path) {
+            // Không còn câu hỏi nào (cảnh báo `waiting` lẻ): trả thẳng về `todo`
+            let mut p = Pending::default();
+            self.edit(&mut p, &t.path, &[("status", "todo".into())], &format!("Bỏ qua chờ trả lời, trả về Cần làm{}", if n.is_empty() { String::new() } else { format!(": {n}") }))?;
+            released.extend(self.commit(p, String::new(), String::new(), String::new())?.files);
+        }
+        files.extend(released);
+        let what = if blocking.is_empty() { String::new() } else { format!(" (chốt {})", blocking.join(", ")) };
+        Ok(Change {
+            files,
+            subject: format!("ceo: bỏ qua chờ trả lời {id}{what}"),
+            body: n.clone(),
+            flash: format!("{id} làm theo phương án mặc định, Dispatcher sẽ giao lại{what}."),
+        })
+    }
+}

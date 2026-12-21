@@ -1,6 +1,6 @@
 # G9 · Phòng dự án: nhân viên AI trao đổi như một team
 
-> Trạng thái: **CEO đã duyệt** (21/12/2026): cách B, đồng ý mọi đề xuất Q2–Q8 ở mục 15. **G9.0 xong** (mục 18). **G9.1 xong** (mục 19). **G9.2 xong** (mục 20). **G9.3 xong** (mục 21). **G9.4 xong** (mục 22).
+> Trạng thái: **CEO đã duyệt** (21/12/2026): cách B, đồng ý mọi đề xuất Q2–Q8 ở mục 15. **G9.0 xong** (mục 18). **G9.1 xong** (mục 19). **G9.2 xong** (mục 20). **G9.3 xong** (mục 21). **G9.4 xong** (mục 22). **G9.5 xong** (mục 23).
 > Nối tiếp [PLAN.md](../PLAN.md) (G0–G8). Khi duyệt xong: thêm mục G9 vào PLAN.md, ghi các quyết định ở mục 10 vào `office/memory/decisions.md`.
 >
 > Lần 1 → lần 2: bỏ cách "hỏi đáp ghi trong file task". Thay bằng **phòng dự án**: agent nhắn qua **công cụ** (MCP server của `vo`), tin nhắn lưu ở **nhật ký ghi thêm + SQLite** (CEO chọn cách B). Thêm việc phát sinh, họp đứng tự động.
@@ -552,3 +552,19 @@ Chưa commit. `office/` có thay đổi ở 6 file luật (agent dùng ngay ở 
 - Lượt `/reply` của PM khoá cả thư mục task của dự án, nên chờ các lần `/work` cùng dự án đang chạy (ngắn, chấp nhận được).
 
 **Chạy thử với claude thật** (PM dùng haiku, bản sao office/, `real_claude_pm_spawns_a_task`): T-0017 đề xuất làm ảnh minh hoạ. PM thấy ảnh nằm ngoài "Phạm vi" của P-005, tự tạo T-0018 (`designer`/`marketing`, 100000 token) ở trạng thái `blocked` "Chờ CEO duyệt…", gửi `quyet_dinh` có `new_tasks: [T-0018]` cho T-0017 và `@ceo`. Không vi phạm; Rust nối `depends_on: [T-0018]` cho T-0017; office không lỗi.
+
+## 23. Kết quả G9.5 (21/12/2026)
+
+| Phần | Đã làm |
+|---|---|
+| `app/src/ops.rs` | `room_post`: CEO nhắn (luật chung `check_post`, người gửi `ceo`), ghi `room/ceo-YYYY-MM.jsonl`, rồi `release_waiting`; commit `ceo: nhắn TH-…`. `skip_wait`: nút **Bỏ qua** của task `waiting`: CEO gửi `quyet_dinh` vào từng chủ đề đang chặn task ("làm theo phương án mặc định (fallback)" + ghi chú), chủ đề đóng, task về `todo`. Không còn chủ đề nào chặn thì chỉ đổi `todo`. Commit `ceo: bỏ qua chờ trả lời T-… (chốt TH-…)` |
+| `app/src/web/room.rs` (mới) | `/room`: danh sách chủ đề, lọc dự án / trạng thái (chờ CEO, đang mở, đã đóng) / task (`?task=`), form "CEO mở chủ đề mới". `/room/TH-…`: dòng tin (người gửi, gắn tên, loại tin, giờ, lần chạy, `seen`, `fallback`, task phát sinh), ô CEO nhắn (`tra_loi`, `quyet_dinh`, `hoi`, `thong_bao`, chọn sẵn người hỏi), nút Bỏ qua cho task đang chờ. Chủ đề đã đủ `messages_per_thread` tin: nhắc CEO chốt bằng Quyết định. `POST /room/{id}/post`, `/room/new/post`, `/tasks/{id}/skip`: chặn form từ trang lạ như mọi form khác |
+| Trang khác | Thanh bên: mục **Phòng dự án**, huy hiệu đỏ = số chủ đề chờ CEO. Task: phần "Phòng dự án" (chủ đề dính tới task; task `waiting` hiện "đang chờ @pm ở TH-…" + nút Bỏ qua). Lần chạy: tin agent gửi trong lần chạy. Tổng quan: dòng "N chủ đề chờ CEO · M việc chờ đồng nghiệp". Dự án: liên kết "Phòng dự án" (lọc theo dự án). Hàng đợi đã hiện lượt "Trả lời trong phòng TH-…" từ G9.3 |
+| `app/src/report.rs` | `room_line`: "Phòng: N tin, M chủ đề mới, K chờ CEO, X task phát sinh" trong báo cáo ngày và tuần (K tính lúc viết báo cáo) |
+| Test | `tests/room.rs` thêm 4 test: mọi trang hiện đúng phòng (danh sách, lọc, chủ đề, task, lần chạy, tổng quan, dự án, 404); CEO trả lời → task `todo`, commit đúng, form trang lạ / `sec-fetch-site: cross-site` bị 403, tin sai luật báo lỗi không ghi, `quyet_dinh` đóng chủ đề; Bỏ qua → chủ đề đóng, task `todo`, task không chờ bị từ chối; CEO mở chủ đề mới (thiếu tiêu đề bị từ chối); dòng báo cáo |
+
+**Cách hiểu đã chọn:**
+- "Tab Phòng của dự án": trang Dự án không có tab, nên làm thành liên kết sang `/room?project=P-…` (cùng 1 danh sách, có lọc), không làm trang thứ hai.
+- Bỏ qua = CEO **chốt** (`quyet_dinh`) chủ đề, không chỉ đổi trạng thái task: nếu chỉ đổi `todo` thì câu hỏi còn mở, Dispatcher vẫn xếp lượt trả lời và lần sau task lại chờ.
+- CEO nhắn vào chủ đề nào cũng tính là trả lời mọi câu hỏi trước đó (như G9.3), nên một tin `tra_loi` đủ để giao lại task đang chờ.
+- Chưa có tin tự động "CEO chốt giúp" khi chủ đề quá dài: trang chủ đề hiện lời nhắc, CEO chốt bằng tay.

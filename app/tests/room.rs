@@ -804,3 +804,172 @@ async fn dispatcher_runs_spawned_task_before_the_proposer() {
     assert_eq!(errors(&root), Vec::<String>::new());
     git_clean(&root);
 }
+
+// ---------- G9.5: web + CEO ----------
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use tower::ServiceExt;
+
+async fn send(s: &AppState, r: Request<Body>) -> (StatusCode, String, String) {
+    let res = vo::web::router(s.clone()).oneshot(r).await.unwrap();
+    let st = res.status();
+    let loc = res.headers().get(header::LOCATION).map(|v| v.to_str().unwrap().to_string()).unwrap_or_default();
+    let b = axum::body::to_bytes(res.into_body(), 10_000_000).await.unwrap();
+    (st, loc, String::from_utf8_lossy(&b).into_owned())
+}
+
+fn web_post(uri: &str, form: &str, origin: Option<&str>) -> Request<Body> {
+    let mut b = Request::post(uri).header(header::CONTENT_TYPE, "application/x-www-form-urlencoded").header(header::HOST, "127.0.0.1:7878");
+    if let Some(o) = origin {
+        b = b.header(header::ORIGIN, o);
+    }
+    b.body(Body::from(form.to_string())).unwrap()
+}
+
+fn web_get(uri: &str) -> Request<Body> {
+    Request::get(uri).body(Body::empty()).unwrap()
+}
+
+fn last_commit(root: &Path) -> String {
+    let o = Command::new("git").arg("-C").arg(root).args(["log", "-1", "--format=%s"]).output().unwrap();
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+fn web(root: &Path) -> AppState {
+    let s = AppState::new(root.to_path_buf());
+    s.refresh().unwrap();
+    s
+}
+
+/// Task T-0002 hỏi @pm rồi chuyển `waiting`. Trả (mã lần chạy, mã chủ đề).
+async fn waiting_on_pm(root: &Path) -> (String, String) {
+    let (run, _) = run_once(root, "T-0002").await;
+    assert_eq!(status(root, "T-0002"), "waiting");
+    (run, threads(root)[0].id.clone())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ceo_reads_the_room_on_every_page() {
+    let (_t, root) = setup("ask-pm", true);
+    let (run, th) = waiting_on_pm(&root).await;
+    let s = web(&root);
+    let pages = [
+        ("/room".to_string(), vec![th.clone(), "Phòng dự án".into(), "Chờ @pm".into(), "CEO mở chủ đề mới".into()]),
+        ("/room?state=closed".into(), vec!["Chưa có chủ đề nào khớp bộ lọc".into()]),
+        ("/room?project=P-002&state=open".into(), vec![th.clone()]),
+        (format!("/room/{th}"), vec!["Bài 600 hay 800 từ?".into(), "Nếu không có trả lời".into(), "CEO nhắn".into(), "to_T-0002\" checked".into(), "/tasks/T-0002/skip".into()]),
+        ("/tasks/T-0002".into(), vec!["Chờ đồng nghiệp:".into(), format!("đang chờ @pm ở <a href=\"/room/{th}\">"), "Bỏ qua, làm theo phương án mặc định".into()]),
+        (format!("/runs/{run}"), vec!["Tin nhắn trong phòng dự án (1)".into(), format!("/room/{th}")]),
+        ("/".into(), vec!["1 việc chờ đồng nghiệp".into(), "href=\"/room\"".into()]),
+        ("/projects?id=P-002".into(), vec!["/room?project=P-002".into()]),
+    ];
+    for (uri, needles) in pages {
+        let (st, _, body) = send(&s, web_get(&uri)).await;
+        assert_eq!(st, StatusCode::OK, "{uri}");
+        for n in needles {
+            assert!(body.contains(&n), "{uri} thiếu `{n}`");
+        }
+    }
+    let (st, _, _) = send(&s, web_get("/room/TH-khong-co")).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    // Task không dính chủ đề nào: không có phần Phòng
+    let (_, _, body) = send(&s, web_get("/tasks/T-0004")).await;
+    assert!(!body.contains("Chờ đồng nghiệp:") && !body.contains("<h2>Phòng dự án</h2>"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ceo_answer_releases_the_waiting_task() {
+    let (_t, root) = setup("ask-pm", true);
+    let (_, th) = waiting_on_pm(&root).await;
+    let s = web(&root);
+    let form = "kind=tra_loi&to_T-0002=on&text=Vi%E1%BA%BFt+800+t%E1%BB%AB";
+    // Form từ trang lạ: chặn, không ghi gì
+    for o in ["http://evil.example", "http://localhost.evil.example"] {
+        let (st, _, _) = send(&s, web_post(&format!("/room/{th}/post"), form, Some(o))).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+    let mut r = web_post(&format!("/room/{th}/post"), form, None);
+    r.headers_mut().insert("sec-fetch-site", "cross-site".parse().unwrap());
+    assert_eq!(send(&s, r).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(status(&root, "T-0002"), "waiting");
+
+    let (st, loc, _) = send(&s, web_post(&format!("/room/{th}/post"), &format!("{form}&back=%2Froom%2F{th}"), Some("http://127.0.0.1:7878"))).await;
+    assert_eq!((st, loc.as_str()), (StatusCode::SEE_OTHER, format!("/room/{th}").as_str()));
+    assert_eq!(status(&root, "T-0002"), "todo", "{}", log_of(&root, "T-0002"));
+    assert_eq!(last_commit(&root), format!("ceo: nhắn {th}"));
+    git_clean(&root);
+    let ceo_files: Vec<String> = room::journal_files(&root).into_iter().filter(|f| f.starts_with("room/ceo-")).collect();
+    assert_eq!(ceo_files.len(), 1, "{ceo_files:?}");
+    let t = threads(&root).into_iter().find(|t| t.id == th).unwrap();
+    assert!(t.waiting_on.is_empty() && !t.closed, "{t:?}");
+    let (_, _, body) = send(&s, web_get(&format!("/room/{th}"))).await;
+    assert!(body.contains("msg msg-ceo") && body.contains("Viết 800 từ") && body.contains("hết chờ"), "trang có tin CEO và thông báo");
+
+    // Tin sai luật: báo lỗi, không ghi
+    let (st, _, _) = send(&s, web_post(&format!("/room/{th}/post"), "kind=tra_loi&text=", None)).await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(last_commit(&root), format!("ceo: nhắn {th}"));
+    let (_, _, body) = send(&s, web_get(&format!("/room/{th}"))).await;
+    assert!(body.contains("flash err"), "lỗi hiện ra cho CEO");
+
+    // Quyết định: đóng chủ đề, hết ô nhắn
+    let (st, _, _) = send(&s, web_post(&format!("/room/{th}/post"), "kind=quyet_dinh&to_all=on&text=Ch%E1%BB%91t+800+t%E1%BB%AB", None)).await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert!(threads(&root).iter().find(|t| t.id == th).unwrap().closed);
+    let (_, _, body) = send(&s, web_get(&format!("/room/{th}"))).await;
+    assert!(body.contains("Chủ đề đã đóng") && !body.contains("/post\""));
+    assert_eq!(errors(&root), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ceo_skips_the_wait_and_opens_threads() {
+    let (_t, root) = setup("ask-pm", true);
+    let (_, th) = waiting_on_pm(&root).await;
+    let s = web(&root);
+    assert_eq!(send(&s, web_post("/tasks/T-0002/skip", "note=", Some("http://evil.example"))).await.0, StatusCode::FORBIDDEN);
+    let (st, loc, _) = send(&s, web_post("/tasks/T-0002/skip", "note=Vi%E1%BA%BFt+600", None)).await;
+    assert_eq!((st, loc.as_str()), (StatusCode::SEE_OTHER, "/tasks/T-0002"));
+    assert_eq!(status(&root, "T-0002"), "todo", "{}", log_of(&root, "T-0002"));
+    assert_eq!(last_commit(&root), format!("ceo: bỏ qua chờ trả lời T-0002 (chốt {th})"));
+    let t = threads(&root).into_iter().find(|t| t.id == th).unwrap();
+    assert!(t.closed, "Bỏ qua = CEO chốt chủ đề");
+    let o = Office::load(&root);
+    let last = o.messages.last().unwrap();
+    assert_eq!((last.from.as_str(), last.kind.as_str()), ("ceo", "quyet_dinh"));
+    assert!(last.text.contains("phương án mặc định") && last.text.contains("Viết 600"), "{}", last.text);
+    git_clean(&root);
+    // Task không ở `waiting`: từ chối
+    let (st, _, _) = send(&s, web_post("/tasks/T-0004/skip", "", None)).await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(status(&root, "T-0004"), "todo");
+    assert_eq!(last_commit(&root), format!("ceo: bỏ qua chờ trả lời T-0002 (chốt {th})"));
+
+    // CEO mở chủ đề mới về T-0004, hỏi @pm
+    let (st, loc, _) = send(&s, web_post("/room/new/post", "task=T-0004&title=H%E1%BA%A1n+giao&kind=hoi&to_pm=on&text=Khi+n%C3%A0o+xong%3F", None)).await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    let ts = threads(&root);
+    let n = ts.iter().find(|t| t.task == "T-0004").expect("chủ đề mới");
+    assert_eq!(loc, format!("/room/{}", n.id));
+    assert_eq!((n.opened_by.as_str(), n.waiting_on.clone()), ("ceo", vec!["pm".to_string()]));
+    assert_eq!(last_commit(&root), format!("ceo: nhắn {}", n.id));
+    // Thiếu tiêu đề: không mở
+    let (_, loc, _) = send(&s, web_post("/room/new/post", "task=T-0004&title=&kind=hoi&to_pm=on&text=x", None)).await;
+    assert_eq!(loc, "/room");
+    assert_eq!(threads(&root).len(), ts.len());
+    git_clean(&root);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn report_has_a_room_line() {
+    let (_t, root) = setup("ask-pm", true);
+    waiting_on_pm(&root).await;
+    let o = Office::load(&root);
+    let d = vo::runner::now().date();
+    assert_eq!(vo::report::room_line(&o, d, d), "Phòng: 1 tin, 1 chủ đề mới, 0 chờ CEO, 0 task phát sinh");
+    let cfg = o.config.clone().unwrap();
+    assert!(vo::report::daily(&o, &cfg, d, vo::runner::now()).contains("- Phòng: 1 tin"));
+    assert!(vo::report::weekly(&o, &cfg, d, vo::runner::now()).contains("Phòng: 1 tin"));
+    let y = d - chrono::Duration::days(1);
+    assert!(vo::report::room_line(&o, y, y).starts_with("Phòng: 0 tin, 0 chủ đề mới"));
+}
