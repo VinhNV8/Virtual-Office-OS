@@ -364,3 +364,69 @@ async fn writing_into_another_running_task_is_a_violation() {
     let v = run_json(&root, &runs[1])["violations"].to_string();
     assert!(v.contains("ghi vào vùng của lần chạy") && v.contains("T-0002"), "{v}");
 }
+
+/// Sửa 1 dòng của vo.toml (có commit), rồi đọc lại.
+fn set_cfg(s: &AppState, root: &Path, from: &str, to: &str) {
+    let t = read(root, "vo.toml");
+    assert!(t.contains(from), "vo.toml không có `{from}`");
+    w(root, "vo.toml", &t.replacen(from, to, 1));
+    let g = |a: &[&str]| assert!(Command::new("git").arg("-C").arg(root).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(a).output().unwrap().status.success());
+    g(&["commit", "-q", "-m", "cfg", "--", "vo.toml"]);
+    s.refresh().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn running_tasks_hold_their_token_cap() {
+    // Mỗi task có budget_tokens 300000: lần chạy đầu giữ 300000 của ngân sách ngày
+    let (_t, root, s) = setup(&[("T-0002", "todo", "high", "[]", "slow"), ("T-0003", "todo", "medium", "[]", "slow"), ("T-0004", "todo", "low", "[]", "ok")], &[]);
+    workers(&s, &root, 3);
+    set_cfg(&s, &root, "daily_tokens = 2_000_000", "daily_tokens = 500_000");
+    let runs = s.tick_all();
+    let caps: Vec<(String, Option<u64>)> = runs.iter().map(|r| s.run_handle(r).unwrap().spec.clone()).map(|sp| (sp.target, sp.budget_left)).collect();
+    assert_eq!(caps, [("T-0002".to_string(), Some(300_000)), ("T-0003".to_string(), Some(200_000))], "việc thứ 2 chỉ được phần ngày còn lại sau khi trừ phần giữ cho việc 1");
+    s.refresh().unwrap();
+    let it = s.queue().into_iter().find(|i| i.target == "T-0004").unwrap();
+    let why = it.wait.clone().unwrap_or_default();
+    assert!(it.held && why.contains(runner::RESERVED_LOG), "hết phần chưa giữ: chờ việc đang chạy xong: {why}");
+    let e = s.start_run("T-0004").unwrap_err().to_string();
+    assert!(e.contains(runner::RESERVED_LOG), "{e}");
+    wait_all(&s, &runs).await;
+    let r = s.tick().expect("việc xong thì nhả phần giữ trước");
+    wait(&s, &r).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_rate_limit_wave_counts_once() {
+    let (_t, root, s) = setup(&[("T-0002", "todo", "medium", "[]", "slow ratelimit"), ("T-0003", "todo", "medium", "[]", "slow ratelimit")], &[]);
+    workers(&s, &root, 2);
+    let runs = s.tick_all();
+    assert_eq!(runs.len(), 2);
+    wait_all(&s, &runs).await;
+    let a = s.auto();
+    assert_eq!(a.strikes, 1, "2 việc cùng bị giới hạn trong 1 đợt: tính 1 lần");
+    let mins = (a.until.unwrap() - runner::now()).num_minutes();
+    assert!((28..=30).contains(&mins), "chờ 30 phút, không nhân đôi: {mins}");
+    assert_eq!(status(&root, &tf("T-0002")), "todo");
+    assert_eq!(status(&root, &tf("T-0003")), "todo");
+    assert!(s.tick_all().is_empty(), "đang tạm dừng");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn due_report_stops_new_work_until_written() {
+    let (_t, root, s) = setup(&[("T-0002", "todo", "high", "[]", "slow"), ("T-0003", "todo", "medium", "[]", "ok")], &[]);
+    workers(&s, &root, 2);
+    // Sửa vo.toml trước khi giao việc: file sửa ngoài web trong lúc chạy bị tính cho agent
+    set_cfg(&s, &root, "daily_at = \"18:00\"", "daily_at = \"00:00\"");
+    let r1 = s.start_run("T-0002").unwrap();
+    assert!(s.tick_all().is_empty(), "báo cáo ngày đến hạn: không giao việc mới khi còn việc đang chạy");
+    assert!(s.auto().last.contains("Báo cáo đến hạn"), "{}", s.auto().last);
+    assert!(s.chores(runner::now()).is_empty(), "chưa viết khi còn việc chạy");
+    wait(&s, &r1).await;
+    assert_eq!(status(&root, &tf("T-0002")), "review");
+    let notes = s.chores(runner::now());
+    assert!(notes.iter().any(|n| n.contains("báo cáo ngày")), "{notes:?}");
+    let runs = s.tick_all();
+    let targets: Vec<String> = runs.iter().map(|r| s.run_handle(r).unwrap().spec.target.clone()).collect();
+    assert_eq!(targets, ["T-0002", "T-0003"], "viết xong thì giao tiếp: duyệt T-0002 và làm T-0003");
+    wait_all(&s, &runs).await;
+}

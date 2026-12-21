@@ -66,13 +66,18 @@ pub fn stalled(log: &[LogEntry]) -> Option<String> {
 pub fn queue(o: &Office, cfg: &Config, now: NaiveDateTime, busy: &[runner::Peer]) -> Vec<Item> {
     // (lý do chờ, chờ vì lần chạy khác, vùng khoá)
     let wait = |target: &str, log: &[LogEntry]| -> (Option<String>, bool, Vec<String>) {
-        let c = match runner::check(o, cfg, target, now) {
+        let c = match runner::check(o, cfg, target, now, busy) {
             Ok(c) => c,
             Err(e) => {
                 // Đang chạy thì lỗi trạng thái (vd đang `doing`) không phải lý do thật
+                // Ngân sách đang giữ trước cho việc khác: hết chờ khi 1 việc xong
                 return match busy.iter().find(|p| p.target == target) {
                     Some(p) => (Some(format!("Đang chạy ({}).", p.run_id)), true, vec![]),
-                    None => (Some(format!("{e:#}")), false, vec![]),
+                    None => {
+                        let m = format!("{e:#}");
+                        let held = m.contains(runner::RESERVED_LOG);
+                        (Some(m), held, vec![])
+                    }
                 };
             }
         };

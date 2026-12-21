@@ -65,6 +65,8 @@ pub struct Auto {
     pub until: Option<chrono::NaiveDateTime>,
     /// Số lần bị giới hạn gói liên tiếp (thời gian chờ tăng gấp đôi mỗi lần)
     pub strikes: u32,
+    /// Lúc đặt đợt tạm dừng hiện tại (việc bắt đầu trước lúc này bị giới hạn thì cùng 1 đợt)
+    pub limited_at: Option<chrono::NaiveDateTime>,
     /// Việc Dispatcher làm gần nhất, hoặc lý do không chạy được
     pub last: String,
     /// Báo cáo / sao lưu tự động gần nhất (G7)
@@ -262,7 +264,7 @@ impl AppState {
             *h.outcome.lock().unwrap() = Some(res);
             s.0.active.lock().unwrap().retain(|r| !Arc::ptr_eq(r, &h));
             if let Some(e) = exit {
-                s.after_run(e);
+                s.after_run(e, h.spec.started);
             }
             let _ = s.refresh();
             s.0.wake.notify_one();
@@ -288,18 +290,26 @@ impl AppState {
     }
 
     /// Sau mỗi lần chạy: bị giới hạn gói thì tạm dừng Dispatcher (30 → 60 → 120 → 240 phút), chạy ổn thì đặt lại.
-    fn after_run(&self, exit: RunExit) {
+    /// Nhiều việc chạy cùng lúc cùng bị giới hạn trong 1 đợt (bắt đầu trước khi đợt tạm dừng này được đặt) chỉ tính 1 lần.
+    /// Việc đang chạy dở vẫn được làm nốt.
+    fn after_run(&self, exit: RunExit, started: chrono::NaiveDateTime) {
         let base = self.config().map(|c| c.dispatcher.rate_limit_pause_minutes).unwrap_or(30).max(1);
         let mut a = self.0.auto.lock().unwrap();
         match exit {
+            RunExit::RateLimited if a.until.is_some() && a.limited_at.is_some_and(|t| started <= t) => {}
             RunExit::RateLimited => {
                 a.strikes += 1;
                 let mins = base * (1u64 << (a.strikes - 1).min(3));
-                let until = runner::now() + chrono::Duration::minutes(mins as i64);
+                let now = runner::now();
+                let until = now + chrono::Duration::minutes(mins as i64);
                 a.until = Some(until);
-                a.last = format!("Bị giới hạn gói Claude: tạm dừng {mins} phút, tự chạy lại lúc {}.", until.format("%H:%M"));
+                a.limited_at = Some(now);
+                let others = self.active_runs().iter().filter(|r| !r.done()).count();
+                let rest = if others > 0 { format!(" {others} việc đang chạy được làm nốt.") } else { String::new() };
+                a.last = format!("Bị giới hạn gói Claude: tạm dừng {mins} phút, tự chạy lại lúc {}.{rest}", until.format("%H:%M"));
             }
-            RunExit::Ok => a.strikes = 0,
+            // Đang tạm dừng vì giới hạn gói thì 1 việc chạy dở xong ổn chưa phải là gói đã hồi
+            RunExit::Ok if a.until.is_none() => a.strikes = 0,
             _ => {}
         }
     }
@@ -436,12 +446,19 @@ impl AppState {
                 None => {}
             }
         }
-        let mut free = self.workers().saturating_sub(self.active_runs().len());
+        let running = self.active_runs().len();
+        let mut free = self.workers().saturating_sub(running);
         if free == 0 {
             return vec![];
         }
         let o = Office::load(&self.0.root);
         let Some(cfg) = o.config.as_ref() else { return vec![] };
+        // Báo cáo đến hạn chỉ được viết lúc không có việc nào chạy (để số liệu trọn vẹn).
+        // Chạy nhiều việc cùng lúc thì có thể không bao giờ rảnh: ngừng giao việc mới cho tới khi viết xong.
+        if running > 0 && !crate::report::due(&o, cfg, now).is_empty() {
+            self.0.auto.lock().unwrap().last = format!("{} Báo cáo đến hạn: chờ {running} việc đang chạy xong để viết, rồi giao tiếp.", now.format("%H:%M"));
+            return vec![];
+        }
         let items = dispatcher::queue(&o, cfg, now, &self.busy());
         let mut started: Vec<(String, &dispatcher::Item)> = vec![];
         let mut errs = vec![];

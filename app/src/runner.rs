@@ -110,7 +110,15 @@ impl Spec {
     }
     /// Lần chạy này nhìn từ lần chạy khác diễn ra cùng lúc.
     pub fn peer(&self) -> Peer {
-        Peer { run_id: self.run_id.clone(), target: self.target.clone(), dir: self.dir(), lock: lock(&self.write, &self.target_path) }
+        Peer {
+            run_id: self.run_id.clone(),
+            target: self.target.clone(),
+            dir: self.dir(),
+            lock: lock(&self.write, &self.target_path),
+            agent: self.agent.clone(),
+            dept: self.dept.clone(),
+            reserve: self.budget_left,
+        }
     }
 }
 
@@ -132,6 +140,11 @@ pub struct Peer {
     /// `runs/YYYY-MM`
     pub dir: String,
     pub lock: Vec<String>,
+    pub agent: String,
+    pub dept: String,
+    /// Token giữ trước cho lần chạy này: trần của nó (`Spec::budget_left`). Runner dừng nó khi vượt,
+    /// nên việc khác chỉ được dùng phần còn lại. `None` = không giới hạn.
+    pub reserve: Option<u64>,
 }
 
 impl Peer {
@@ -242,8 +255,13 @@ impl Checked {
     }
 }
 
+/// Câu trong lý do chờ khi ngân sách còn nhưng đang giữ trước cho việc đang chạy (Dispatcher nhận ra để hiện là "chờ việc khác").
+pub const RESERVED_LOG: &str = "đang giữ trước cho việc đang chạy";
+
 /// Kiểm tra điều kiện chạy `target` (không ghi gì): trạng thái, phụ thuộc, dự án đã duyệt, agent bật, ngân sách.
-pub fn check(o: &Office, cfg: &Config, target: &str, now: NaiveDateTime) -> Result<Checked> {
+/// `busy`: các lần chạy đang diễn ra. Trần token của chúng được giữ trước: trừ vào ngân sách ngày, tuần của
+/// cùng vai trò và cùng phòng ban, để nhiều việc chạy cùng lúc không tiêu quá giới hạn.
+pub fn check(o: &Office, cfg: &Config, target: &str, now: NaiveDateTime, busy: &[Peer]) -> Result<Checked> {
     let today = now.format("%Y-%m-%d").to_string();
     let week = (now.date() - CDuration::days(now.weekday().num_days_from_monday() as i64)).format("%Y-%m-%d").to_string();
     let with_cache = cfg.budget.count_cache_reads;
@@ -308,6 +326,26 @@ pub fn check(o: &Office, cfg: &Config, target: &str, now: NaiveDateTime) -> Resu
 
     // Ngân sách (token mới; cache đọc tính hay không theo vo.toml)
     let used = |f: &dyn Fn(&crate::model::Run) -> bool| -> u64 { o.runs.iter().filter(|r| f(r)).map(|r| counted(r, with_cache)).sum() };
+    // Token giữ trước cho các lần chạy đang diễn ra, theo từng loại giới hạn. Phần đã tiêu tới giờ đã nằm trong
+    // `o.runs` (đọc từ `.log` khi chưa có `.json`), nên chỉ giữ thêm phần còn lại tới trần. Đã có `.json` = đã xong.
+    let live: Vec<(&Peer, u64)> = busy
+        .iter()
+        .filter(|p| p.target != target && !o.root.join(format!("{}/{}.json", p.dir, p.run_id)).exists())
+        .filter_map(|p| {
+            let spent = o.runs.iter().find(|r| r.id == p.run_id).map_or(0, |r| counted(r, with_cache));
+            p.reserve.map(|c| (p, c.saturating_sub(spent)))
+        })
+        .collect();
+    let held = |f: &dyn Fn(&Peer) -> bool| -> (u64, usize) {
+        let ps: Vec<u64> = live.iter().filter(|(p, _)| f(p)).map(|(_, r)| *r).collect();
+        (ps.iter().sum(), ps.len())
+    };
+    let wait_for = |what: &str, limit: u64, u: u64, (r, n): (u64, usize)| -> Result<u64> {
+        if limit > 0 && r > 0 && u + r >= limit {
+            bail!("{what}: còn {} / {limit} token nhưng {RESERVED_LOG} ({n} việc giữ {r}). Chờ 1 việc xong.", limit - u);
+        }
+        Ok(u + r)
+    };
     let mut left: Option<u64> = None;
     let mut cap = |limit: u64, u: u64| {
         if limit > 0 {
@@ -327,17 +365,20 @@ pub fn check(o: &Office, cfg: &Config, target: &str, now: NaiveDateTime) -> Resu
     if cfg.budget.daily_tokens > 0 && u >= cfg.budget.daily_tokens {
         bail!("Hôm nay đã dùng {u} / {} token. Chờ sang ngày mai hoặc tăng `daily_tokens`.", cfg.budget.daily_tokens);
     }
+    let u = wait_for("Ngân sách ngày", cfg.budget.daily_tokens, u, held(&|_| true))?;
     cap(cfg.budget.daily_tokens, u);
     let u = used(&|r| r.agent == agent && r.started.as_str() >= week.as_str());
     if a.weekly_tokens > 0 && u >= a.weekly_tokens {
         bail!("{agent} đã dùng {u} / {} token tuần này.", a.weekly_tokens);
     }
+    let u = wait_for(&format!("Ngân sách tuần của {agent}"), a.weekly_tokens, u, held(&|p| p.agent == agent))?;
     cap(a.weekly_tokens, u);
     if let Some(d) = d {
         let u = used(&|r| r.dept == dept && r.started.as_str() >= week.as_str());
         if d.weekly_tokens > 0 && u >= d.weekly_tokens {
             bail!("Phòng ban {dept} đã dùng {u} / {} token tuần này.", d.weekly_tokens);
         }
+        let u = wait_for(&format!("Ngân sách tuần của phòng {dept}"), d.weekly_tokens, u, held(&|p| p.dept == dept))?;
         cap(d.weekly_tokens, u);
     }
     let task_file = if cmd == Cmd::Plan { "" } else { target_path.as_str() };
@@ -350,7 +391,7 @@ pub fn check(o: &Office, cfg: &Config, target: &str, now: NaiveDateTime) -> Resu
 pub fn prepare(root: &Path, opts: &Options, target: &str, now: NaiveDateTime, busy: &[Peer]) -> Result<Spec> {
     let o = Office::load(root);
     let cfg: &Config = o.config.as_ref().context("vo.toml lỗi, xem trang Cần duyệt")?;
-    let checked = check(&o, cfg, target, now)?;
+    let checked = check(&o, cfg, target, now, busy)?;
     if let Some(why) = conflict(target, &checked.lock(), busy) {
         bail!("{target}: {why}");
     }
