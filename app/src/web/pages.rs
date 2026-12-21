@@ -92,10 +92,10 @@ impl Ctx {
         let c = s.conn()?;
         let cfg = s.config();
         let mut agents: Vec<String> = cfg.as_ref().map(|c| c.agents.keys().cloned().collect()).unwrap_or_default();
-        let order = ["pm", "coder", "writer", "analyst", "engineering", "marketing", "reviewer"];
+        let order = ["pm", "product", "coder", "writer", "researcher", "designer", "producer", "analyst", "reviewer"];
         agents.sort_by_key(|a| (order.iter().position(|o| o == a).unwrap_or(99), a.clone()));
         let mut depts: Vec<String> = cfg.as_ref().map(|c| c.depts.keys().cloned().collect()).unwrap_or_default();
-        let dorder = ["engineering", "marketing", "sales", "finance"];
+        let dorder = ["software", "engineering", "facebook", "youtube", "marketing", "sales", "finance"];
         depts.sort_by_key(|d| (dorder.iter().position(|o| o == d).unwrap_or(99), d.clone()));
         Ok(Ctx {
             depts,
