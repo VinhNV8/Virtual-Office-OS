@@ -23,6 +23,32 @@ pub struct Config {
     pub git: GitCfg,
     #[serde(default)]
     pub backup: BackupCfg,
+    #[serde(default)]
+    pub office_view: OfficeViewCfg,
+}
+
+/// Văn phòng trực quan (G10): trang `/office` và ngưỡng phát hiện chỗ tắc. Agent không đọc mục này.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct OfficeViewCfg {
+    /// `false` = ẩn trang `/office` và mục trên thanh bên, app như trước G10.
+    pub enabled: bool,
+    /// T4: task bị chặn / kế hoạch chờ CEO quá số giờ này.
+    pub ceo_hours: i64,
+    /// T5: số task chờ review cùng lúc.
+    pub review_pile: usize,
+    /// T5: task chờ review lâu nhất quá số giờ này.
+    pub review_hours: i64,
+    /// T6: lần chạy không có sự kiện mới trong số phút này.
+    pub silent_minutes: i64,
+    /// T10: việc sẵn sàng phải chờ chỗ chạy quá số phút này.
+    pub slot_wait_minutes: i64,
+}
+
+impl Default for OfficeViewCfg {
+    fn default() -> Self {
+        OfficeViewCfg { enabled: true, ceo_hours: 8, review_pile: 3, review_hours: 4, silent_minutes: 5, slot_wait_minutes: 30 }
+    }
 }
 
 /// Sao lưu (G7.6): `git bundle` toàn bộ lịch sử `office/` ra thư mục ngoài, tuỳ chọn đẩy lên remote riêng tư.
@@ -205,5 +231,9 @@ mod tests {
         assert_eq!(w("3"), Ok(super::Workers::Fixed(3)));
         assert!(w("0").unwrap_err().contains("từ 1 tới 64"));
         assert!(w("\"nhiều\"").unwrap_err().contains("\"auto\""));
+        assert_eq!(c.office_view, super::OfficeViewCfg::default(), "thiếu [office_view] = mặc định, bật");
+        let ov = super::Config::parse(&format!("{text}\n[office_view]\nenabled = false\nreview_hours = 2\n")).unwrap().office_view;
+        assert!(!ov.enabled);
+        assert_eq!((ov.review_hours, ov.review_pile), (2, 3), "thiếu khoá nào thì lấy mặc định khoá đó");
     }
 }

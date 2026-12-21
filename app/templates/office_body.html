@@ -1,0 +1,103 @@
+{% if let Some(j) = v.top %}
+<a class="of-top {{ j.level_class() }}" href="{{ j.href }}" data-say="Chỗ tắc lớn nhất: {{ j.text }}">
+  <span class="of-top-i" aria-hidden="true">▲</span>
+  <span class="grow min0"><strong>Chỗ tắc lớn nhất:</strong> {{ j.text }}<span class="of-who">Ai gỡ: {{ j.who }}</span></span>
+  <span class="tag {{ j.level_class() }}">{{ j.code }} · {{ j.level_label() }}</span>
+  <span class="of-go">Xem →</span>
+</a>
+{% else %}
+<div class="of-top calm" data-say="{{ v.calm }}"><span class="of-top-i" aria-hidden="true">✓</span><span>{{ v.calm }}</span></div>
+{% endif %}
+
+<div class="floor">
+<div class="zone" aria-label="Khu điều hành">
+  <span class="zone-h">Khu điều hành</span>
+  <div class="of-grid of-exec">
+  <section class="room of-ceo {{ v.ceo.class }}" id="ceo" aria-labelledby="room-ceo">
+    <div class="room-h"><h2 id="room-ceo">Bàn CEO</h2><span class="room-c">{% if v.ceo.total == 0 %}Không có việc chờ bạn{% else %}{{ v.ceo.total }} việc chờ bạn{% endif %}</span></div>
+    <dl class="of-kv">
+      <dt>Kế hoạch chờ duyệt</dt><dd>{{ v.ceo.plans }}</dd>
+      <dt>Task bị chặn</dt><dd>{{ v.ceo.blocked }}</dd>
+      <dt>Việc chờ CEO quyết</dt><dd>{{ v.ceo.waiting }}</dd>
+      <dt>Lỗi dữ liệu</dt><dd>{{ v.ceo.errors }}</dd>
+    </dl>
+    <a class="btn sm" href="/decisions">Mở Cần duyệt</a>
+  </section>
+
+  <section class="room of-machine {{ v.machine.class }}" id="machine" aria-labelledby="room-machine">
+    <div class="room-h"><h2 id="room-machine">Phòng máy</h2><span class="room-c">{{ v.machine.state_label }}</span></div>
+    {% for j in v.machine.jams %}<a class="of-jam {{ j.level_class() }}" href="{{ j.href }}"><b>{{ j.code }}</b> {{ j.text }}<span class="of-who">{{ j.who }}</span></a>{% endfor %}
+    <dl class="of-kv">
+      <dt>Chỗ chạy</dt><dd>{{ v.machine.running }} / {{ v.machine.slots }} đang dùng</dd>
+      <dt>Token hôm nay</dt><dd>{{ v.machine.daily_pct }}%</dd>
+    </dl>
+    <div class="bar"><div style="width: {{ v.machine.daily_pct }}%"></div></div>
+    {% if !v.machine.workers_label.is_empty() %}<details class="of-more"><summary>Chi tiết</summary><p class="small muted">{{ v.machine.workers_label }}</p></details>{% endif %}
+    {% if !v.machine.note.is_empty() %}<p class="small muted">{{ v.machine.note }}</p>{% endif %}
+    {% if v.machine.state == "on" || v.machine.state == "limited" %}
+    <form method="post" action="/dispatcher/pause"><input type="hidden" name="back" value="/office"><button class="btn sm" type="submit">⏸ Tạm dừng</button></form>
+    {% else if v.machine.state == "paused" %}
+    <form method="post" action="/dispatcher/resume"><input type="hidden" name="back" value="/office"><button class="btn sm primary" type="submit">▶ Tiếp tục</button></form>
+    {% endif %}
+  </section>
+  </div>
+</div>
+
+<div class="zone" aria-label="Các phòng làm việc">
+  <span class="zone-h">Các phòng làm việc</span>
+  {% if v.rooms.len() > v.idle_rooms() %}
+  <div class="of-grid">
+  {% for r in v.rooms %}{% if !r.is_idle() %}
+  <section class="room {{ r.class }}{% if r.is_wide() %} room-wide{% endif %}" id="room-{{ r.key }}" aria-labelledby="room-h-{{ r.key }}">
+    <div class="room-h"><h2 id="room-h-{{ r.key }}">{{ r.name }}</h2><span class="room-c">{{ r.counts }}</span></div>
+    {% if !r.sub.is_empty() %}<p class="small muted room-sub">{{ r.sub }}</p>{% endif %}
+    {% for j in r.jams %}<a class="of-jam {{ j.level_class() }}" href="{{ j.href }}"><b>{{ j.code }}</b> {{ j.text }}<span class="of-who">{{ j.who }}</span></a>{% endfor %}
+    <div class="desks">
+    {% for d in r.desks %}
+    <a class="desk {{ d.class }}" href="{{ d.href }}">
+      <span class="desk-av{% if d.state_label == "Đang chạy" %} live{% endif %}" aria-hidden="true">{{ d.ini() }}<i>{{ d.icon }}</i></span>
+      <span class="desk-b">
+        <span class="desk-s">{{ d.state_label }}{% if let Some(j) = d.jam %} · {{ j.code }}{% endif %}{% if d.jam.is_none() && !d.since.is_empty() %}<span class="desk-since">{{ d.since }}</span>{% endif %}</span>
+        <span class="desk-t">{{ d.title }} <code>{{ d.target }}</code></span>
+        <span class="desk-r">{{ d.role }} · {% if let Some(j) = d.jam %}{{ j.text }}{% else %}{{ d.reason }}{% endif %}</span>
+      </span>
+    </a>
+    {% endfor %}
+    </div>
+    {% if r.more > 0 %}<a class="small" href="{{ r.more_href }}">và {{ r.more }} việc khác →</a>{% endif %}
+  </section>
+  {% endif %}{% endfor %}
+  </div>
+  {% else %}
+  <p class="zone-empty">Chưa phòng nào có việc. Khi nhân viên AI nhận việc, phòng đó sẽ sáng lên ở đây.</p>
+  {% endif %}
+
+  {% if v.idle_rooms() > 0 %}
+  <div class="of-idle" aria-label="Phòng đang trống">
+    <span class="of-idle-h">Phòng đang trống · {{ v.idle_rooms() }}</span>
+    <ul class="minis">
+      {% for r in v.rooms %}{% if r.is_idle() %}
+      <li class="mini{% if !r.enabled %} off{% endif %}" id="room-{{ r.key }}"{% if !r.sub.is_empty() %} title="{{ r.sub }}"{% endif %}>
+        <span class="mini-n">{{ r.name }}</span>
+        <span class="mini-d" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="mini-s">{% if r.enabled %}Trống{% else %}Đang tắt{% endif %}</span>
+      </li>
+      {% endif %}{% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+</div>
+</div>
+
+{% if v.jams.len() > 1 %}
+<section class="card">
+  <div class="card-h"><h2>Mọi chỗ tắc ({{ v.jams.len() }})</h2></div>
+  {% for j in v.jams %}
+  <a class="of-row" href="{{ j.href }}"><span class="tag {{ j.level_class() }}">{{ j.code }} · {{ j.level_label() }}</span><span class="grow min0">{{ j.text }}</span><span class="small muted">{{ j.who }}</span></a>
+  {% endfor %}
+</section>
+{% endif %}
+
+<ul class="of-legend" aria-label="Chú thích">
+  <li class="dk-run" title="Nhân viên AI đang làm việc này">◉ Đang chạy</li><li class="dk-person" title="Chờ Reviewer, CEO hoặc một câu trả lời">● Chờ người</li><li class="dk-system" title="Tự hết: chờ chỗ chạy, chờ việc trước xong">◌ Chờ hệ thống</li><li class="dk-jam" title="Chờ lâu quá ngưỡng [office_view] trong vo.toml">▲ Tắc</li><li class="of-clock">Cập nhật {{ clock }}</li>
+</ul>

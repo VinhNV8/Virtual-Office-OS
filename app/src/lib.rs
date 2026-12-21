@@ -12,6 +12,7 @@ pub mod index;
 pub mod live;
 pub mod mcp;
 pub mod model;
+pub mod office_view;
 pub mod ops;
 pub mod report;
 pub mod room;

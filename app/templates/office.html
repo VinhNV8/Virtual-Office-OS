@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Văn phòng{% endblock %}
+{% block content %}
+<header class="page-h">
+  <div>
+    <h1>Văn phòng</h1>
+    <span class="sub">Nhìn một lần biết ai đang làm gì và chỗ nào đang tắc. Mỗi bàn là một việc, bấm vào để mở.</span>
+  </div>
+  <div class="actions">
+    <a class="btn" href="/board">Bảng công việc</a>
+    <a class="btn" href="/decisions">Cần duyệt</a>
+  </div>
+</header>
+<p id="office-say" class="sr-only" aria-live="polite">{% if let Some(j) = v.top %}Chỗ tắc lớn nhất: {{ j.text }}{% else %}{{ v.calm }}{% endif %}</p>
+<div id="office" data-office>
+{% include "office_body.html" %}
+</div>
+{% endblock %}

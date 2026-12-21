@@ -5,6 +5,7 @@ use super::data::{self, EventRow, ProjectRow, RunRow, TaskRow};
 use super::fmt::{self, esc};
 use crate::frontmatter;
 use crate::model::Level;
+use crate::office_view;
 use anyhow::Result;
 use askama::Template;
 use chrono::{Datelike, Duration, Local, NaiveDate};
@@ -37,6 +38,9 @@ pub struct Nav {
     /// Việc Dispatcher sẽ giao tiếp theo
     pub disp_next: String,
     pub disp_next_href: String,
+    /// G10: hiện mục Văn phòng; số chỗ tắc mức Cao (huy hiệu đỏ)
+    pub office_on: bool,
+    pub office_jam: usize,
     /// Số việc chạy cùng lúc (cố định hoặc tự điều chỉnh)
     pub disp_workers: String,
 }
@@ -65,6 +69,13 @@ impl Nav {
         if let Some(f) = f {
             self.flash_msg = f.msg;
             self.flash_err = f.error;
+        }
+        self
+    }
+    fn with_office(mut self, c: &Ctx) -> Nav {
+        self.office_on = office_enabled(&c.s);
+        if self.office_on {
+            self.office_jam = office_input(c).map(|i| office_view::build(&i).high).unwrap_or(0);
         }
         self
     }
@@ -167,9 +178,12 @@ impl Ctx {
             disp_next: String::new(),
             disp_next_href: String::new(),
             disp_workers: String::new(),
+            office_on: false,
+            office_jam: 0,
         }
         .with_dispatcher(&self.s)
         .with_flash(self.s.take_flash())
+        .with_office(self)
     }
 
     fn task(&self, id: &str) -> Option<&TaskRow> {
@@ -484,6 +498,8 @@ struct DashboardPage {
     blocked: usize,
     blocked_hint: String,
     done_week: usize,
+    /// "↑ 4 so với tuần trước (12)"
+    done_trend: String,
     today_tok: String,
     budget_tok: String,
     today_pct: i64,
@@ -528,14 +544,16 @@ pub fn dashboard(s: &AppState) -> R {
     let working = c.tasks.iter().filter(|t| t.status == "doing").count();
     let blocked: Vec<&TaskRow> = c.tasks.iter().filter(|t| t.status == "blocked").collect();
     let week = c.week_start();
-    let done_week = c
+    let prev_week = (c.today - Duration::days(c.today.weekday().num_days_from_monday() as i64 + 7)).format("%Y-%m-%d").to_string();
+    // Giờ dòng Log cuối của mỗi task đã xong ≈ lúc xong: đếm tuần này và tuần trước (để so sánh)
+    let done_at: Vec<String> = c
         .tasks
         .iter()
         .filter(|t| t.status == "done")
-        .filter(|t| {
-            data::events(&c.c, &[t.id.as_str()], 1).ok().and_then(|e| e.into_iter().next()).is_some_and(|e| e.ts >= week)
-        })
-        .count();
+        .filter_map(|t| data::events(&c.c, &[t.id.as_str()], 1).ok().and_then(|e| e.into_iter().next()).map(|e| e.ts))
+        .collect();
+    let done_week = done_at.iter().filter(|ts| **ts >= week).count();
+    let done_prev = done_at.iter().filter(|ts| **ts >= prev_week && **ts < week).count();
     let today = c.today_tokens();
     let d = c.day();
     let page = DashboardPage {
@@ -551,6 +569,11 @@ pub fn dashboard(s: &AppState) -> R {
         blocked: blocked.len(),
         blocked_hint: blocked.first().map(|t| format!("{} · {}", t.id, t.blocked_reason)).unwrap_or_else(|| "Không có task nào bị chặn".into()),
         done_week,
+        done_trend: match done_week as i64 - done_prev as i64 {
+            0 => format!("bằng tuần trước ({done_prev})"),
+            d if d > 0 => format!("↑ {d} so với tuần trước ({done_prev})"),
+            d => format!("↓ {} so với tuần trước ({done_prev})", -d),
+        },
         today_tok: fmt::tok(today),
         budget_tok: fmt::tok(c.daily_budget),
         today_pct: fmt::pct(today, c.daily_budget),
@@ -573,6 +596,142 @@ pub fn dashboard(s: &AppState) -> R {
         nav: c.nav("dashboard"),
     };
     Ok(page.render())
+}
+
+// ---------- Văn phòng trực quan (G10) ----------
+
+/// "2026-12-03 14:11", "2026-12-03T14:11:01"… → giờ. Không đọc được → `None` (không đoán thời gian).
+fn parse_ts(ts: &str) -> Option<chrono::NaiveDateTime> {
+    let t = ts.trim().replace('T', " ");
+    let t = t.get(..16).unwrap_or(&t);
+    chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M").ok()
+}
+
+/// Gom dữ liệu đang có (index, hàng đợi Dispatcher, lần chạy đang diễn ra) cho [`office_view::build`].
+fn office_input(c: &Ctx) -> Result<office_view::Input> {
+    let cfg = c.s.config();
+    let last = data::last_event_at(&c.c)?;
+    let since = |id: &str| last.get(id).and_then(|t| parse_ts(t));
+    let a = c.s.auto();
+    Ok(office_view::Input {
+        now: Some(crate::runner::now()),
+        cfg: cfg.as_ref().map(|c| c.office_view.clone()).unwrap_or_default(),
+        depts: c
+            .depts
+            .iter()
+            .map(|d| (d.clone(), fmt::dept_label(d), cfg.as_ref().and_then(|c| c.depts.get(d)).is_some_and(|x| x.enabled)))
+            .collect(),
+        roles: c.agents.iter().map(|r| (r.clone(), fmt::agent_label(r), c.enabled.get(r).copied().unwrap_or(false))).collect(),
+        tasks: c
+            .tasks
+            .iter()
+            .map(|t| office_view::TaskIn {
+                id: t.id.clone(),
+                title: t.title.clone(),
+                owner: t.owner.clone(),
+                dept: t.dept.clone(),
+                status: t.status.clone(),
+                priority: t.priority.clone(),
+                attempts: t.attempts,
+                depends_on: t.depends_on.clone(),
+                blocked_reason: t.blocked_reason.clone(),
+                since: since(&t.id),
+            })
+            .collect(),
+        requests: c
+            .requests
+            .iter()
+            .map(|r| office_view::ReqIn {
+                id: r.id.clone(),
+                title: r.title.clone(),
+                status: r.status.clone(),
+                priority: r.priority.clone(),
+                since: since(&r.id).or_else(|| parse_ts(&r.updated)),
+            })
+            .collect(),
+        queue: c
+            .s
+            .queue()
+            .into_iter()
+            .map(|q| office_view::QueueIn { target: q.target, agent: q.agent, title: q.title, priority: q.priority.as_str().to_string(), wait: q.wait })
+            .collect(),
+        runs: c
+            .s
+            .active_runs()
+            .iter()
+            .filter(|r| !r.done())
+            .map(|r| {
+                let ev = r.events.lock().unwrap();
+                office_view::RunIn {
+                    run_id: r.spec.run_id.clone(),
+                    target: r.spec.target.clone(),
+                    agent: r.spec.agent.clone(),
+                    started: r.spec.started,
+                    timeout_minutes: (r.spec.timeout.as_secs() / 60) as i64,
+                    last_tool: ev.iter().rev().find(|e| e.kind == "tool").map(|e| e.text.clone()).unwrap_or_default(),
+                    last_event_t: ev.last().map(|e| e.t),
+                }
+            })
+            .collect(),
+        disp: office_view::DispIn {
+            looping: a.looping,
+            paused: a.paused,
+            limited_until: a.until,
+            slots: c.s.workers(),
+            workers_label: c.s.workers_label(),
+            note: a.last,
+            daily_used: c.today_tokens(),
+            daily_budget: c.daily_budget,
+        },
+        errors: c.s.error_count(),
+    })
+}
+
+/// Màn Văn phòng đã dựng, hoặc `None` khi `[office_view] enabled = false`.
+pub fn office_view_of(s: &AppState) -> Result<Option<office_view::View>> {
+    if !office_enabled(s) {
+        return Ok(None);
+    }
+    let c = Ctx::load(s)?;
+    Ok(Some(office_view::build(&office_input(&c)?)))
+}
+
+pub fn office_enabled(s: &AppState) -> bool {
+    s.config().is_some_and(|c| c.office_view.enabled)
+}
+
+#[derive(Template)]
+#[template(path = "office.html")]
+struct OfficePage {
+    nav: Nav,
+    v: office_view::View,
+    clock: String,
+}
+
+#[derive(Template)]
+#[template(path = "office_body.html")]
+struct OfficeBody {
+    v: office_view::View,
+    clock: String,
+}
+
+fn clock() -> String {
+    crate::runner::now().format("%H:%M:%S").to_string()
+}
+
+/// Trang `/office`. `None` = đang tắt.
+pub fn office(s: &AppState) -> Result<Option<askama::Result<String>>> {
+    if !office_enabled(s) {
+        return Ok(None);
+    }
+    let c = Ctx::load(s)?;
+    let v = office_view::build(&office_input(&c)?);
+    Ok(Some(OfficePage { nav: c.nav("office"), v, clock: clock() }.render()))
+}
+
+/// Phần thân của `/office` (trang hỏi lại mỗi 2 giây rồi thay vào, không tải lại cả trang).
+pub fn office_live(s: &AppState) -> Result<Option<askama::Result<String>>> {
+    Ok(office_view_of(s)?.map(|v| OfficeBody { v, clock: clock() }.render()))
 }
 
 // ---------- Bảng công việc ----------

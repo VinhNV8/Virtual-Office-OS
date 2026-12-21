@@ -645,6 +645,9 @@ impl AppState {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(dashboard))
+        .route("/office", get(office))
+        .route("/office/live", get(office_live))
+        .route("/api/office", get(office_api))
         .route("/board", get(board))
         .route("/tasks/{id}", get(task))
         .route("/projects", get(projects))
@@ -976,4 +979,29 @@ async fn css() -> impl IntoResponse {
 }
 async fn js() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../../static/app.js"))
+}
+
+// ---------- G10: Văn phòng trực quan ----------
+
+async fn office(State(s): State<AppState>) -> Page {
+    match pages::office(&s)? {
+        Some(r) => html(r),
+        None => not_found("trang Văn phòng (đang tắt: [office_view] enabled = false trong vo.toml)"),
+    }
+}
+
+/// Phần thân trang Văn phòng, trang hỏi lại mỗi 2 giây.
+async fn office_live(State(s): State<AppState>) -> Page {
+    match pages::office_live(&s)? {
+        Some(r) => Ok(([(header::CACHE_CONTROL, "no-store")], Html(r?)).into_response()),
+        None => not_found("trang Văn phòng"),
+    }
+}
+
+/// Cùng dữ liệu dạng JSON (phòng, bàn, chỗ tắc).
+async fn office_api(State(s): State<AppState>) -> Page {
+    match pages::office_view_of(&s)? {
+        Some(v) => Ok(([(header::CACHE_CONTROL, "no-store")], axum::Json(v)).into_response()),
+        None => Ok((StatusCode::NOT_FOUND, axum::Json(serde_json::json!({"error": "office_view đang tắt"}))).into_response()),
+    }
 }

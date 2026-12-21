@@ -36,17 +36,27 @@
 {% endif %}
 
 <section class="kpis" aria-label="Chỉ số">
-  <a class="kpi" href="/board">
+  {% if doing.is_empty() && review == 0 && blocked == 0 %}
+  <a class="kpi kpi-calm" href="{% if nav.office_on %}/office{% else %}/board{% endif %}">
+    <span class="kpi-calm-i" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+    <span class="kpi-calm-b">
+      <strong>Không có gì đang chờ</strong>
+      <span class="muted">0 việc đang chạy · 0 chờ kiểm duyệt · 0 bị chặn. Giao việc mới để nhân viên AI bắt tay vào làm.</span>
+    </span>
+  </a>
+  {% else %}
+  <a class="kpi{% if doing.is_empty() %} kpi-zero{% endif %}" href="/board">
     <span class="kpi-l"><span class="dot dot-doing"></span>Đang làm</span>
     {% if doing.len() > 0 %}
       {% for q in doing %}{% if loop.first %}<span class="kpi-task"><code>{{ q.id }}</code> {{ q.title }}</span><span class="muted">{{ q.agent }}{% if doing.len() > 1 %} · và {{ doing.len() - 1 }} task khác{% endif %}</span>{% endif %}{% endfor %}
     {% else %}
-      <span class="kpi-n">0</span><span class="muted">Không task nào đang chạy</span>
+      <span class="kpi-n">0</span><span class="muted">Chưa có việc nào đang chạy</span>
     {% endif %}
   </a>
-  <a class="kpi" href="/board"><span class="kpi-l">Chờ review</span><span class="kpi-n">{{ review }}</span><span class="muted">Reviewer xử lý tiếp theo</span></a>
-  <a class="kpi" href="/decisions"><span class="kpi-l">Bị chặn</span><span class="kpi-n{% if blocked > 0 %} red{% endif %}">{{ blocked }}</span><span class="muted ell">{{ blocked_hint }}</span></a>
-  <a class="kpi" href="/board"><span class="kpi-l">Hoàn thành tuần này</span><span class="kpi-n">{{ done_week }}</span><span class="muted">task chuyển sang done</span></a>
+  <a class="kpi{% if review == 0 %} kpi-zero{% endif %}" href="/board"><span class="kpi-l">Chờ kiểm duyệt</span><span class="kpi-n">{{ review }}</span><span class="muted">{% if review == 0 %}Không có việc chờ duyệt{% else %}Reviewer sẽ xem tiếp{% endif %}</span></a>
+  <a class="kpi{% if blocked == 0 %} kpi-zero{% endif %}" href="/decisions"><span class="kpi-l">Bị chặn</span><span class="kpi-n{% if blocked > 0 %} red{% endif %}">{{ blocked }}</span><span class="muted ell">{{ blocked_hint }}</span></a>
+  {% endif %}
+  <a class="kpi" href="/board"><span class="kpi-l">Hoàn thành tuần này</span><span class="kpi-n">{{ done_week }}</span><span class="kpi-trend{% if done_trend.starts_with("↑") %} up{% else if done_trend.starts_with("↓") %} down{% endif %}">{{ done_trend }}</span></a>
   <a class="kpi" href="/runs">
     <span class="kpi-l">Token hôm nay</span>
     <span class="kpi-n">{{ today_tok }} <small>/ {{ budget_tok }}</small></span>
@@ -69,8 +79,16 @@
     {% endfor %}
   </section>
 
-  <section class="card">
-    <div class="card-h"><div><h2>Hàng đợi Dispatcher</h2><span class="small muted">Đúng thứ tự sẽ chạy: lập kế hoạch → kiểm duyệt → làm task; trong nhóm theo ưu tiên → hạn → ngày tạo</span></div><a href="/board">Bảng công việc</a></div>
+  <section class="card card-fill">
+    <div class="card-h"><h2 title="Đúng thứ tự sẽ chạy: lập kế hoạch → kiểm duyệt → làm task; trong nhóm theo ưu tiên → hạn → ngày tạo">Việc sắp làm</h2><a href="/board">Bảng công việc</a></div>
+    {% if queue.is_empty() %}
+    <div class="empty-state">
+      <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></svg>
+      <strong>Đã làm hết việc</strong>
+      <span>Không có yêu cầu mới, việc chờ duyệt hay việc cần làm. Giao việc mới để cả văn phòng chạy tiếp.</span>
+      <a class="btn primary sm" href="/inbox/new">+ Giao việc mới</a>
+    </div>
+    {% else %}
     <ol class="queue">
       {% for q in queue %}
       <li{% if !q.wait.is_empty() %} class="q-wait"{% endif %}>
@@ -82,11 +100,10 @@
         <span class="tag {{ q.prio_class }}">{{ q.prio_label }}</span>
         <span class="qa">{{ q.cmd }} · {{ q.agent }}</span>
       </li>
-      {% else %}
-      <li class="empty">Hàng đợi trống: không có yêu cầu mới, task chờ review hay task cần làm</li>
       {% endfor %}
       {% if queue_more > 0 %}<li class="empty">và {{ queue_more }} việc khác</li>{% endif %}
     </ol>
+    {% endif %}
   </section>
 </div>
 
@@ -104,18 +121,17 @@
   </section>
 
   <section class="card">
-    <div class="card-h"><h2>Hoạt động gần đây</h2><span class="small muted">Nguồn: mục Log trong file</span></div>
+    <div class="card-h"><h2>Hoạt động gần đây</h2></div>
     <ul class="events">
       {% for e in events %}
       <li>
-        <span class="ev-t">{{ e.when }}</span>
+        <a class="ev-t" href="{{ e.file_href }}" title="Mở nhật ký: {{ e.file }}">{{ e.when }}</a>
         <div class="min0">
           <span><strong style="color: {{ e.color }}">{{ e.who }}</strong> {% if !e.href.is_empty() %}<a href="{{ e.href }}">{{ e.ref_id }}</a>{% else %}{{ e.ref_id }}{% endif %} · {{ e.msg }}</span>
-          <a class="ev-f" href="{{ e.file_href }}">{{ e.file }}</a>
         </div>
       </li>
       {% else %}
-      <li class="empty">Chưa có hoạt động</li>
+      <li class="empty">Chưa có hoạt động. Khi nhân viên AI làm việc, nhật ký sẽ hiện ở đây.</li>
       {% endfor %}
     </ul>
   </section>

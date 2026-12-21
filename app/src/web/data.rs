@@ -203,3 +203,10 @@ pub fn events(c: &Connection, ref_ids: &[&str], limit: usize) -> Result<Vec<Even
 pub fn indexed_at(c: &Connection) -> String {
     c.query_row("SELECT value FROM meta WHERE key='indexed_at'", [], |r| r.get(0)).unwrap_or_default()
 }
+
+/// Giờ dòng Log cuối của từng đối tượng (task, REQ): `ref_id → ts`. Dùng cho "thời gian ở trạng thái" (G10).
+pub fn last_event_at(c: &Connection) -> Result<std::collections::HashMap<String, String>> {
+    let mut st = c.prepare("SELECT ref_id, MAX(ts) FROM events WHERE ref_id <> '' GROUP BY ref_id")?;
+    let rows = st.query_map([], |r| Ok((s(r, 0)?, s(r, 1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}

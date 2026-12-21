@@ -503,6 +503,17 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
   - `office/vo.toml`: `workers = "auto"`, `max_workers = 4`. Test thêm: 1 unit test, 2 test tích hợp (tăng khi có việc chờ, giảm một nửa và nhớ sau khi mở lại).
 - **Còn biết:** file sửa ngoài web (VS Code) trong lúc agent chạy vẫn bị tính cho agent, như trước G8. Test `web_run_button_live_page_and_stop` có thể lỗi khi máy rất bận: test đọc `/runs` trước khi index được dựng lại (có từ trước G8).
 
+### G10 · Văn phòng trực quan
+
+**Vì sao:** thông tin "đang kẹt ở đâu" nằm rải ở 4–5 trang (hàng đợi, trang task, Cần duyệt, thanh bên). Spec: [specs/G10-van-phong-truc-quan.md](specs/G10-van-phong-truc-quan.md).
+
+**Kết quả 21/12/2026:**
+- Trang **Văn phòng** (`/office`): mỗi phòng ban trong `vo.toml` là 1 phòng (tự sinh), thêm Phòng Kế hoạch, Phòng Kiểm duyệt, Bàn CEO, Phòng máy. Mỗi việc là 1 bàn: ◉ đang chạy, ● chờ người, ◌ chờ hệ thống, ▲ tắc. Lý do chờ lấy nguyên văn từ Dispatcher.
+- 10 luật chỗ tắc T1–T10 do Rust tính, 0 token. Dải "Chỗ tắc lớn nhất" trên cùng, huy hiệu đỏ trên thanh bên khi có tắc mức Cao.
+- Chỉ 2D (HTML + CSS), không thêm crate hay thư viện JS. Tự cập nhật mỗi 2 giây mà không tải lại trang.
+- `[office_view]` trong `vo.toml`: `enabled` và các ngưỡng. Thiếu mục = bật, ngưỡng mặc định.
+- Test: 11 unit test (`office_view.rs`), 4 test tích hợp (`tests/office_view.rs`).
+
 ---
 
 ## 6. Thư viện Rust dự kiến

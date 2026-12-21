@@ -44,6 +44,30 @@
     return wire();
   }
 
+  // Màn Văn phòng (G10): hỏi phần thân mỗi 2 giây rồi thay vào, không tải lại cả trang (thời gian phải chạy).
+  // Đang dùng bàn phím trong vùng này thì để lượt sau, không làm mất chỗ đang chọn.
+  var office = document.querySelector('[data-office]');
+  if (office) {
+    var say = document.getElementById('office-say');
+    var lastHtml = office.innerHTML;
+    var pollOffice = function () {
+      fetch('/office/live', { cache: 'no-store' })
+        .then(function (r) { if (!r.ok) throw r.status; return r.text(); })
+        .then(function (html) {
+          if (html !== lastHtml && !office.contains(document.activeElement)) {
+            lastHtml = html;
+            office.innerHTML = html;
+            var top = office.querySelector('[data-say]');
+            if (say && top && say.textContent !== top.dataset.say) say.textContent = top.dataset.say;
+          }
+          setTimeout(pollOffice, 2000);
+        })
+        .catch(function () { setTimeout(pollOffice, 5000); });
+    };
+    setTimeout(pollOffice, 2000);
+    return wire();
+  }
+
   function tick() {
     fetch('/api/version', { cache: 'no-store' })
       .then(function (r) { return r.text(); })
