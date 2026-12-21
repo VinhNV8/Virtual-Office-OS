@@ -58,7 +58,7 @@ macro_rules! str_enum {
     };
 }
 
-str_enum!(TaskStatus default Todo { Todo = "todo", Doing = "doing", Review = "review", Done = "done", Blocked = "blocked", Cancelled = "cancelled" });
+str_enum!(TaskStatus default Todo { Todo = "todo", Doing = "doing", Waiting = "waiting", Review = "review", Done = "done", Blocked = "blocked", Cancelled = "cancelled" });
 str_enum!(ProjectStatus default Proposed { Proposed = "proposed", Active = "active", Done = "done", Cancelled = "cancelled" });
 str_enum!(RequestStatus default New { New = "new", Planning = "planning", AwaitingApproval = "awaiting_approval", Approved = "approved", Rejected = "rejected", Done = "done" });
 str_enum!(Priority default Medium { Urgent = "urgent", High = "high", Medium = "medium", Low = "low" });
@@ -163,6 +163,12 @@ pub struct Run {
     pub exit: String,
     #[serde(default)]
     pub summary: String,
+    /// G9.3: lượt `/reply` trả lời chủ đề này (`task` là task của người hỏi, token trừ vào task đó)
+    #[serde(default)]
+    pub thread: String,
+    /// G9.3: người được hỏi mà lượt `/reply` trả lời thay (`pm` hoặc `T-xxxx`)
+    #[serde(default)]
+    pub reply_for: String,
     #[serde(skip)]
     pub path: String,
 }

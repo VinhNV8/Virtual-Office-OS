@@ -26,6 +26,8 @@ pub struct Ident {
     pub task: String,
     /// `work`, `review`, `reply`
     pub cmd: String,
+    /// Lượt `/reply` (G9.3): chủ đề đang trả lời. Rỗng với lệnh khác
+    pub thread: String,
 }
 
 impl Ident {
@@ -45,10 +47,14 @@ pub fn allowed(ident: &Ident) -> Vec<String> {
 
 /// Nội dung file `--mcp-config` cho lần chạy.
 pub fn config_json(vo_exe: &Path, office: &Path, ident: &Ident) -> Value {
-    json!({"mcpServers": {"vo": {
-        "command": vo_exe.to_string_lossy(),
-        "args": ["--office", office.to_string_lossy(), "mcp", "--run", ident.run, "--agent", ident.agent, "--task", ident.task, "--cmd", ident.cmd],
-    }}})
+    let mut args: Vec<String> = ["--office", &office.to_string_lossy(), "mcp", "--run", &ident.run, "--agent", &ident.agent, "--task", &ident.task, "--cmd", &ident.cmd]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    if !ident.thread.is_empty() {
+        args.extend(["--thread".to_string(), ident.thread.clone()]);
+    }
+    json!({"mcpServers": {"vo": {"command": vo_exe.to_string_lossy(), "args": args}}})
 }
 
 /// Đường dẫn `vo.exe` để claude chạy `vo mcp`: biến `VO_BIN`, chương trình đang chạy (nếu là `vo`),
@@ -124,7 +130,18 @@ pub fn call(root: &Path, ident: &Ident, name: &str, args: &Value, now: chrono::N
             room::read(&o, &me, &input)
         }
         POST => {
-            let input: PostInput = serde_json::from_value(args).map_err(|e| format!("Tham số sai: {e}"))?;
+            let mut input: PostInput = serde_json::from_value(args).map_err(|e| format!("Tham số sai: {e}"))?;
+            // Lượt trả lời: chỉ nhắn trong chủ đề được giao (bỏ trống `thread` = chủ đề đó)
+            if !ident.thread.is_empty() {
+                match input.thread.trim() {
+                    "" if !input.title.trim().is_empty() => {
+                        return Err(format!("Lượt này chỉ trả lời chủ đề {}, không mở chủ đề mới. Bỏ `title`.", ident.thread));
+                    }
+                    "" => input.thread = ident.thread.clone(),
+                    t if t == ident.thread => {}
+                    t => return Err(format!("Lượt này chỉ trả lời chủ đề {}, không nhắn được vào `{t}` hay mở chủ đề mới.", ident.thread)),
+                }
+            }
             let cfg = o.config.as_ref().map(|c| c.room.clone()).unwrap_or_default();
             let m = room::check_post(&o, &cfg, &me, &input, now)?;
             room::append(root, &me.journal(now), &m).map_err(|e| format!("Không ghi được tin nhắn: {e}"))?;

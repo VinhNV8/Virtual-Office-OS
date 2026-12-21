@@ -157,6 +157,8 @@ pub struct Thread {
     pub messages: Vec<usize>,
     /// Đang chờ ai trả lời (`pm`, `T-xxxx`, `ceo`), theo thứ tự được hỏi
     pub waiting_on: Vec<String>,
+    /// Câu hỏi chưa có trả lời: (người hỏi, người được hỏi, thời điểm hỏi), mỗi cặp 1 lần (câu hỏi cuối)
+    pub pending: Vec<(String, String, String)>,
     /// Có `quyet_dinh`, hoặc task của chủ đề đã xong/huỷ
     pub closed: bool,
     /// Số tin của agent (không tính CEO, hệ thống)
@@ -213,10 +215,17 @@ pub fn threads(o: &Office) -> Vec<Thread> {
                 continue;
             }
             for who in m.to.iter().filter(|w| *w != "all") {
-                let answered = ms[k + 1..].iter().any(|x| x.speaker() == *who);
-                if !answered && !t.waiting_on.contains(who) {
+                // CEO nhắn sau câu hỏi = đã trả lời thay mọi người (CEO chốt)
+                let answered = ms[k + 1..].iter().any(|x| x.speaker() == *who || x.from == "ceo");
+                if answered {
+                    continue;
+                }
+                if !t.waiting_on.contains(who) {
                     t.waiting_on.push(who.clone());
                 }
+                let asker = m.speaker();
+                t.pending.retain(|(a, w, _)| !(a == &asker && w == who));
+                t.pending.push((asker, who.clone(), m.ts.clone()));
             }
         }
         if o.tasks.iter().any(|x| x.id == t.task && matches!(x.status, TaskStatus::Done | TaskStatus::Cancelled)) {
@@ -224,6 +233,51 @@ pub fn threads(o: &Office) -> Vec<Thread> {
         }
     }
     out
+}
+
+// ---------- Dùng cho Runner, Dispatcher (G9.3) ----------
+
+/// Các chủ đề đang chặn task `task`: còn câu hỏi của người làm task đó (`T-xxxx`) chưa ai trả lời.
+pub fn blocking<'a>(all: &'a [Thread], task: &str) -> Vec<&'a Thread> {
+    all.iter().filter(|t| t.is_open() && t.pending.iter().any(|(a, _, _)| a == task)).collect()
+}
+
+/// Chủ đề có dính tới task `task`: mở từ task đó, hoặc có tin của / gửi cho / về task đó.
+pub fn linked(o: &Office, t: &Thread, task: &str) -> bool {
+    t.task == task || t.messages.iter().map(|&i| &o.messages[i]).any(|m| m.task == task || m.as_task == task || m.to.iter().any(|x| x == task))
+}
+
+/// Số tin `who` (`pm`, `T-xxxx`) đã gửi trong chủ đề.
+pub fn replies(o: &Office, t: &Thread, who: &str) -> usize {
+    t.messages.iter().filter(|&&i| o.messages[i].speaker() == who).count()
+}
+
+/// Các `quyet_dinh` gần nhất (tối đa `n`) của dự án, cũ trước mới sau.
+pub fn decisions<'a>(o: &'a Office, project: &str, n: usize) -> Vec<&'a Message> {
+    let v: Vec<&Message> = o.messages.iter().filter(|m| m.project == project && m.kind == "quyet_dinh").collect();
+    v[v.len().saturating_sub(n)..].to_vec()
+}
+
+/// Hệ thống nhắn vào chủ đề có sẵn (vd báo `@ceo` khi lượt trả lời không có kết quả). Ghi `room/system-<tháng>.jsonl`.
+/// Không qua [`check_post`] (hệ thống không bị luật của agent). Trả đường dẫn file đã ghi.
+pub fn system_post(o: &Office, thread: &Thread, to: &[&str], kind: &str, text: &str, now: chrono::NaiveDateTime) -> std::io::Result<String> {
+    let base = format!("SYS-{}", now.format("%Y%m%d-%H%M%S"));
+    let n = o.messages.iter().filter(|m| m.id.starts_with(&format!("{base}-m"))).count() + 1;
+    let m = Message {
+        id: format!("{base}-m{n}"),
+        ts: now.format("%Y-%m-%dT%H:%M:%S").to_string(),
+        thread: thread.id.clone(),
+        project: thread.project.clone(),
+        task: thread.task.clone(),
+        from: "system".into(),
+        to: to.iter().map(|s| s.to_string()).collect(),
+        kind: kind.into(),
+        text: text.chars().take(MAX_TEXT).collect(),
+        ..Default::default()
+    };
+    let rel = shared_journal("system", &now.format("%Y-%m").to_string());
+    append(&o.root, &rel, &m)?;
+    Ok(rel)
 }
 
 // ---------- Gửi tin ----------

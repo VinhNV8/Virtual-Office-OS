@@ -32,6 +32,8 @@ pub enum Cmd {
     Work,
     Review,
     Plan,
+    /// G9.3: trả lời 1 chủ đề trong phòng dự án (đích `TH-…`)
+    Reply,
 }
 
 impl Cmd {
@@ -40,6 +42,7 @@ impl Cmd {
             Cmd::Work => "work",
             Cmd::Review => "review",
             Cmd::Plan => "plan",
+            Cmd::Reply => "reply",
         }
     }
     pub fn label(self) -> &'static str {
@@ -47,6 +50,7 @@ impl Cmd {
             Cmd::Work => "Làm task",
             Cmd::Review => "Kiểm duyệt",
             Cmd::Plan => "Lập kế hoạch",
+            Cmd::Reply => "Trả lời trong phòng",
         }
     }
 }
@@ -62,10 +66,14 @@ pub struct Options {
 pub struct Spec {
     pub run_id: String,
     pub cmd: Cmd,
-    /// `T-xxxx` hoặc `REQ-xxxx`
+    /// `T-xxxx`, `REQ-xxxx` hoặc `TH-…` (chủ đề, lượt `/reply`)
     pub target: String,
-    /// File của target, tương đối từ office/
+    /// File Runner ghi Log giao việc, tương đối từ office/. Lượt `/reply`: file task của người hỏi
     pub target_path: String,
+    /// Task tính ngân sách và ghi vào RUN json: = `target`, trừ lượt `/reply` (task của người hỏi)
+    pub task: String,
+    /// Lượt `/reply`: trả lời thay ai (`pm` hoặc `T-xxxx`)
+    pub reply_for: String,
     pub agent: String,
     /// Phòng ban của task (rỗng nếu không có)
     pub dept: String,
@@ -271,6 +279,70 @@ pub fn handoffs(o: &Office, t: &crate::model::Task) -> Option<String> {
     Some(parts.join("\n\n"))
 }
 
+/// Số `quyet_dinh` gần nhất của dự án nạp vào hồ sơ (G9.3).
+pub const DECISIONS_IN_PROFILE: usize = 5;
+
+fn decisions_text(o: &Office, project: &str) -> Option<String> {
+    let ds = crate::room::decisions(o, project, DECISIONS_IN_PROFILE);
+    (!ds.is_empty()).then(|| format!("### Quyết định gần đây trong phòng dự án {project}\n\n{}", ds.iter().map(|m| format!("{} {}", m.thread, crate::room::render_message(m))).collect::<String>().trim_end()))
+}
+
+/// Phần "Phòng dự án" của hồ sơ `/work` (`work = true`) và `/review` (G9.3, spec mục 8.4): các chủ đề dính tới task
+/// (đủ nội dung), và với `/work` thêm danh sách chủ đề đang mở của dự án (chỉ tiêu đề) và các quyết định gần đây.
+/// `None` khi không có gì để nạp.
+pub fn room_context(o: &Office, t: &crate::model::Task, work: bool) -> Option<String> {
+    use crate::room;
+    let all = room::threads(o);
+    let mine: Vec<&room::Thread> = all.iter().filter(|x| x.project == t.project && room::linked(o, x, &t.id)).collect();
+    let mut parts = vec![];
+    if !mine.is_empty() {
+        let body: Vec<String> = mine.iter().map(|x| room::render_thread(o, x, 30).trim_end().to_string()).collect();
+        let note = if work {
+            "Đọc trước khi làm tiếp: câu trả lời của đồng nghiệp, quyết định của PM, CEO có hiệu lực với task này."
+        } else {
+            "`quyet_dinh` của PM về cách hiểu tiêu chí có hiệu lực khi chấm (PM không đổi được nội dung tiêu chí)."
+        };
+        parts.push(format!("### Chủ đề trong phòng dự án dính tới {}\n\n{note}\n\n{}", t.id, body.join("\n\n")));
+    }
+    if work {
+        let others: Vec<&room::Thread> = all.iter().filter(|x| x.project == t.project && x.is_open() && !mine.iter().any(|m| m.id == x.id)).collect();
+        if !others.is_empty() {
+            parts.push(format!("### Chủ đề khác đang mở trong dự án {}\n\n{}", t.project, room::render_list(o, &others).trim_end()));
+        }
+        parts.extend(decisions_text(o, &t.project));
+    }
+    (!parts.is_empty()).then(|| format!("## Phòng dự án (hệ thống nạp sẵn)\n\n{}", parts.join("\n\n")))
+}
+
+/// Phần nạp sẵn cho lượt `/reply` (spec mục 8.2): trả lời với tư cách ai, Bàn giao của task được hỏi,
+/// toàn bộ chủ đề, các quyết định gần đây của dự án.
+pub fn reply_context(o: &Office, thread: &str, who: &str) -> String {
+    use crate::room;
+    let all = room::threads(o);
+    let Some(th) = all.iter().find(|t| t.id == thread) else {
+        return format!("## Lượt trả lời\n\n(Không tìm thấy chủ đề {thread}.)");
+    };
+    let mut parts = vec![if who == "pm" {
+        format!("## Lượt trả lời trong phòng dự án (hệ thống nạp sẵn)\n\nBạn trả lời chủ đề `{thread}` với tư cách `@pm`.")
+    } else {
+        format!(
+            "## Lượt trả lời trong phòng dự án (hệ thống nạp sẵn)\n\nBạn trả lời chủ đề `{thread}` với tư cách người làm `{who}`: \
+             đồng nghiệp hỏi về task bạn đã làm. Dưới đây là phần bạn đã bàn giao."
+        )
+    }];
+    if let Some(x) = o.tasks.iter().find(|x| x.id == who) {
+        let mut s = format!("### {} · {} · {}\n", x.id, x.title, x.status);
+        if !x.outputs.is_empty() {
+            s += &format!("Output: {}\n", x.outputs.join(", "));
+        }
+        s += &if x.handoff.is_empty() { "(Chưa có mục Bàn giao. Đọc file Output.)".to_string() } else { clip(&x.handoff, HANDOFF_MAX_CHARS) };
+        parts.push(s.trim_end().to_string());
+    }
+    parts.push(format!("### Chủ đề\n\n{}", room::render_thread(o, th, 100).trim_end()));
+    parts.extend(decisions_text(o, &th.project));
+    parts.join("\n\n")
+}
+
 /// Hồ sơ nhân viên Rust nạp sẵn qua `--append-system-prompt-file` (agent không cần tự mở các file này):
 /// file vai trò + file phòng ban của task. Reviewer được nạp thêm file vai trò của người làm để lấy "Tiêu chí duyệt".
 /// `extra`: phần thêm ở cuối (G9: Bàn giao từ các task trước, [`handoffs`]).
@@ -313,6 +385,10 @@ pub struct Checked {
     pub budget_left: Option<u64>,
     /// Phạm vi ghi cụ thể ([`guard::expand`])
     pub write: Vec<String>,
+    /// Task tính ngân sách ([`Spec::task`])
+    pub task: String,
+    /// Lượt `/reply`: trả lời thay ai ([`Spec::reply_for`])
+    pub reply_for: String,
 }
 
 impl Checked {
@@ -336,7 +412,30 @@ pub fn check(o: &Office, cfg: &Config, target: &str, now: NaiveDateTime, busy: &
     let mut dept = String::new();
     let mut doer = None;
     let mut outputs = vec![];
-    let (cmd, target_path, agent, needs_plan_approval, dispatch) = if target.starts_with("T-") {
+    let mut task_id = target.to_string();
+    let mut reply_for = String::new();
+    let (cmd, target_path, agent, needs_plan_approval, dispatch) = if target.starts_with("TH-") {
+        if !cfg.room.enabled {
+            bail!("Phòng dự án đang tắt (`[room] enabled = false` trong vo.toml).");
+        }
+        let all = crate::room::threads(o);
+        let th = all.iter().find(|t| t.id == target).with_context(|| format!("không có chủ đề {target}"))?;
+        if th.closed {
+            bail!("{target} đã đóng (có quyết định, hoặc task đã xong).");
+        }
+        let (who, asker) = reply_due(o, cfg, th)?;
+        let t = o.tasks.iter().find(|t| t.id == asker).with_context(|| format!("không tìm thấy task {asker} của người hỏi"))?;
+        let agent = if who == "pm" {
+            "pm".to_string()
+        } else {
+            let x = o.tasks.iter().find(|x| x.id == who).with_context(|| format!("không tìm thấy {who}"))?;
+            dept = x.dept.clone();
+            x.owner.clone()
+        };
+        task_id = t.id.clone();
+        reply_for = who;
+        (Cmd::Reply, t.path.clone(), agent, false, false)
+    } else if target.starts_with("T-") {
         let t = o.tasks.iter().find(|t| t.id == target).with_context(|| format!("không tìm thấy {target} (hoặc file lỗi)"))?;
         dept = t.dept.clone();
         doer = Some(t.owner.clone());
@@ -421,10 +520,11 @@ pub fn check(o: &Office, cfg: &Config, target: &str, now: NaiveDateTime, busy: &
         }
     };
     if cmd != Cmd::Plan {
-        let t = o.tasks.iter().find(|t| t.id == target).unwrap();
-        let u = used(&|r| r.task == target);
+        // Lượt `/reply` tính vào ngân sách task của người hỏi (spec G9 mục 8.2)
+        let t = o.tasks.iter().find(|t| t.id == task_id).unwrap();
+        let u = used(&|r| r.task == task_id);
         if t.budget_tokens > 0 && u >= t.budget_tokens {
-            bail!("{target} đã dùng {u} / {} token ngân sách. CEO tăng `budget_tokens` hoặc huỷ task.", t.budget_tokens);
+            bail!("{task_id} đã dùng {u} / {} token ngân sách. CEO tăng `budget_tokens` hoặc huỷ task.", t.budget_tokens);
         }
         cap(t.budget_tokens, u);
     }
@@ -449,8 +549,44 @@ pub fn check(o: &Office, cfg: &Config, target: &str, now: NaiveDateTime, busy: &
         cap(d.weekly_tokens, u);
     }
     let task_file = if cmd == Cmd::Plan { "" } else { target_path.as_str() };
-    let write = guard::expand(&a.write, task_file, &outputs);
-    Ok(Checked { cmd, target_path, agent, dept, doer, needs_plan_approval, dispatch, budget_left: left, write })
+    // Lượt `/reply`: chỉ nhắn, không ghi file nào (G9.4 mới cho PM tạo task phát sinh)
+    let write = if cmd == Cmd::Reply { vec![] } else { guard::expand(&a.write, task_file, &outputs) };
+    Ok(Checked { cmd, target_path, agent, dept, doer, needs_plan_approval, dispatch, budget_left: left, write, task: task_id, reply_for })
+}
+
+/// Người cần trả lời tiếp trong chủ đề `th` (theo thứ tự được hỏi) và task của người hỏi (tính ngân sách).
+/// Bỏ qua: `@ceo` (CEO tự trả lời trên web); người đã trả lời đủ `replies_per_agent` lần; người đã có 1 lượt
+/// trả lời sau câu hỏi mà không ra kết quả (trừ khi bị giới hạn gói hoặc app tắt giữa chừng): chờ CEO.
+pub fn reply_due(o: &Office, cfg: &Config, th: &crate::room::Thread) -> Result<(String, String)> {
+    let mut why = vec![];
+    if th.agent_messages >= cfg.room.messages_per_thread as usize {
+        bail!("{} đã đủ {} tin của nhân viên: chờ CEO chốt.", th.id, cfg.room.messages_per_thread);
+    }
+    for (asker, who, at) in &th.pending {
+        if who == "ceo" {
+            continue;
+        }
+        let n = crate::room::replies(o, th, who);
+        if n >= cfg.room.replies_per_agent as usize {
+            why.push(format!("@{who} đã trả lời {n} lần (tối đa {}): chờ CEO chốt", cfg.room.replies_per_agent));
+            continue;
+        }
+        let tried = o
+            .runs
+            .iter()
+            .filter(|r| r.thread == th.id && &r.reply_for == who && r.started.as_str() >= at.as_str())
+            .rfind(|r| r.exit != RunExit::RateLimited.as_str() && !r.summary.contains(RECOVER_LOG));
+        if let Some(r) = tried {
+            why.push(format!("lượt trả lời của @{who} ({}) kết thúc `{}` mà chưa có câu trả lời: chờ CEO", r.id, r.exit));
+            continue;
+        }
+        let asker = if asker.starts_with("T-") { asker.clone() } else { th.task.clone() };
+        return Ok((who.clone(), asker));
+    }
+    if why.is_empty() {
+        bail!("{} không chờ nhân viên nào trả lời.", th.id);
+    }
+    bail!("{}: {}.", th.id, why.join("; "))
 }
 
 /// Kiểm tra điều kiện, chọn lệnh, giao việc (todo → doing). Lỗi = không ghi gì.
@@ -462,11 +598,17 @@ pub fn prepare(root: &Path, opts: &Options, target: &str, now: NaiveDateTime, bu
     if let Some(why) = conflict(target, &checked.lock(), busy) {
         bail!("{target}: {why}");
     }
-    let Checked { cmd, target_path, agent, dept, doer, needs_plan_approval, dispatch, budget_left, write } = checked;
+    let Checked { cmd, target_path, agent, dept, doer, needs_plan_approval, dispatch, budget_left, write, task, reply_for } = checked;
     let a = &cfg.agents[&agent];
+    let room_on = cfg.room.enabled;
     let extra = match cmd {
-        Cmd::Work => o.tasks.iter().find(|t| t.id == target).and_then(|t| handoffs(&o, t)),
-        _ => None,
+        Cmd::Work => o.tasks.iter().find(|t| t.id == target).and_then(|t| {
+            let parts: Vec<String> = [handoffs(&o, t), room_on.then(|| room_context(&o, t, true)).flatten()].into_iter().flatten().collect();
+            (!parts.is_empty()).then(|| parts.join("\n\n---\n\n"))
+        }),
+        Cmd::Review => o.tasks.iter().find(|t| t.id == target).and_then(|t| room_on.then(|| room_context(&o, t, false)).flatten()),
+        Cmd::Reply => Some(reply_context(&o, target, &reply_for)),
+        Cmd::Plan => None,
     };
     let profile_text = profile(root, &agent, &dept, doer.as_deref().filter(|_| cmd == Cmd::Review), extra.as_deref())?;
 
@@ -509,8 +651,14 @@ pub fn prepare(root: &Path, opts: &Options, target: &str, now: NaiveDateTime, bu
     fs::create_dir_all(&dir)?;
     write_atomic(&root.join(&profile_rel), profile_text.as_bytes())?;
     // Phòng dự án (G9.2): gắn MCP server `vo mcp` của riêng lần chạy này, cho phép thêm đúng các công cụ của nó (DEC-0033)
-    if cfg.room.enabled && matches!(cmd, Cmd::Work | Cmd::Review) {
-        let ident = crate::mcp::Ident { run: run_id.clone(), agent: agent.clone(), task: target.to_string(), cmd: cmd.name().into() };
+    if room_on && matches!(cmd, Cmd::Work | Cmd::Review | Cmd::Reply) {
+        // Lượt `/reply` thay người làm T-xxxx: nhắn với tư cách T-xxxx (để chủ đề tính là T-xxxx đã trả lời)
+        let (as_task, thread) = match cmd {
+            Cmd::Reply if reply_for.starts_with("T-") => (reply_for.clone(), target.to_string()),
+            Cmd::Reply => (task.clone(), target.to_string()),
+            _ => (target.to_string(), String::new()),
+        };
+        let ident = crate::mcp::Ident { run: run_id.clone(), agent: agent.clone(), task: as_task, cmd: cmd.name().into(), thread };
         let exe = crate::mcp::vo_exe(&bin).context("không tìm thấy vo.exe để chạy phòng dự án (đặt biến VO_BIN, hoặc tắt [room] trong vo.toml)")?;
         let rel = mcp_rel(&run_id, now);
         let office = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
@@ -527,6 +675,8 @@ pub fn prepare(root: &Path, opts: &Options, target: &str, now: NaiveDateTime, bu
         (Cmd::Work, false) => format!("Chạy lại cho {agent} ({run_id})"),
         (Cmd::Review, _) => format!("Giao Reviewer kiểm duyệt ({run_id})"),
         (Cmd::Plan, _) => format!("Giao PM lập kế hoạch ({run_id})"),
+        (Cmd::Reply, _) if reply_for.starts_with("T-") => format!("Giao {agent} trả lời {target} thay @{reply_for} ({run_id})"),
+        (Cmd::Reply, _) => format!("Giao {agent} trả lời {target} ({run_id})"),
     };
     let full = root.join(&target_path);
     let mut text = normalize(&fs::read_to_string(&full)?);
@@ -541,6 +691,8 @@ pub fn prepare(root: &Path, opts: &Options, target: &str, now: NaiveDateTime, bu
         cmd,
         target: target.to_string(),
         target_path: target_path.clone(),
+        task,
+        reply_for,
         agent,
         dept,
         prompt,
@@ -793,6 +945,51 @@ fn set_status(root: &Path, rel: &str, fields: &[(&str, String)], log: &str) -> R
 /// Dòng Log khi bị giới hạn gói. Dispatcher nhận ra dòng này để chạy lại sau (không coi là kẹt).
 pub const RATE_LIMIT_LOG: &str = "Hết lượt gói Claude";
 
+/// Dòng Log khi task đang chờ đã có trả lời. Dispatcher thấy dòng này thì vẫn tự giao (không coi là "không tiến triển").
+pub const REPLIED_LOG: &str = "Đồng nghiệp đã trả lời";
+
+/// Kết thúc lượt `/reply` (spec mục 8.3). Trả câu báo kết quả. Không đổi trạng thái task: việc đưa task chờ về
+/// `todo` do [`release_waiting`] làm ở cuối [`finalize`].
+fn reply_done(root: &Path, spec: &Spec, exit: RunExit, summary: &str, now: NaiveDateTime, files: &mut Vec<String>) -> Result<String> {
+    let log = |m: &str| format!("- {} [dispatcher] {} ({})", ts(now), one_line(m), spec.run_id);
+    let who = if spec.reply_for.starts_with("T-") { format!("{} (người làm {})", spec.agent, spec.reply_for) } else { spec.agent.clone() };
+    if exit == RunExit::RateLimited {
+        set_status(root, &spec.target_path, &[], &log(&format!("{RATE_LIMIT_LOG}, lượt trả lời {} chạy lại sau: {summary}", spec.target)))?;
+        return Ok(format!("Hết lượt gói Claude. Lượt trả lời {} chạy lại sau.", spec.target));
+    }
+    let o = Office::load(root);
+    let posted = o.messages.iter().filter(|m| m.run == spec.run_id && m.thread == spec.target).count();
+    if posted > 0 {
+        set_status(root, &spec.target_path, &[], &log(&format!("{who} đã nhắn {posted} tin trong {}", spec.target)))?;
+        return Ok(format!("{who} đã trả lời {}.", spec.target));
+    }
+    // Không nhắn gì: báo CEO, task người hỏi vẫn chờ (Dispatcher không xếp lượt lại cho người này)
+    let why = if exit == RunExit::Ok { "kết thúc mà không nhắn gì".to_string() } else { format!("kết thúc `{}`: {}", exit.as_str(), one_line(summary).chars().take(200).collect::<String>()) };
+    if let Some(th) = crate::room::threads(&o).iter().find(|t| t.id == spec.target) {
+        let text = format!("{who} không trả lời được (lượt {} {why}). CEO trả lời giúp, hoặc bấm Bỏ qua để người hỏi làm theo phương án mặc định.", spec.run_id);
+        files.push(crate::room::system_post(&o, th, &["ceo"], "hoi", &text, now)?);
+    }
+    set_status(root, &spec.target_path, &[], &log(&format!("Lượt trả lời {} không có kết quả ({why}), chờ CEO", spec.target)))?;
+    Ok(format!("{who} không trả lời {}: {why}. Đã báo CEO.", spec.target))
+}
+
+/// Task `waiting` không còn chủ đề nào chặn (câu hỏi đã có trả lời, hoặc chủ đề đã đóng) → `todo` + Log.
+/// Gọi cuối mỗi lần chạy (G9.3), và sau khi CEO nhắn (G9.5). Trả các file đã sửa.
+pub fn release_waiting(root: &Path, run_id: &str, now: NaiveDateTime) -> Result<Vec<String>> {
+    let o = Office::load(root);
+    let all = crate::room::threads(&o);
+    let mut out = vec![];
+    for t in o.tasks.iter().filter(|t| t.status == TaskStatus::Waiting) {
+        if !crate::room::blocking(&all, &t.id).is_empty() {
+            continue;
+        }
+        let tag = if run_id.is_empty() { String::new() } else { format!(" ({run_id})") };
+        set_status(root, &t.path, &[("status", "todo".into())], &format!("- {} [dispatcher] {REPLIED_LOG}, trả về Cần làm{tag}", ts(now)))?;
+        out.push(t.path.clone());
+    }
+    Ok(out)
+}
+
 fn budget_msg(ex: &Exec) -> String {
     let (u, l) = ex.over_budget.unwrap_or_default();
     format!("Hết ngân sách: lần chạy dùng {u} token, chỉ còn {l}")
@@ -870,6 +1067,14 @@ pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external
         let first = viol[0].clone();
         if spec.cmd == Cmd::Plan {
             set_status(root, &spec.target_path, &[], &log(&format!("Hoàn tác {} file vì agent vi phạm quy trình: {first}", changes.len())))?;
+        } else if spec.cmd == Cmd::Reply {
+            // Tin nhắn vẫn giữ (trao đổi đã diễn ra), task của người hỏi không bị chặn: báo CEO
+            set_status(root, &spec.target_path, &[], &log(&format!("Lượt trả lời {} vi phạm, hoàn tác {} file: {first}", spec.target, changes.len())))?;
+            let o = Office::load(root);
+            if let Some(th) = crate::room::threads(&o).iter().find(|t| t.id == spec.target) {
+                let text = format!("Lượt trả lời của {} ({}) ghi file ngoài phạm vi, đã hoàn tác: {first}. CEO xem lại câu trả lời.", spec.agent, spec.run_id);
+                files.push(crate::room::system_post(&o, th, &["ceo"], "thong_bao", &text, now)?);
+            }
         } else {
             let reason = format!("Agent vi phạm quy trình ({}): {first}. Đã hoàn tác, bản của agent ở {}/", spec.run_id, spec.reverted_rel());
             set_status(
@@ -879,7 +1084,11 @@ pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external
                 &log(&format!("Hoàn tác {} file, chặn task: {first}", changes.len())),
             )?;
         }
-        out.note = format!("Vi phạm: {}. Đã hoàn tác {} file và chặn {}.", viol.join("; "), changes.len(), spec.target);
+        out.note = if spec.cmd == Cmd::Reply {
+            format!("Vi phạm: {}. Đã hoàn tác {} file, giữ tin nhắn, báo CEO.", viol.join("; "), changes.len())
+        } else {
+            format!("Vi phạm: {}. Đã hoàn tác {} file và chặn {}.", viol.join("; "), changes.len(), spec.target)
+        };
         summary = format!("VI PHẠM: {}. {summary}", viol.join("; "));
         files.extend(walkdir::WalkDir::new(root.join(spec.reverted_rel())).into_iter().flatten().filter(|e| e.file_type().is_file()).map(|e| {
             e.path().strip_prefix(root).unwrap_or(e.path()).to_string_lossy().replace('\\', "/")
@@ -887,7 +1096,28 @@ pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external
         out.violations = viol;
     } else {
         let cur = fs::read(root.join(&spec.target_path)).ok().and_then(|b| field(&b, "status")).unwrap_or_default();
+        // `/work` kết thúc ổn, task vẫn `doing`, và còn câu hỏi của task này chưa ai trả lời → `waiting` (spec mục 8.1)
+        let asked: Option<String> = (spec.cmd == Cmd::Work && cur == "doing" && exit == RunExit::Ok)
+            .then(|| {
+                let o = Office::load(root);
+                let all = crate::room::threads(&o);
+                let ws: Vec<String> = crate::room::blocking(&all, &spec.target)
+                    .iter()
+                    .map(|t| {
+                        let who: Vec<String> = t.pending.iter().filter(|(a, _, _)| a == &spec.target).map(|(_, w, _)| format!("@{w}")).collect();
+                        format!("{} trả lời {}", who.join(" "), t.id)
+                    })
+                    .collect();
+                (!ws.is_empty()).then(|| ws.join("; "))
+            })
+            .flatten();
         out.note = match (spec.cmd, cur.as_str(), exit) {
+            (Cmd::Reply, _, e) => reply_done(root, spec, e, &summary, now, &mut files)?,
+            (Cmd::Work, "doing", RunExit::Ok) if asked.is_some() => {
+                let w = asked.unwrap();
+                set_status(root, &spec.target_path, &[("status", "waiting".into())], &log(&format!("Chờ {w}")))?;
+                format!("{} chờ đồng nghiệp: {w}. Có trả lời thì tự chạy tiếp.", spec.target)
+            }
             (Cmd::Work, "doing", RunExit::RateLimited) => {
                 set_status(root, &spec.target_path, &[("status", "todo".into())], &log(&format!("{RATE_LIMIT_LOG}, trả về Cần làm: {summary}")))?;
                 format!("Hết lượt gói Claude. {} quay về Cần làm, chạy lại sau.", spec.target)
@@ -920,9 +1150,9 @@ pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external
     // RUN-*.json
     let ended = spec.started + CDuration::milliseconds(ex.duration_ms as i64);
     let fmt = |t: NaiveDateTime| t.format("%Y-%m-%dT%H:%M:%S").to_string();
-    let json = serde_json::json!({
+    let mut json = serde_json::json!({
         "id": spec.run_id,
-        "task": spec.target,
+        "task": spec.task,
         "agent": spec.agent,
         "dept": spec.dept,
         "command": spec.cmd.name(),
@@ -943,6 +1173,10 @@ pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external
         "violations": out.violations,
         "denied_tools": res.denied_tools,
     });
+    if spec.cmd == Cmd::Reply {
+        json["thread"] = spec.target.clone().into();
+        json["reply_for"] = spec.reply_for.clone().into();
+    }
     write_atomic(&root.join(spec.json_rel()), serde_json::to_string_pretty(&json)?.as_bytes())?;
     if !ex.stderr.trim().is_empty() {
         write_atomic(&root.join(spec.stderr_rel()), ex.stderr.as_bytes())?;
@@ -957,10 +1191,13 @@ pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external
             files.push(f);
         }
     }
+    // G9.3: task đang chờ mà mọi câu hỏi đã có trả lời (hoặc chủ đề đã đóng) → `todo`
+    files.extend(release_waiting(root, &spec.run_id, now)?);
     files.push(spec.log_rel());
     files.push(spec.json_rel());
     let mut seen = BTreeSet::new();
-    files.retain(|f| seen.insert(f.clone()));
+    // File agent tạo rồi bị hoàn tác không còn nữa: `git add` sẽ lỗi cả commit. Giữ file đã có trước lần chạy (xoá thật)
+    files.retain(|f| seen.insert(f.clone()) && (root.join(f).exists() || before.0.contains_key(f)));
     out.files = files;
     let head: String = one_line(summary.lines().next().unwrap_or("")).chars().take(72).collect();
     out.commit_subject = format!("{} {} {}: {}", spec.run_id, spec.target, spec.agent, head);
@@ -1002,6 +1239,8 @@ fn assignment(e: &crate::model::LogEntry) -> Option<(String, String)> {
         "reviewer".into()
     } else if m.starts_with("Giao PM") {
         "pm".into()
+    } else if let Some(x) = m.strip_prefix("Giao ").filter(|x| x.contains(" trả lời TH-")) {
+        x.split_whitespace().next()?.to_string()
     } else {
         return None;
     };
@@ -1026,7 +1265,8 @@ pub fn recover(root: &Path, now: NaiveDateTime) -> Result<Recovered> {
     let mut targets: Vec<(&str, &str, &[crate::model::LogEntry], bool, bool)> = vec![];
     for t in &o.tasks {
         let doing = t.status == TaskStatus::Doing;
-        targets.push((&t.id, &t.path, &t.log, doing, doing || t.status == TaskStatus::Review));
+        // `waiting`: có thể có lượt `/reply` dở (dòng giao việc ghi trên task của người hỏi)
+        targets.push((&t.id, &t.path, &t.log, doing, doing || matches!(t.status, TaskStatus::Review | TaskStatus::Waiting)));
     }
     for r in &o.requests {
         targets.push((&r.id, &r.path, &r.log, false, matches!(r.status, R::New | R::Planning)));
@@ -1057,7 +1297,7 @@ pub fn recover(root: &Path, now: NaiveDateTime) -> Result<Recovered> {
             let res = with_partial_usage(parse_stream(&stream), &stream, has_result);
             let started = NaiveDateTime::parse_from_str(rid.trim_start_matches("RUN-").get(..15).unwrap_or(""), "%Y%m%d-%H%M%S").unwrap_or(now);
             let fmt = |t: NaiveDateTime| t.format("%Y-%m-%dT%H:%M:%S").to_string();
-            let json = serde_json::json!({
+            let mut json = serde_json::json!({
                 "id": rid,
                 "task": id,
                 "agent": agent,
@@ -1075,6 +1315,13 @@ pub fn recover(root: &Path, now: NaiveDateTime) -> Result<Recovered> {
                 "exit": "error",
                 "summary": format!("{RECOVER_LOG}. Phát hiện lúc mở lại app {}", now.format("%Y-%m-%d %H:%M")),
             });
+            // Lượt `/reply` dở: "Giao <agent> trả lời TH-… [thay @T-xxxx] (RUN-…)"
+            if let Some(m) = last.map(|i| log[i].message.as_str()).filter(|m| m.contains(" trả lời TH-")) {
+                let mut w = m.split_whitespace().skip_while(|w| *w != "lời").skip(1);
+                json["thread"] = w.next().unwrap_or("").into();
+                let who = m.split_whitespace().find_map(|w| w.strip_prefix("@T-")).map(|x| format!("T-{x}")).unwrap_or_else(|| "pm".into());
+                json["reply_for"] = who.into();
+            }
             let json_rel = format!("{dir}/{rid}.json");
             write_atomic(&root.join(&json_rel), serde_json::to_string_pretty(&json)?.as_bytes())?;
             out.files.push(json_rel);

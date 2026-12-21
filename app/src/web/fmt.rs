@@ -40,6 +40,7 @@ pub fn status(s: &str) -> (&'static str, &'static str) {
     match s {
         "todo" => ("Cần làm", "st-todo"),
         "doing" => ("Đang làm", "st-doing"),
+        "waiting" => ("Chờ đồng nghiệp", "st-review"),
         "review" => ("Chờ review", "st-review"),
         "done" => ("Hoàn thành", "st-done"),
         "blocked" => ("Bị chặn", "st-blocked"),

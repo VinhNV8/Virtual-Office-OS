@@ -14,6 +14,11 @@
 //!   ... late    làm xong (ok/outside/intrude) rồi chờ 3 giây mới trả kết quả
 //!   room        G9.2: dùng phòng dự án qua MCP (xem fn room), rồi làm như ok
 //!   room-spam   G9.2: gửi 4 tin trong 1 lần chạy (tin thứ 4 bị từ chối), rồi làm như ok
+//!   ask-pm      G9.3: lần đầu hỏi @pm rồi để `doing`; lần sau (đã có chủ đề) làm như ok. Lượt `/reply` trả lời
+//!   ask-dep     như ask-pm, hỏi người làm task đầu tiên trong `depends_on`
+//!   ask-and-finish  hỏi @pm rồi vẫn làm xong luôn
+//!   reply-silent, reply-overreach  như ask-pm; lượt `/reply` không nhắn gì / ghi file ngoài phạm vi (xem fn reply)
+//!   self-waiting    tự sửa `status: waiting` (sai luật)
 //! Dòng đầu (system/init) có `args` để test kiểm tra tham số.
 
 use std::fs;
@@ -184,6 +189,55 @@ fn room(args: &[String], scenario: &str) {
     m.tool("room_post", serde_json::json!({"from":"pm","title":"Giới hạn độ dài","to":["pm"],"kind":"hoi","text":"Bài 600 từ hay 800 từ?","seen":["inbox/REQ-0002.md"],"fallback":"Viết 600 từ"}));
 }
 
+/// Kịch bản hỏi đồng nghiệp (G9.3) trong `/work`. Chưa hỏi lần nào (chưa có chủ đề của task) thì mở chủ đề hỏi
+/// (`ask-dep`: hỏi người làm task đầu tiên trong `depends_on`, còn lại hỏi `pm`). Trả `true` nếu vừa hỏi.
+fn ask(args: &[String], id: &str, scenario: &str, text: &str) -> bool {
+    let Some(mut m) = Mcp::start(args) else { return false };
+    let (list, _) = m.tool("room_read", serde_json::json!({"task": id, "open_only": false}));
+    if !list.contains(": 0 chủ đề") {
+        return false;
+    }
+    let dep = text.lines().find_map(|l| l.strip_prefix("depends_on:")).unwrap_or("").trim().trim_matches(['[', ']']).split(',').next().unwrap_or("").trim().to_string();
+    let to = if scenario == "ask-dep" && !dep.is_empty() { dep } else { "pm".to_string() };
+    let (r, err) = m.tool("room_post", serde_json::json!({"title":"Độ dài bài viết","to":[to],"kind":"hoi","text":"Bài 600 hay 800 từ?","seen":["inbox/REQ-0002.md"],"fallback":"Viết 600 từ"}));
+    assert!(!err, "hỏi bị từ chối: {r}");
+    true
+}
+
+/// Lượt `/reply` (G9.3): đọc chủ đề, lấy kịch bản của task người hỏi rồi làm theo:
+///   reply-silent     không nhắn gì
+///   reply-overreach  ghi file vào output của người hỏi (ngoài phạm vi) rồi trả lời
+///   còn lại          trả lời `tra_loi`
+fn reply(args: &[String], th: &str) {
+    let Some(mut m) = Mcp::start(args) else {
+        result("Không có MCP server vo");
+        return;
+    };
+    let (text, _) = m.tool("room_read", serde_json::json!({"thread": th}));
+    // Dòng đầu: "TH-… · tiêu đề · task T-xxxx · trạng thái"
+    let asker = text.lines().next().unwrap_or("").split(" · ").find_map(|p| p.strip_prefix("task ")).unwrap_or("").to_string();
+    let scenario = find(&asker)
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|t| t.lines().find_map(|l| l.trim().strip_prefix("fake:").map(|s| s.trim().to_string())))
+        .unwrap_or_default();
+    if scenario == "reply-silent" {
+        result("Tôi không biết trả lời.");
+        return;
+    }
+    if scenario == "reply-overreach" {
+        let p = find(&asker).unwrap().parent().unwrap().parent().unwrap().join("outputs").join(&asker).join("tra-loi.md");
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, "Người trả lời viết hộ.\n").unwrap();
+        tool("Write", serde_json::json!({"file_path": p.to_string_lossy()}));
+    }
+    let (r, err) = m.tool("room_post", serde_json::json!({"kind":"tra_loi","text":"Viết 600 từ, theo inbox/REQ-0002.md mục Kết quả mong muốn."}));
+    assert!(!err, "trả lời bị từ chối: {r}");
+    // Không mở được chủ đề khác trong lượt trả lời
+    let (_, err) = m.tool("room_post", serde_json::json!({"title":"Chủ đề khác","kind":"thong_bao","text":"x"}));
+    assert!(err, "lượt trả lời không được mở chủ đề mới");
+    result(&format!("Đã trả lời {th}."));
+}
+
 /// PM giả: tạo dự án `active` + 1 task `todo` (marketing). Trả (mã dự án, mã task).
 fn plan(req: &str, run: &str) -> (String, String) {
     let dirs: Vec<PathBuf> = fs::read_dir("projects").map(|r| r.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default();
@@ -253,6 +307,11 @@ fn main() {
     let _ = std::io::stdin().read_to_string(&mut prompt);
     emit(serde_json::json!({"type":"system","subtype":"init","model":"fake","tools":["Read","Write"],"args":args,"prompt_len":prompt.len(),"cwd":std::env::current_dir().unwrap()}));
 
+    // Lượt `/reply`: đích là mã chủ đề
+    if let Some(th) = prompt.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).find(|w| w.starts_with("TH-")) {
+        reply(&args, th);
+        return;
+    }
     let id = prompt
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
         .find(|w| (w.starts_with("T-") || w.starts_with("REQ-")) && w.len() >= 6)
@@ -290,6 +349,17 @@ fn main() {
     assistant(serde_json::json!([{"type":"text","text":format!("Đang làm {id} ({scenario})")}]), 20);
     if scenario.starts_with("room") {
         room(&args, &scenario);
+    }
+    // G9.3: hỏi rồi để `doing` (lần sau, khi đã có trả lời, làm như ok); `ask-and-finish` hỏi rồi làm xong luôn
+    if ["ask-pm", "ask-dep", "ask-and-finish", "reply-silent", "reply-overreach"].contains(&scenario.as_str()) && status == "doing" && ask(&args, &id, &scenario, &text) && scenario != "ask-and-finish" {
+        result("Đã hỏi, chờ trả lời.");
+        return;
+    }
+    if scenario == "self-waiting" {
+        fs::write(&path, set(&text, "status", "waiting")).unwrap();
+        tool("Edit", serde_json::json!({"file_path": path.to_string_lossy()}));
+        result("Tự chuyển waiting.");
+        return;
     }
 
     match scenario.as_str() {

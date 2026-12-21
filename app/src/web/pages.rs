@@ -620,9 +620,13 @@ pub fn board(s: &AppState, project: Option<&str>, owner: Option<&str>, dept: Opt
     };
     let mut columns = vec![];
     let mut shown = 0;
-    for st in ["todo", "doing", "review", "done", "blocked"] {
+    for st in ["todo", "doing", "waiting", "review", "done", "blocked"] {
         let (label, class) = fmt::status(st);
         let mut ts: Vec<&TaskRow> = c.tasks.iter().filter(|t| t.status == st).filter(keep).collect();
+        // G9.3: cột "Chờ đồng nghiệp" chỉ hiện khi có task đang chờ
+        if st == "waiting" && ts.is_empty() {
+            continue;
+        }
         ts.sort_by(|a, b| (fmt::priority_rank(&a.priority), &a.id).cmp(&(fmt::priority_rank(&b.priority), &b.id)));
         shown += ts.len();
         columns.push(Column {
@@ -768,6 +772,7 @@ fn run_button(c: &Ctx, t: &TaskRow) -> (String, String, String) {
         }
         "doing" => ("▶ Chạy lại".into(), "Task đang Đang làm nhưng không có lần chạy nào (máy tắt giữa chừng?).".into(), String::new()),
         "review" => ("▶ Giao Reviewer kiểm duyệt".into(), format!("Chạy /review {} bằng Claude.", t.id), String::new()),
+        "waiting" => (String::new(), "Đang chờ đồng nghiệp trả lời trong phòng dự án (xem Log). Có trả lời thì Dispatcher tự giao lại.".into(), String::new()),
         _ => (String::new(), String::new(), String::new()),
     }
 }

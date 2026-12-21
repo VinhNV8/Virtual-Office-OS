@@ -280,4 +280,11 @@ fn check_room(o: &Office, v: &mut Vec<Issue>) {
             }
         }
     }
+    // G9.3: `waiting` chỉ có nghĩa khi task còn câu hỏi chưa ai trả lời
+    let all = crate::room::threads(o);
+    for t in o.tasks.iter().filter(|t| t.status == TaskStatus::Waiting) {
+        if crate::room::blocking(&all, &t.id).is_empty() {
+            v.push(Issue::warning(&t.path, 1, "task `waiting` nhưng không còn câu hỏi nào đang chờ trả lời trong phòng dự án. CEO bấm Bỏ qua hoặc chuyển `todo`".to_string()));
+        }
+    }
 }

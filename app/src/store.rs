@@ -278,6 +278,8 @@ impl Office {
             session_id: r.session_id,
             exit: r.exit.as_str().into(),
             summary: r.summary,
+            thread: String::new(),
+            reply_for: String::new(),
             path: rel,
         });
     }

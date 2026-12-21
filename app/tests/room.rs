@@ -400,3 +400,273 @@ async fn room_disabled_runs_like_before_g9() {
     assert_eq!(read(&root, &room::run_journal(&run)), "");
     assert_eq!(status(&root, "T-0002"), "review");
 }
+
+// ---------- G9.3: trả lời theo lượt ----------
+
+fn log_of(root: &Path, id: &str) -> String {
+    read(root, &format!("{P2}/tasks/{id}.md"))
+}
+
+fn threads(root: &Path) -> Vec<room::Thread> {
+    room::threads(&Office::load(root))
+}
+
+fn queue(root: &Path) -> Vec<vo::dispatcher::Item> {
+    let o = Office::load(root);
+    let cfg = o.config.clone().unwrap();
+    vo::dispatcher::queue(&o, &cfg, vo::runner::now(), &[])
+}
+
+fn git_clean(root: &Path) {
+    let st = Command::new("git").arg("-C").arg(root).args(["status", "--porcelain"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&st.stdout), "", "mọi file của lần chạy đã được commit");
+}
+
+fn profile_of(root: &Path, run: &str) -> String {
+    read(root, &format!("runs/{}-{}/{run}.profile.md", &run[4..8], &run[8..10]))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ask_pm_waits_then_reply_resumes_the_task() {
+    let (_t, root) = setup("ask-pm", true);
+    let (run1, _) = run_once(&root, "T-0002").await;
+    assert_eq!(status(&root, "T-0002"), "waiting", "{}", log_of(&root, "T-0002"));
+    let th = threads(&root).into_iter().next().unwrap();
+    assert_eq!(th.waiting_on, vec!["pm".to_string()]);
+    assert!(log_of(&root, "T-0002").contains(&format!("[dispatcher] Chờ @pm trả lời {} ({run1})", th.id)));
+    git_clean(&root);
+
+    // Dispatcher: lượt trả lời đứng trước task todo; task đang chờ không vào hàng đợi
+    let q = queue(&root);
+    assert_eq!((q[0].target.as_str(), q[0].cmd, q[0].agent.as_str(), q[0].task.as_str()), (th.id.as_str(), vo::runner::Cmd::Reply, "pm", "T-0002"), "{q:?}");
+    assert!(q[0].ready(), "{q:?}");
+    assert!(q.iter().any(|i| i.target == "T-0004") && !q.iter().any(|i| i.target == "T-0002"), "{q:?}");
+    assert_eq!(q[0].href(), "/tasks/T-0002");
+
+    let (run2, init) = run_once(&root, &th.id).await;
+    // Lượt trả lời: chỉ được nhắn trong chủ đề, MCP biết chủ đề, không ghi file
+    let cfg: Value = serde_json::from_str(&fs::read_to_string(arg_after(&init, "--mcp-config").unwrap()).unwrap()).unwrap();
+    let sargs: Vec<&str> = cfg["mcpServers"]["vo"]["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+    assert!(sargs.windows(2).any(|w| w == ["--thread", th.id.as_str()]) && sargs.windows(2).any(|w| w == ["--cmd", "reply"]), "{sargs:?}");
+    let j = run_json(&root, &run2);
+    assert_eq!((j["task"].as_str(), j["agent"].as_str(), j["command"].as_str()), (Some("T-0002"), Some("pm"), Some("reply")), "token trừ vào task người hỏi: {j}");
+    assert_eq!((j["thread"].as_str(), j["reply_for"].as_str()), (Some(th.id.as_str()), Some("pm")));
+    assert_eq!(j["violations"].as_array().unwrap().len(), 0, "{j}");
+    let p = profile_of(&root, &run2);
+    assert!(p.contains("Lượt trả lời trong phòng dự án") && p.contains("Bài 600 hay 800 từ?") && p.contains("tư cách `@pm`"), "{p}");
+    let msgs: Vec<Value> = read(&root, &room::run_journal(&run2)).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(msgs.len(), 1, "chủ đề khác bị từ chối: {msgs:?}");
+    assert_eq!((msgs[0]["kind"].as_str(), msgs[0]["from"].as_str(), msgs[0]["thread"].as_str()), (Some("tra_loi"), Some("pm"), Some(th.id.as_str())));
+    assert_eq!(status(&root, "T-0002"), "todo", "{}", log_of(&root, "T-0002"));
+    assert!(log_of(&root, "T-0002").contains(&format!("Giao pm trả lời {} ({run2})", th.id)));
+    assert!(threads(&root)[0].waiting_on.is_empty());
+    git_clean(&root);
+
+    // Task chạy tiếp (không bị coi là "không tiến triển"), hồ sơ có câu trả lời
+    let q = queue(&root);
+    assert!(q.iter().find(|i| i.target == "T-0002").is_some_and(|i| i.ready()), "{q:?}");
+    let (run3, _) = run_once(&root, "T-0002").await;
+    assert_eq!(status(&root, "T-0002"), "review");
+    let p = profile_of(&root, &run3);
+    assert!(p.contains("## Phòng dự án (hệ thống nạp sẵn)") && p.contains("Viết 600 từ, theo inbox/REQ-0002.md"), "{p}");
+    assert_eq!(errors(&root), Vec::<String>::new());
+    assert!(rules::validate(&Office::load(&root)).iter().all(|i| !i.message.contains("waiting")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ask_dep_is_answered_by_owner_of_that_task() {
+    let (_t, root) = setup("ask-dep", true);
+    let f = format!("{P2}/tasks/T-0002.md");
+    w(&root, &f, &read(&root, &f).replace("depends_on: []", "depends_on: [T-0003]"));
+    let f3 = format!("{P2}/tasks/T-0003.md");
+    w(&root, &f3, &read(&root, &f3).replace("\n## Log", "\n## Bàn giao\n- Số liệu lấy từ báo cáo quý 3.\n\n## Log"));
+    run_once(&root, "T-0002").await;
+    assert_eq!(status(&root, "T-0002"), "waiting");
+    let th = threads(&root).into_iter().next().unwrap();
+    assert_eq!(th.waiting_on, vec!["T-0003".to_string()]);
+    let q = queue(&root);
+    assert_eq!((q[0].cmd, q[0].agent.as_str()), (vo::runner::Cmd::Reply, "marketing"), "{q:?}");
+
+    let (run, _) = run_once(&root, &th.id).await;
+    let msgs: Vec<Value> = read(&root, &room::run_journal(&run)).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!((msgs[0]["from"].as_str(), msgs[0]["as_task"].as_str()), (Some("marketing"), Some("T-0003")), "trả lời với tư cách người làm T-0003");
+    assert_eq!(run_json(&root, &run)["reply_for"], "T-0003");
+    let p = profile_of(&root, &run);
+    assert!(p.contains("người làm `T-0003`") && p.contains("Số liệu lấy từ báo cáo quý 3."), "hồ sơ có Bàn giao của T-0003: {p}");
+    assert!(log_of(&root, "T-0002").contains("thay @T-0003"));
+    assert_eq!(status(&root, "T-0002"), "todo");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn asking_then_finishing_does_not_block() {
+    let (_t, root) = setup("ask-and-finish", true);
+    run_once(&root, "T-0002").await;
+    assert_eq!(status(&root, "T-0002"), "review");
+    assert_eq!(threads(&root)[0].waiting_on, vec!["pm".to_string()], "câu hỏi vẫn mở");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn silent_reply_tells_ceo_and_task_keeps_waiting() {
+    let (_t, root) = setup("reply-silent", true);
+    run_once(&root, "T-0002").await;
+    let th = threads(&root)[0].id.clone();
+    let (run, _) = run_once(&root, &th).await;
+    assert_eq!(status(&root, "T-0002"), "waiting");
+    let t = threads(&root).into_iter().next().unwrap();
+    assert_eq!(t.waiting_on, vec!["pm".to_string(), "ceo".to_string()], "hệ thống chuyển CEO");
+    let o = Office::load(&root);
+    let sys = o.messages.iter().find(|m| m.from == "system").expect("có tin hệ thống");
+    assert!(sys.path.starts_with("room/system-") && sys.text.contains(&run) && sys.to == ["ceo"], "{sys:?}");
+    assert!(log_of(&root, "T-0002").contains("không có kết quả"));
+    // Không xếp lượt lại cho PM: chờ CEO
+    assert!(!queue(&root).iter().any(|i| i.target == th), "{:?}", queue(&root));
+    git_clean(&root);
+    assert_eq!(errors(&root), Vec::<String>::new());
+
+    // CEO trả lời → task chạy tiếp
+    // (giờ thật: tin phải đứng sau câu hỏi)
+    let t = vo::runner::now();
+    let o = Office::load(&root);
+    let ceo = Poster::ceo(t);
+    let m = room::check_post(&o, &RoomCfg::default(), &ceo, &input(json!({"thread": th, "kind":"tra_loi","text":"Viết 700 từ."})), t).unwrap();
+    room::append(&root, &ceo.journal(t), &m).unwrap();
+    let files = vo::runner::release_waiting(&root, "", vo::runner::now()).unwrap();
+    assert_eq!(files, vec![format!("{P2}/tasks/T-0002.md")]);
+    assert_eq!(status(&root, "T-0002"), "todo");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reply_writing_files_is_reverted_but_message_kept() {
+    let (_t, root) = setup("reply-overreach", true);
+    run_once(&root, "T-0002").await;
+    let th = threads(&root)[0].id.clone();
+    let (run, _) = run_once(&root, &th).await;
+    let j = run_json(&root, &run);
+    assert!(j["violations"][0].as_str().unwrap().contains("ngoài phạm vi"), "{j}");
+    assert!(!root.join(format!("{P2}/outputs/T-0002/tra-loi.md")).exists(), "đã hoàn tác");
+    let o = Office::load(&root);
+    assert!(o.messages.iter().any(|m| m.run == run && m.kind == "tra_loi"), "giữ tin nhắn");
+    assert!(o.messages.iter().any(|m| m.from == "system" && m.kind == "thong_bao" && m.text.contains("ngoài phạm vi")));
+    assert_eq!(status(&root, "T-0002"), "todo", "đã có trả lời: task người hỏi không bị chặn");
+    git_clean(&root);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_cannot_set_waiting_itself() {
+    let (_t, root) = setup("self-waiting", true);
+    let (run, _) = run_once(&root, "T-0002").await;
+    assert_eq!(status(&root, "T-0002"), "blocked");
+    assert!(run_json(&root, &run)["violations"][0].as_str().unwrap().contains("`doing` → `waiting`"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recover_requeues_an_interrupted_reply() {
+    let (_t, root) = setup("ask-pm", true);
+    run_once(&root, "T-0002").await;
+    let th = threads(&root)[0].id.clone();
+    // App tắt giữa lượt trả lời: có dòng giao việc, không có RUN json
+    let rid = format!("RUN-{}", vo::runner::now().format("%Y%m%d-%H%M%S"));
+    let f = format!("{P2}/tasks/T-0002.md");
+    w(&root, &f, &format!("{}- 2026-12-21 16:00 [dispatcher] Giao pm trả lời {th} ({rid})\n", read(&root, &f)));
+    let r = vo::runner::recover(&root, vo::runner::now()).unwrap();
+    assert!(r.notes.iter().any(|n| n.contains(&rid)), "{:?}", r.notes);
+    let j = run_json(&root, &rid);
+    assert_eq!((j["exit"].as_str(), j["task"].as_str(), j["thread"].as_str(), j["reply_for"].as_str()), (Some("error"), Some("T-0002"), Some(th.as_str()), Some("pm")), "{j}");
+    assert_eq!(status(&root, "T-0002"), "waiting");
+    let q = queue(&root);
+    assert!(q.iter().find(|i| i.target == th).is_some_and(|i| i.ready()), "xếp lượt lại: {q:?}");
+}
+
+#[test]
+fn waiting_without_open_question_warns() {
+    let (_t, root) = setup("ok", true);
+    let f = format!("{P2}/tasks/T-0002.md");
+    w(&root, &f, &read(&root, &f).replace("status: todo", "status: waiting"));
+    let o = Office::load(&root);
+    assert!(rules::validate(&o).iter().any(|i| i.level == Level::Warning && i.path == f && i.message.contains("waiting")));
+    // Có câu hỏi đang chờ thì không cảnh báo
+    post(&root, &Poster::agent("marketing", "T-0002", RUN), hoi("pm")).unwrap();
+    assert!(!rules::validate(&Office::load(&root)).iter().any(|i| i.message.contains("`waiting`")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dispatcher_runs_question_answer_and_finish_without_ceo() {
+    let (_t, root) = setup("ask-pm", true);
+    let s = AppState::new(root.to_path_buf());
+    *s.0.run_opts.lock().unwrap() = Options { bin: Some(PathBuf::from(FAKE)), timeout: None };
+    s.refresh().unwrap();
+    let mut runs: Vec<(vo::runner::Cmd, String)> = vec![];
+    for _ in 0..20 {
+        let Some(run) = s.tick() else { break };
+        let h = s.run_handle(&run).unwrap();
+        for _ in 0..600 {
+            if h.done() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        runs.push((h.spec.cmd, h.spec.target.clone()));
+    }
+    use vo::runner::Cmd::*;
+    let i = runs.iter().position(|(c, t)| *c == Work && t == "T-0002").unwrap();
+    assert_eq!(runs[i + 1].0, Reply, "có câu hỏi thì lượt trả lời chạy ngay sau: {runs:?}");
+    assert!(runs[i + 1].1.starts_with("TH-"));
+    assert_eq!(runs.iter().filter(|(c, t)| *c == Work && t == "T-0002").count(), 2, "{runs:?}");
+    for id in ["T-0002", "T-0004"] {
+        assert_eq!(status(&root, id), "done", "{runs:?}");
+    }
+    assert_eq!(errors(&root), Vec::<String>::new());
+    git_clean(&root);
+}
+
+/// Thử thật (tốn token, dùng haiku): `VO_REAL_CLAUDE=1 cargo test --test room real_claude -- --ignored --nocapture`.
+/// Chép office/ thật ra thư mục tạm, dựng 1 câu hỏi @pm từ T-0017, cho Claude thật trả lời qua Runner.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn real_claude_answers_a_question() {
+    if std::env::var("VO_REAL_CLAUDE").is_err() {
+        return;
+    }
+    let src = concat!(env!("CARGO_MANIFEST_DIR"), "/../office");
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("office có dấu cách");
+    for e in walkdir::WalkDir::new(src).into_iter().flatten() {
+        let rel = e.path().strip_prefix(src).unwrap();
+        if rel.starts_with(".git") || rel.starts_with(".vo") {
+            continue;
+        }
+        let dst = root.join(rel);
+        if e.file_type().is_dir() {
+            fs::create_dir_all(&dst).unwrap();
+        } else {
+            fs::copy(e.path(), &dst).unwrap();
+        }
+    }
+    let p5 = "projects/P-005-huong-dan-nguoi-moi";
+    w(&root, &format!("{p5}/project.md"), &read(&root, &format!("{p5}/project.md")).replacen("status: done", "status: active", 1));
+    let t = format!("{p5}/tasks/T-0017.md");
+    w(&root, &t, &read(&root, &t).replacen("status: done", "status: waiting", 1));
+    let cfg = read(&root, "vo.toml").replace("\r\n", "\n").replacen("[room]\nenabled = false", "[room]\nenabled = true", 1);
+    let cfg = cfg.replacen("[agents.pm]\nenabled = true\nmodel = \"sonnet\"", "[agents.pm]\nenabled = true\nmodel = \"haiku\"", 1);
+    w(&root, "vo.toml", &cfg);
+    let c = Office::load(&root).config.unwrap();
+    assert!(c.room.enabled && c.agents["pm"].model == "haiku", "đã bật [room], PM dùng haiku trong bản sao");
+    let t0 = vo::runner::now();
+    let me = Poster::agent("writer", "T-0017", "RUN-20261221-090000");
+    let o = Office::load(&root);
+    let q = json!({"title":"Độ dài phần hướng dẫn","to":["pm"],"kind":"hoi","text":"Tiêu chí ghi 'ngắn gọn': nên dưới 500 hay 800 từ?","seen":[t],"fallback":"Viết dưới 500 từ"});
+    let m = room::check_post(&o, &RoomCfg::default(), &me, &input(q), t0).unwrap();
+    room::append(&root, &me.journal(t0), &m).unwrap();
+    // SAFETY: test chạy một mình (--ignored, 1 test)
+    unsafe { std::env::set_var("VO_BIN", VO) };
+    let spec = vo::runner::prepare(&root, &Options::default(), &m.thread, vo::runner::now(), &[]).unwrap();
+    let before = vo::guard::Snapshot::take(&root);
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    let ex = vo::runner::execute(&root, &spec, &Default::default(), rx).await;
+    let out = vo::runner::finalize(&root, &spec, &before, &ex, &Default::default(), &[], vo::runner::now()).unwrap();
+    println!("note: {}\nsummary: {}", out.note, out.summary);
+    println!("journal:\n{}", read(&root, &room::run_journal(&spec.run_id)));
+    println!("T-0017 status: {}", read(&root, &t).lines().find_map(|l| l.strip_prefix("status: ")).unwrap_or(""));
+    assert!(out.violations.is_empty(), "{:?}", out.violations);
+    assert!(!read(&root, &room::run_journal(&spec.run_id)).is_empty(), "Claude thật đã trả lời trong phòng");
+}

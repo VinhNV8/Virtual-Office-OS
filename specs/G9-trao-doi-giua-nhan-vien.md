@@ -1,6 +1,6 @@
 # G9 · Phòng dự án: nhân viên AI trao đổi như một team
 
-> Trạng thái: **CEO đã duyệt** (21/12/2026): cách B, đồng ý mọi đề xuất Q2–Q8 ở mục 15. **G9.0 xong** (mục 18). **G9.1 xong** (mục 19). **G9.2 xong** (mục 20).
+> Trạng thái: **CEO đã duyệt** (21/12/2026): cách B, đồng ý mọi đề xuất Q2–Q8 ở mục 15. **G9.0 xong** (mục 18). **G9.1 xong** (mục 19). **G9.2 xong** (mục 20). **G9.3 xong** (mục 21).
 > Nối tiếp [PLAN.md](../PLAN.md) (G0–G8). Khi duyệt xong: thêm mục G9 vào PLAN.md, ghi các quyết định ở mục 10 vào `office/memory/decisions.md`.
 >
 > Lần 1 → lần 2: bỏ cách "hỏi đáp ghi trong file task". Thay bằng **phòng dự án**: agent nhắn qua **công cụ** (MCP server của `vo`), tin nhắn lưu ở **nhật ký ghi thêm + SQLite** (CEO chọn cách B). Thêm việc phát sinh, họp đứng tự động.
@@ -503,3 +503,33 @@ Chưa commit. `office/` có thay đổi ở 6 file luật (agent dùng ngay ở 
 - Luật phòng dự án cho agent (mục 6.5) **chưa** ghi vào `office/CLAUDE.md`: ghi ở G9.3 cùng lúc bật `[room]`, để agent không được dặn dùng công cụ chưa có.
 
 **Chạy thử với claude thật** (Claude Code 2.1.353, haiku, bản sao office/ trong thư mục tạm, `vo mcp` thật): agent gọi `room_read` → `room_post` (hỏi `@pm`, có `seen`, `fallback`) → `room_read` chủ đề vừa mở; câu trả lời của `room_post` dẫn agent đúng ("PM chưa trả lời, task đang chờ"). Nhật ký có đúng 1 tin, `from: writer`, `as_task: T-0014` do Rust điền; `vo validate` không lỗi.
+
+## 21. Kết quả G9.3 (21/12/2026)
+
+| Phần | Đã làm |
+|---|---|
+| `app/src/model.rs` | `TaskStatus::Waiting` (`waiting`). `Run.thread`, `Run.reply_for` |
+| `app/src/room.rs` | `Thread.pending` (người hỏi, người được hỏi, lúc hỏi). Tin của **CEO** sau câu hỏi = đã trả lời thay mọi người. `blocking()`, `linked()`, `replies()`, `decisions()`, `system_post()` (ghi `room/system-<tháng>.jsonl`) |
+| `app/src/mcp.rs`, `main.rs` | `Ident.thread`, tham số `--thread` (chỉ khi có). Lượt `/reply` chỉ nhắn được vào chủ đề của nó: bỏ trống `thread` = chủ đề đó, có `title` hoặc chủ đề khác → từ chối |
+| `app/src/runner.rs` | `Cmd::Reply` ("Trả lời trong phòng"), đích `TH-…`. `check()`: `reply_due` chọn người cần trả lời. `Spec.task` (task tính ngân sách, ghi vào RUN json), `Spec.reply_for`. Hồ sơ: `room_context` cho `/work` (chủ đề dính tới task, chủ đề khác đang mở, 5 quyết định gần nhất) và `/review` (chủ đề dính tới task); `reply_context` cho `/reply`. `finalize`: `doing → waiting`, `reply_done`, `release_waiting` cuối mỗi lần chạy. `recover`: lượt `/reply` dở |
+| `app/src/dispatcher.rs` | Nhóm (1) `/reply`; REQ (0), review (2), todo (3). `Item.task` (task của người hỏi, để mở đúng trang). Dòng Log `REPLIED_LOG` không bị coi là "không tiến triển" |
+| `app/src/rules.rs` | Cảnh báo task `waiting` không còn câu hỏi nào đang chờ |
+| `app/src/web/` | Nhãn "Chờ đồng nghiệp"; cột này trên Kanban chỉ hiện khi có task; trang task giải thích vì sao không có nút ▶ |
+| `office/` | `.claude/commands/reply.md` (mới), `work.md`, `review.md`; `CLAUDE.md` + `AGENTS.md` (nguyên tắc 1–2, `room/`, `waiting`, mục 9 "Phòng dự án"); `pm.md` (Trả lời trong phòng), `reviewer.md` (quyết định của PM có hiệu lực khi chấm) |
+| Test | `tests/room.rs` thêm 9 test: hỏi @pm → `waiting` → `/reply` → `todo` → làm xong; hỏi @T-xxxx; hỏi rồi làm xong luôn; `/reply` im lặng → @ceo, CEO trả lời → `todo`; `/reply` ghi file → hoàn tác, giữ tin; agent tự ghi `waiting` → vi phạm; khôi phục `/reply` dở; cảnh báo `waiting`; **Dispatcher tự chạy cả vòng** (hỏi → trả lời → làm → duyệt, CEO không bấm gì). Kịch bản fake-claude `ask-pm`, `ask-dep`, `ask-and-finish`, `reply-silent`, `reply-overreach`, `self-waiting` |
+
+**Người được hỏi trả lời thế nào** (`reply_due`, theo thứ tự được hỏi, bỏ qua `@ceo`):
+- Đã gửi đủ `replies_per_agent` tin trong chủ đề → không xếp lượt, chờ CEO.
+- Đã có 1 lượt `/reply` sau câu hỏi mà không ra câu trả lời (im lặng, lỗi, dừng, hết ngân sách) → không xếp lượt lại, chờ CEO. Ngoại lệ: bị giới hạn gói, hoặc app tắt giữa chừng (`RECOVER_LOG`): xếp lại.
+- Chủ đề đã đủ `messages_per_thread` tin của nhân viên → chờ CEO.
+- Lượt trả lời viết thay người làm `T-xxxx` thì MCP nhận `--task T-xxxx`, nên tin có `as_task: T-xxxx` và chủ đề tính là T-xxxx đã trả lời.
+
+**Khác hoặc thêm so với spec:**
+- **Đưa task chờ về `todo` ở cuối mọi lần chạy** (`release_waiting`), không chỉ sau `/reply`: người làm T-xxxx trả lời ngay trong lần `/work` của họ, hoặc PM chốt bằng `quyet_dinh`, cũng gỡ được.
+- **Lượt không có kết quả**: hệ thống gửi `hoi` tới `@ceo` (để chủ đề hiện "đang chờ @ceo"). Lượt vi phạm: hệ thống gửi `thong_bao` tới `@ceo`, câu trả lời vẫn tính (người hỏi được chạy tiếp).
+- Chủ đề quá dài: chưa có tin tự động "CEO chốt giúp". Dispatcher chỉ không xếp lượt nữa, lý do hiện trong hàng đợi. Làm cùng trang CEO ở G9.5.
+- PM chưa được tạo task trong lượt `/reply` (phạm vi ghi rỗng cho mọi người): G9.4.
+- **Sửa lỗi có từ trước:** agent tạo file mới rồi bị hoàn tác thì file không còn, `git add` lỗi làm hỏng cả commit của lần chạy. Nay chỉ commit file còn tồn tại hoặc đã có trước lần chạy.
+- `[room]` trong `office/vo.toml` **vẫn `false`**: `bin/vo.exe` đang chạy là bản trước G9.3 (đọc lại vo.toml mỗi lần chạy, nên bật bây giờ thì câu hỏi của agent không có ai trả lời). Đóng gói lại bản có G9.3 rồi đổi `enabled = true`.
+
+**Chạy thử với claude thật** (Claude Code 2.1.353, PM dùng haiku, bản sao office/, test `real_claude_answers_a_question` chạy bằng `VO_REAL_CLAUDE=1 … -- --ignored`): dựng sẵn câu hỏi của T-0017 cho `@pm` ("dưới 500 hay 800 từ?"). PM đọc file task, trả lời `tra_loi` dẫn nguồn và chỉ ra câu hỏi sai tiền đề (tiêu chí thật là 120–200 từ, bài đang 186 từ). Không vi phạm, T-0017 tự `waiting → todo`.

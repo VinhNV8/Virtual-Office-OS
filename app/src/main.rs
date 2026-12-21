@@ -52,6 +52,9 @@ enum Cmd {
         task: String,
         #[arg(long)]
         cmd: String,
+        /// Lượt `/reply` (G9.3): chỉ nhắn trong chủ đề này
+        #[arg(long, default_value = "")]
+        thread: String,
     },
     /// Liệt kê từ index (tự dựng lại index trước)
     List {
@@ -115,8 +118,8 @@ fn run() -> Result<ExitCode> {
             Ok(if errors > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
         }
         Cmd::Serve { port } => serve(root, port),
-        Cmd::Mcp { run, agent, task, cmd } => {
-            vo::mcp::serve(&root, &vo::mcp::Ident { run, agent, task, cmd })?;
+        Cmd::Mcp { run, agent, task, cmd, thread } => {
+            vo::mcp::serve(&root, &vo::mcp::Ident { run, agent, task, cmd, thread })?;
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Report { kind, date } => {
