@@ -1,6 +1,6 @@
 # G9 · Phòng dự án: nhân viên AI trao đổi như một team
 
-> Trạng thái: **CEO đã duyệt** (21/12/2026): cách B, đồng ý mọi đề xuất Q2–Q8 ở mục 15. **G9.0 xong** (mục 18). **G9.1 xong** (mục 19). **G9.2 xong** (mục 20). **G9.3 xong** (mục 21).
+> Trạng thái: **CEO đã duyệt** (21/12/2026): cách B, đồng ý mọi đề xuất Q2–Q8 ở mục 15. **G9.0 xong** (mục 18). **G9.1 xong** (mục 19). **G9.2 xong** (mục 20). **G9.3 xong** (mục 21). **G9.4 xong** (mục 22).
 > Nối tiếp [PLAN.md](../PLAN.md) (G0–G8). Khi duyệt xong: thêm mục G9 vào PLAN.md, ghi các quyết định ở mục 10 vào `office/memory/decisions.md`.
 >
 > Lần 1 → lần 2: bỏ cách "hỏi đáp ghi trong file task". Thay bằng **phòng dự án**: agent nhắn qua **công cụ** (MCP server của `vo`), tin nhắn lưu ở **nhật ký ghi thêm + SQLite** (CEO chọn cách B). Thêm việc phát sinh, họp đứng tự động.
@@ -533,3 +533,22 @@ Chưa commit. `office/` có thay đổi ở 6 file luật (agent dùng ngay ở 
 - `[room]` trong `office/vo.toml` **vẫn `false`**: `bin/vo.exe` đang chạy là bản trước G9.3 (đọc lại vo.toml mỗi lần chạy, nên bật bây giờ thì câu hỏi của agent không có ai trả lời). Đóng gói lại bản có G9.3 rồi đổi `enabled = true`.
 
 **Chạy thử với claude thật** (Claude Code 2.1.353, PM dùng haiku, bản sao office/, test `real_claude_answers_a_question` chạy bằng `VO_REAL_CLAUDE=1 … -- --ignored`): dựng sẵn câu hỏi của T-0017 cho `@pm` ("dưới 500 hay 800 từ?"). PM đọc file task, trả lời `tra_loi` dẫn nguồn và chỉ ra câu hỏi sai tiền đề (tiêu chí thật là 120–200 từ, bài đang 186 từ). Không vi phạm, T-0017 tự `waiting → todo`.
+
+## 22. Kết quả G9.4 (21/12/2026)
+
+| Phần | Đã làm |
+|---|---|
+| `app/src/runner.rs` | Lượt `/reply` của PM có phạm vi ghi `projects/<dự án>/tasks/T-*.md` (`spawn_scope`). `violations`: lượt `/reply` chỉ được **tạo mới**; task mới `todo`, hoặc `blocked` với lý do bắt đầu `SPAWN_BLOCKED` ("Chờ CEO duyệt task phát sinh"). `spawn_violations`: `new_tasks` của `quyet_dinh` phải đúng là các task vừa tạo; task `todo` không quá số chỗ còn lại của chủ đề (`spawn_tasks_per_thread`) và tổng `budget_tokens` không quá token còn lại của dự án. `apply_spawn`: thêm task mới vào `depends_on` của task đề xuất (bỏ qua nếu thành vòng), task chờ duyệt thì báo `@ceo`. Hồ sơ `/reply` của PM có mục "Task phát sinh" ghi giới hạn còn lại |
+| `app/src/rules.rs` | `new_tasks` trỏ tới task không còn (bị hoàn tác) → **cảnh báo**, không phải lỗi: nhật ký chỉ ghi thêm, tin quyết định vẫn còn |
+| `office/` | `pm.md`: mục "Xử lý đề xuất task"; `reply.md`: PM được tạo task mới |
+| Test | `tests/room.rs` thêm 5 test: PM tạo 1 task, task đề xuất đợi nó; 2 `todo` + 1 `blocked` đúng luật, báo CEO; vượt số chỗ / vượt ngân sách / sửa task có sẵn → hoàn tác, office vẫn hợp lệ; PM từ chối; **Dispatcher chạy task phát sinh xong rồi mới làm tiếp task đề xuất**. Kịch bản fake-claude `propose-task`, `propose-blocked`, `propose-over-limit`, `propose-budget`, `propose-modify`, `propose-reject` |
+
+**Cách hiểu đã chọn:**
+- "Phần còn lại của `budget_tokens` dự án" = `budget_tokens` của dự án trừ token **đã dùng** (mọi lần chạy của các task trong dự án), không trừ ngân sách đã chia cho task. Trừ theo phần đã chia thì gần như dự án nào cũng hết, mọi task phát sinh đều phải chờ CEO. Dự án `budget_tokens: 0` = không giới hạn.
+- Số chỗ mỗi chủ đề tính mọi task đã ghi trong `new_tasks` của chủ đề (cả task chờ CEO duyệt).
+- Task được nối `depends_on`: người gửi `de_xuat_task` trong chủ đề (mặc định task của chủ đề), chỉ khi task đó đang `waiting` hoặc `todo`. Task đã `review`/`done` không bị nối.
+- Lượt PM vi phạm: file bị hoàn tác nhưng `quyet_dinh` vẫn đóng chủ đề, nên task đề xuất chạy tiếp theo `fallback`; hệ thống báo `@ceo`.
+- Dispatcher không cần sửa: luật "chỉ giao khi mọi `depends_on` đã `done`" có sẵn làm task đề xuất tự đợi.
+- Lượt `/reply` của PM khoá cả thư mục task của dự án, nên chờ các lần `/work` cùng dự án đang chạy (ngắn, chấp nhận được).
+
+**Chạy thử với claude thật** (PM dùng haiku, bản sao office/, `real_claude_pm_spawns_a_task`): T-0017 đề xuất làm ảnh minh hoạ. PM thấy ảnh nằm ngoài "Phạm vi" của P-005, tự tạo T-0018 (`designer`/`marketing`, 100000 token) ở trạng thái `blocked` "Chờ CEO duyệt…", gửi `quyet_dinh` có `new_tasks: [T-0018]` cho T-0017 và `@ceo`. Không vi phạm; Rust nối `depends_on: [T-0018]` cho T-0017; office không lỗi.

@@ -619,14 +619,9 @@ async fn dispatcher_runs_question_answer_and_finish_without_ceo() {
     git_clean(&root);
 }
 
-/// Thử thật (tốn token, dùng haiku): `VO_REAL_CLAUDE=1 cargo test --test room real_claude -- --ignored --nocapture`.
-/// Chép office/ thật ra thư mục tạm, dựng 1 câu hỏi @pm từ T-0017, cho Claude thật trả lời qua Runner.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore]
-async fn real_claude_answers_a_question() {
-    if std::env::var("VO_REAL_CLAUDE").is_err() {
-        return;
-    }
+/// Thử thật (tốn token, dùng haiku): `VO_REAL_CLAUDE=1 cargo test --test room real_claude -- --ignored --nocapture --test-threads 1`.
+/// Chép office/ thật ra thư mục tạm, T-0017 gửi tin `q` cho @pm, cho Claude thật (PM dùng haiku) trả lời qua Runner.
+async fn real_reply(q: Value) -> (tempfile::TempDir, PathBuf, vo::runner::Outcome, vo::runner::Spec) {
     let src = concat!(env!("CARGO_MANIFEST_DIR"), "/../office");
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("office có dấu cách");
@@ -654,19 +649,158 @@ async fn real_claude_answers_a_question() {
     let t0 = vo::runner::now();
     let me = Poster::agent("writer", "T-0017", "RUN-20261221-090000");
     let o = Office::load(&root);
-    let q = json!({"title":"Độ dài phần hướng dẫn","to":["pm"],"kind":"hoi","text":"Tiêu chí ghi 'ngắn gọn': nên dưới 500 hay 800 từ?","seen":[t],"fallback":"Viết dưới 500 từ"});
     let m = room::check_post(&o, &RoomCfg::default(), &me, &input(q), t0).unwrap();
     room::append(&root, &me.journal(t0), &m).unwrap();
-    // SAFETY: test chạy một mình (--ignored, 1 test)
+    // SAFETY: test thử thật chạy lần lượt (--test-threads 1)
     unsafe { std::env::set_var("VO_BIN", VO) };
     let spec = vo::runner::prepare(&root, &Options::default(), &m.thread, vo::runner::now(), &[]).unwrap();
     let before = vo::guard::Snapshot::take(&root);
     let (_tx, rx) = tokio::sync::watch::channel(false);
     let ex = vo::runner::execute(&root, &spec, &Default::default(), rx).await;
     let out = vo::runner::finalize(&root, &spec, &before, &ex, &Default::default(), &[], vo::runner::now()).unwrap();
-    println!("note: {}\nsummary: {}", out.note, out.summary);
+    println!("note: {}\nsummary: {}\nviolations: {:?}", out.note, out.summary, out.violations);
     println!("journal:\n{}", read(&root, &room::run_journal(&spec.run_id)));
-    println!("T-0017 status: {}", read(&root, &t).lines().find_map(|l| l.strip_prefix("status: ")).unwrap_or(""));
+    println!("T-0017:\n{}", read(&root, &t).lines().filter(|l| l.starts_with("status:") || l.starts_with("depends_on:") || l.contains("[dispatcher]")).collect::<Vec<_>>().join("\n"));
+    (tmp, root, out, spec)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn real_claude_answers_a_question() {
+    if std::env::var("VO_REAL_CLAUDE").is_err() {
+        return;
+    }
+    let t = "projects/P-005-huong-dan-nguoi-moi/tasks/T-0017.md";
+    let (_tmp, root, out, spec) =
+        real_reply(json!({"title":"Độ dài phần hướng dẫn","to":["pm"],"kind":"hoi","text":"Tiêu chí ghi 'ngắn gọn': nên dưới 500 hay 800 từ?","seen":[t],"fallback":"Viết dưới 500 từ"})).await;
     assert!(out.violations.is_empty(), "{:?}", out.violations);
     assert!(!read(&root, &room::run_journal(&spec.run_id)).is_empty(), "Claude thật đã trả lời trong phòng");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn real_claude_pm_spawns_a_task() {
+    if std::env::var("VO_REAL_CLAUDE").is_err() {
+        return;
+    }
+    let (_tmp, root, out, spec) = real_reply(json!({"title":"Cần ảnh minh hoạ cho bài hướng dẫn","to":["pm"],"kind":"de_xuat_task",
+        "text":"Bài hướng dẫn người mới (T-0017) cần 1 ảnh minh hoạ các bước. Đề xuất: designer làm 1 ảnh, phòng marketing, khoảng 100000 token. T-0017 chờ ảnh này để chèn vào bài."})).await;
+    assert!(out.violations.is_empty(), "{:?}", out.violations);
+    let o = Office::load(&root);
+    let d = o.messages.iter().find(|m| m.run == spec.run_id && m.kind == "quyet_dinh").expect("PM gửi quyết định");
+    println!("new_tasks: {:?}", d.new_tasks);
+    for n in &d.new_tasks {
+        let t = o.tasks.iter().find(|t| &t.id == n).unwrap();
+        println!("{} · {} · {}/{} · {} · {} token", t.id, t.title, t.owner, t.dept, t.status, t.budget_tokens);
+    }
+    let errs: Vec<String> = rules::validate(&o).into_iter().filter(|i| i.level == Level::Error).map(|i| i.to_string()).collect();
+    assert!(errs.is_empty(), "{errs:?}");
+}
+
+// ---------- G9.4: việc phát sinh ----------
+
+/// `/work` T-0002 gửi `de_xuat_task` @pm (→ waiting), rồi lượt `/reply` của PM. Trả (mã chủ đề, RUN json của lượt PM).
+async fn propose(root: &Path) -> (String, Value) {
+    run_once(root, "T-0002").await;
+    assert_eq!(status(root, "T-0002"), "waiting", "{}", log_of(root, "T-0002"));
+    let th = threads(root).into_iter().next().unwrap();
+    assert_eq!(th.pending.iter().map(|(a, w, _)| (a.as_str(), w.as_str())).collect::<Vec<_>>(), vec![("T-0002", "pm")]);
+    let q = queue(root);
+    assert_eq!((q[0].cmd, q[0].agent.as_str()), (vo::runner::Cmd::Reply, "pm"), "{q:?}");
+    let (run, _) = run_once(root, &th.id).await;
+    (th.id, run_json(root, &run))
+}
+
+fn deps(root: &Path, id: &str) -> String {
+    read(root, &format!("{P2}/tasks/{id}.md")).lines().find_map(|l| l.strip_prefix("depends_on: ")).unwrap_or("").to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pm_spawns_a_task_and_proposer_waits_for_it() {
+    let (_t, root) = setup("propose-task", true);
+    let (th, j) = propose(&root).await;
+    assert_eq!(j["violations"].as_array().unwrap().len(), 0, "{j}");
+    assert_eq!(status(&root, "T-0010"), "todo");
+    assert_eq!(deps(&root, "T-0002"), "[T-0010]", "Rust nối depends_on, không phải PM");
+    assert_eq!(status(&root, "T-0002"), "todo");
+    assert!(log_of(&root, "T-0002").contains(&format!("thêm depends_on T-0010 (task phát sinh từ {th})")));
+    let p = profile_of(&root, j["id"].as_str().unwrap());
+    assert!(p.contains("### Task phát sinh") && p.contains("còn **2** task") && p.contains(&format!("`{P2}/tasks/T-*.md`")), "{p}");
+    // T-0002 đợi task mới xong; task mới được giao
+    let q = queue(&root);
+    assert!(q.iter().find(|i| i.target == "T-0002").and_then(|i| i.wait.clone()).is_some_and(|w| w.contains("T-0010")), "{q:?}");
+    assert!(q.iter().find(|i| i.target == "T-0010").is_some_and(|i| i.ready()), "{q:?}");
+    assert!(threads(&root)[0].closed, "quyết định đóng chủ đề");
+    assert_eq!(errors(&root), Vec::<String>::new());
+    git_clean(&root);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spawn_over_limit_must_wait_for_ceo() {
+    let (_t, root) = setup("propose-blocked", true);
+    let (_, j) = propose(&root).await;
+    assert_eq!(j["violations"].as_array().unwrap().len(), 0, "2 todo + 1 blocked là đúng luật: {j}");
+    assert_eq!((status(&root, "T-0010"), status(&root, "T-0011"), status(&root, "T-0012")), ("todo".into(), "todo".into(), "blocked".into()));
+    assert_eq!(deps(&root, "T-0002"), "[T-0010, T-0011, T-0012]");
+    let o = Office::load(&root);
+    assert!(o.messages.iter().any(|m| m.from == "system" && m.to == ["ceo"] && m.text.contains("T-0012")), "báo CEO duyệt");
+    assert_eq!(errors(&root), Vec::<String>::new());
+    git_clean(&root);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spawn_breaking_rules_is_reverted() {
+    for (fake, why) in [
+        ("propose-over-limit", "chỉ còn 2 chỗ"),
+        ("propose-budget", "vượt"),
+        ("propose-modify", "chỉ được tạo task mới"),
+    ] {
+        let (_t, root) = setup(fake, true);
+        let (_, j) = propose(&root).await;
+        let v: Vec<&str> = j["violations"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
+        assert!(v.iter().any(|x| x.contains(why)), "{fake}: {v:?}");
+        assert!(!root.join(format!("{P2}/tasks/T-0010.md")).exists(), "{fake}: task mới bị hoàn tác");
+        assert_eq!(deps(&root, "T-0002"), "[]", "{fake}");
+        let o = Office::load(&root);
+        assert!(o.messages.iter().any(|m| m.from == "system" && m.text.contains("vi phạm")), "{fake}: báo CEO");
+        // Tin quyết định còn trong nhật ký: chỉ cảnh báo, không làm hỏng office
+        assert_eq!(errors(&root), Vec::<String>::new(), "{fake}");
+        git_clean(&root);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pm_can_reject_a_proposal() {
+    let (_t, root) = setup("propose-reject", true);
+    let (_, j) = propose(&root).await;
+    assert_eq!(j["violations"].as_array().unwrap().len(), 0, "{j}");
+    assert_eq!((status(&root, "T-0002"), deps(&root, "T-0002")), ("todo".into(), "[]".into()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dispatcher_runs_spawned_task_before_the_proposer() {
+    let (_t, root) = setup("propose-task", true);
+    let s = AppState::new(root.to_path_buf());
+    *s.0.run_opts.lock().unwrap() = Options { bin: Some(PathBuf::from(FAKE)), timeout: None };
+    s.refresh().unwrap();
+    let mut runs: Vec<(vo::runner::Cmd, String)> = vec![];
+    for _ in 0..30 {
+        let Some(run) = s.tick() else { break };
+        let h = s.run_handle(&run).unwrap();
+        for _ in 0..600 {
+            if h.done() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        runs.push((h.spec.cmd, h.spec.target.clone()));
+    }
+    use vo::runner::Cmd::*;
+    let pos = |c: vo::runner::Cmd, t: &str, n: usize| runs.iter().enumerate().filter(|(_, (x, y))| *x == c && y == t).nth(n).map(|(i, _)| i).unwrap_or_else(|| panic!("thiếu {c:?} {t}: {runs:?}"));
+    assert!(pos(Review, "T-0010", 0) < pos(Work, "T-0002", 1), "task phát sinh xong trước khi T-0002 làm tiếp: {runs:?}");
+    for id in ["T-0002", "T-0010"] {
+        assert_eq!(status(&root, id), "done", "{runs:?}");
+    }
+    assert_eq!(errors(&root), Vec::<String>::new());
+    git_clean(&root);
 }

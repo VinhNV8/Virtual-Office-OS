@@ -340,6 +340,21 @@ pub fn reply_context(o: &Office, thread: &str, who: &str) -> String {
     }
     parts.push(format!("### Chủ đề\n\n{}", room::render_thread(o, th, 100).trim_end()));
     parts.extend(decisions_text(o, &th.project));
+    // PM xử lý `de_xuat_task` (G9.4): giới hạn tự duyệt của chủ đề này
+    if who == "pm" {
+        let lim = spawn_limits(o, th, "");
+        let dir = o.tasks.iter().find(|t| t.id == th.task).map(|t| spawn_scope(&t.path)).unwrap_or_default();
+        let budget = lim.budget_left.map_or("không giới hạn".to_string(), |l| format!("{l} token"));
+        parts.push(format!(
+            "### Task phát sinh (khi chủ đề có `de_xuat_task`)\n\n\
+             - Chỉ tạo **file mới** `{dir}` (đánh mã tiếp theo theo `CLAUDE.md` mục 3), không sửa task có sẵn, rồi gửi `quyet_dinh` có `new_tasks`.\n\
+             - Tự duyệt (`status: todo`): còn **{}** task trong chủ đề này, tổng `budget_tokens` của chúng không quá **{budget}** (phần còn lại của ngân sách dự án).\n\
+             - Vượt giới hạn, hoặc việc nằm ngoài \"Phạm vi\" của `project.md`: tạo `status: blocked`, `blocked_reason: \"{SPAWN_BLOCKED} từ {}: <lý do>\"`. CEO duyệt bằng nút Gỡ chặn.\n\
+             - Không cần thêm việc: gửi `quyet_dinh` không có `new_tasks`, ghi lý do.\n\
+             - Hệ thống tự thêm task mới vào `depends_on` của task đề xuất. Không tự sửa task đó.",
+            lim.slots, th.id
+        ));
+    }
     parts.join("\n\n")
 }
 
@@ -549,8 +564,12 @@ pub fn check(o: &Office, cfg: &Config, target: &str, now: NaiveDateTime, busy: &
         cap(d.weekly_tokens, u);
     }
     let task_file = if cmd == Cmd::Plan { "" } else { target_path.as_str() };
-    // Lượt `/reply`: chỉ nhắn, không ghi file nào (G9.4 mới cho PM tạo task phát sinh)
-    let write = if cmd == Cmd::Reply { vec![] } else { guard::expand(&a.write, task_file, &outputs) };
+    // Lượt `/reply`: chỉ nhắn, không ghi file nào. PM được tạo task phát sinh trong dự án của chủ đề (G9.4, kiểm ở `violations`)
+    let write = match cmd {
+        Cmd::Reply if agent == "pm" => vec![spawn_scope(&target_path)],
+        Cmd::Reply => vec![],
+        _ => guard::expand(&a.write, task_file, &outputs),
+    };
     Ok(Checked { cmd, target_path, agent, dept, doer, needs_plan_approval, dispatch, budget_left: left, write, task: task_id, reply_for })
 }
 
@@ -877,6 +896,19 @@ pub fn violations(root: &Path, spec: &Spec, before: &Snapshot, after: &Snapshot,
             v.push(format!("ghi ngoài phạm vi: {}", c.label()));
             continue;
         }
+        // Lượt `/reply` của PM: chỉ tạo mới task, `todo` hoặc `blocked` chờ CEO duyệt (spec mục 7.6)
+        if spec.cmd == Cmd::Reply {
+            if c.kind != Kind::Added {
+                v.push(format!("lượt trả lời chỉ được tạo task mới, không sửa hay xoá: {}", c.label()));
+            } else {
+                let st = after.0.get(p).and_then(|b| field(b, "status")).unwrap_or_default();
+                let why = after.0.get(p).and_then(|b| field(b, "blocked_reason")).unwrap_or_default();
+                if !(st == "todo" || (st == "blocked" && why.starts_with(SPAWN_BLOCKED))) {
+                    v.push(format!("tạo {p} với trạng thái `{st}`: task phát sinh phải `todo`, hoặc `blocked` với lý do \"{SPAWN_BLOCKED} từ TH-…: …\""));
+                }
+            }
+            continue;
+        }
         if c.kind == Kind::Deleted && is_doc(p) {
             v.push(format!("xoá file {p}"));
             continue;
@@ -928,6 +960,9 @@ pub fn violations(root: &Path, spec: &Spec, before: &Snapshot, after: &Snapshot,
             v.push(format!("file lỗi {}:{} {}", i.path, i.line, i.message));
         }
     }
+    if spec.cmd == Cmd::Reply && spec.agent == "pm" {
+        v.extend(spawn_violations(root, spec, changes));
+    }
     v
 }
 
@@ -960,6 +995,7 @@ fn reply_done(root: &Path, spec: &Spec, exit: RunExit, summary: &str, now: Naive
     let o = Office::load(root);
     let posted = o.messages.iter().filter(|m| m.run == spec.run_id && m.thread == spec.target).count();
     if posted > 0 {
+        files.extend(apply_spawn(root, spec, now)?);
         set_status(root, &spec.target_path, &[], &log(&format!("{who} đã nhắn {posted} tin trong {}", spec.target)))?;
         return Ok(format!("{who} đã trả lời {}.", spec.target));
     }
@@ -971,6 +1007,120 @@ fn reply_done(root: &Path, spec: &Spec, exit: RunExit, summary: &str, now: Naive
     }
     set_status(root, &spec.target_path, &[], &log(&format!("Lượt trả lời {} không có kết quả ({why}), chờ CEO", spec.target)))?;
     Ok(format!("{who} không trả lời {}: {why}. Đã báo CEO.", spec.target))
+}
+
+// ---------- Task phát sinh (G9.4, spec mục 7) ----------
+
+/// Đầu `blocked_reason` của task phát sinh vượt giới hạn tự duyệt: CEO duyệt bằng nút Gỡ chặn.
+pub const SPAWN_BLOCKED: &str = "Chờ CEO duyệt task phát sinh";
+
+/// Vùng PM được tạo task phát sinh: `projects/<dự án>/tasks/T-*.md` của dự án chứa `task_path`.
+pub fn spawn_scope(task_path: &str) -> String {
+    match task_path.rfind('/') {
+        Some(i) => format!("{}/T-*.md", &task_path[..i]),
+        None => "T-*.md".into(),
+    }
+}
+
+/// Giới hạn tự duyệt task phát sinh của 1 chủ đề.
+#[derive(Debug, Clone)]
+pub struct SpawnLimits {
+    /// Còn được tạo bấy nhiêu task `todo` (đã trừ task phát sinh trước đó của chủ đề)
+    pub slots: usize,
+    /// Token còn lại của dự án (`budget_tokens` − đã dùng). `None` = dự án không giới hạn
+    pub budget_left: Option<u64>,
+}
+
+/// `skip_run`: không tính task phát sinh do lần chạy này gửi (khi kiểm chính lần chạy đó).
+pub fn spawn_limits(o: &Office, th: &crate::room::Thread, skip_run: &str) -> SpawnLimits {
+    let cfg = o.config.as_ref();
+    let cap = cfg.map_or(2, |c| c.room.spawn_tasks_per_thread) as usize;
+    let mut before: Vec<&String> = th.messages.iter().map(|&i| &o.messages[i]).filter(|m| m.run != skip_run || skip_run.is_empty()).flat_map(|m| &m.new_tasks).collect();
+    before.sort();
+    before.dedup();
+    let budget_left = o.projects.iter().find(|p| p.id == th.project).filter(|p| p.budget_tokens > 0).map(|p| {
+        let with_cache = cfg.is_some_and(|c| c.budget.count_cache_reads);
+        let used: u64 = o.runs.iter().filter(|r| o.tasks.iter().any(|t| t.id == r.task && t.project == p.id)).map(|r| counted(r, with_cache)).sum();
+        p.budget_tokens.saturating_sub(used)
+    });
+    SpawnLimits { slots: cap.saturating_sub(before.len()), budget_left }
+}
+
+/// Lỗi của lượt `/reply` PM tạo task phát sinh (sau khi đã kiểm từng file): `new_tasks` phải đúng là các task vừa tạo,
+/// task `todo` phải nằm trong giới hạn tự duyệt.
+fn spawn_violations(root: &Path, spec: &Spec, changes: &[Changed]) -> Vec<String> {
+    let o = Office::load(root);
+    let all = crate::room::threads(&o);
+    let Some(th) = all.iter().find(|t| t.id == spec.target) else { return vec![] };
+    let created: Vec<&crate::model::Task> = o.tasks.iter().filter(|t| changes.iter().any(|c| c.kind == Kind::Added && c.path == t.path)).collect();
+    let mut announced: Vec<String> = o.messages.iter().filter(|m| m.run == spec.run_id && m.thread == spec.target && m.kind == "quyet_dinh").flat_map(|m| m.new_tasks.clone()).collect();
+    announced.sort();
+    announced.dedup();
+    let mut v = vec![];
+    for t in &created {
+        if !announced.contains(&t.id) {
+            v.push(format!("tạo {} nhưng không ghi vào `new_tasks` của `quyet_dinh`", t.id));
+        }
+    }
+    for a in &announced {
+        if !created.iter().any(|t| &t.id == a) {
+            v.push(format!("`new_tasks` có {a} nhưng đó không phải task vừa tạo trong lượt này"));
+        }
+    }
+    let lim = spawn_limits(&o, th, &spec.run_id);
+    let todo: Vec<&&crate::model::Task> = created.iter().filter(|t| t.status == TaskStatus::Todo).collect();
+    let ids = || todo.iter().map(|t| t.id.as_str()).collect::<Vec<_>>().join(", ");
+    if todo.len() > lim.slots {
+        v.push(format!("tự duyệt {} task `todo` ({}) nhưng chủ đề chỉ còn {} chỗ: phần vượt phải `blocked` \"{SPAWN_BLOCKED} …\"", todo.len(), ids(), lim.slots));
+    }
+    let sum: u64 = todo.iter().map(|t| t.budget_tokens).sum();
+    if let Some(left) = lim.budget_left.filter(|l| sum > *l) {
+        v.push(format!("task phát sinh `todo` ({}) cộng {sum} `budget_tokens`, vượt {left} token còn lại của dự án: phải `blocked` chờ CEO duyệt", ids()));
+    }
+    v
+}
+
+/// Sau lượt PM có `quyet_dinh` kèm `new_tasks` (spec mục 7.3): thêm các task mới vào `depends_on` của task đã đề xuất
+/// (người gửi `de_xuat_task` trong chủ đề, mặc định task của chủ đề) nếu task đó đang chờ hoặc chưa làm. Task mới cần
+/// CEO duyệt thì báo `@ceo`. Trả các file đã sửa.
+fn apply_spawn(root: &Path, spec: &Spec, now: NaiveDateTime) -> Result<Vec<String>> {
+    let o = Office::load(root);
+    let all = crate::room::threads(&o);
+    let Some(th) = all.iter().find(|t| t.id == spec.target) else { return Ok(vec![]) };
+    let mut new: Vec<String> = o.messages.iter().filter(|m| m.run == spec.run_id && m.thread == th.id && m.kind == "quyet_dinh").flat_map(|m| m.new_tasks.clone()).collect();
+    new.sort();
+    new.dedup();
+    if new.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut askers: Vec<String> = th.messages.iter().map(|&i| &o.messages[i]).filter(|m| m.kind == "de_xuat_task" && m.as_task.starts_with("T-")).map(|m| m.as_task.clone()).collect();
+    if askers.is_empty() && th.task.starts_with("T-") {
+        askers.push(th.task.clone());
+    }
+    askers.sort();
+    askers.dedup();
+    let mut files = vec![];
+    for a in o.tasks.iter().filter(|t| askers.contains(&t.id) && matches!(t.status, TaskStatus::Waiting | TaskStatus::Todo)) {
+        // Không nối nếu task mới lại phụ thuộc task đang chờ (sẽ thành vòng)
+        let add: Vec<&String> = new
+            .iter()
+            .filter(|n| !a.depends_on.contains(n) && !o.tasks.iter().any(|x| &x.id == *n && x.depends_on.contains(&a.id)))
+            .collect();
+        if add.is_empty() {
+            continue;
+        }
+        let deps: Vec<String> = a.depends_on.iter().cloned().chain(add.iter().map(|s| s.to_string())).collect();
+        let msg = format!("- {} [dispatcher] {REPLIED_LOG}: thêm depends_on {} (task phát sinh từ {}) ({})", ts(now), add.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "), th.id, spec.run_id);
+        set_status(root, &a.path, &[("depends_on", format!("[{}]", deps.join(", ")))], &msg)?;
+        files.push(a.path.clone());
+    }
+    let held: Vec<&crate::model::Task> = o.tasks.iter().filter(|t| new.contains(&t.id) && t.status == TaskStatus::Blocked).collect();
+    if !held.is_empty() {
+        let ids: Vec<&str> = held.iter().map(|t| t.id.as_str()).collect();
+        let text = format!("PM tạo task phát sinh {} chờ CEO duyệt (nút Gỡ chặn ở trang task): {}", ids.join(", "), one_line(&held[0].blocked_reason));
+        files.push(crate::room::system_post(&o, th, &["ceo"], "thong_bao", &text, now)?);
+    }
+    Ok(files)
 }
 
 /// Task `waiting` không còn chủ đề nào chặn (câu hỏi đã có trả lời, hoặc chủ đề đã đóng) → `todo` + Log.
@@ -1072,7 +1222,7 @@ pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external
             set_status(root, &spec.target_path, &[], &log(&format!("Lượt trả lời {} vi phạm, hoàn tác {} file: {first}", spec.target, changes.len())))?;
             let o = Office::load(root);
             if let Some(th) = crate::room::threads(&o).iter().find(|t| t.id == spec.target) {
-                let text = format!("Lượt trả lời của {} ({}) ghi file ngoài phạm vi, đã hoàn tác: {first}. CEO xem lại câu trả lời.", spec.agent, spec.run_id);
+                let text = format!("Lượt trả lời của {} ({}) vi phạm quy trình, đã hoàn tác file: {first}. CEO xem lại câu trả lời.", spec.agent, spec.run_id);
                 files.push(crate::room::system_post(&o, th, &["ceo"], "thong_bao", &text, now)?);
             }
         } else {

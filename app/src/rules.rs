@@ -269,10 +269,14 @@ fn check_room(o: &Office, v: &mut Vec<Issue>) {
         if !o.projects.iter().any(|p| p.id == m.project) {
             err(v, format!("không có dự án {}", m.project));
         }
-        for t in [&m.task, &m.as_task].into_iter().chain(&m.new_tasks).filter(|t| !t.is_empty()) {
+        for t in [&m.task, &m.as_task].into_iter().filter(|t| !t.is_empty()) {
             if !o.tasks.iter().any(|x| &x.id == t) {
                 err(v, format!("không có task {t}"));
             }
+        }
+        // Task phát sinh bị hoàn tác (lượt PM vi phạm) thì tin vẫn còn: chỉ cảnh báo
+        for t in m.new_tasks.iter().filter(|t| !o.tasks.iter().any(|x| &x.id == *t)) {
+            v.push(Issue::warning(&m.path, m.line, format!("tin {}: task phát sinh {t} không còn (đã bị hoàn tác?)", m.id)));
         }
         for t in &m.to {
             if !(TARGETS.contains(&t.as_str()) || is_id(t, "T-", 4)) {

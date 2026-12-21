@@ -199,7 +199,12 @@ fn ask(args: &[String], id: &str, scenario: &str, text: &str) -> bool {
     }
     let dep = text.lines().find_map(|l| l.strip_prefix("depends_on:")).unwrap_or("").trim().trim_matches(['[', ']']).split(',').next().unwrap_or("").trim().to_string();
     let to = if scenario == "ask-dep" && !dep.is_empty() { dep } else { "pm".to_string() };
-    let (r, err) = m.tool("room_post", serde_json::json!({"title":"Độ dài bài viết","to":[to],"kind":"hoi","text":"Bài 600 hay 800 từ?","seen":["inbox/REQ-0002.md"],"fallback":"Viết 600 từ"}));
+    let q = if scenario.starts_with("propose") {
+        serde_json::json!({"title":"Cần thêm bảng số liệu","to":["pm"],"kind":"de_xuat_task","text":"Cần 1 task làm bảng số liệu trước khi viết. Analyst làm, task này chờ nó."})
+    } else {
+        serde_json::json!({"title":"Độ dài bài viết","to":[to],"kind":"hoi","text":"Bài 600 hay 800 từ?","seen":["inbox/REQ-0002.md"],"fallback":"Viết 600 từ"})
+    };
+    let (r, err) = m.tool("room_post", q);
     assert!(!err, "hỏi bị từ chối: {r}");
     true
 }
@@ -224,6 +229,11 @@ fn reply(args: &[String], th: &str) {
         result("Tôi không biết trả lời.");
         return;
     }
+    if scenario.starts_with("propose") {
+        spawn(&mut m, &asker, &scenario);
+        result(&format!("Đã xử lý đề xuất trong {th}."));
+        return;
+    }
     if scenario == "reply-overreach" {
         let p = find(&asker).unwrap().parent().unwrap().parent().unwrap().join("outputs").join(&asker).join("tra-loi.md");
         fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -236,6 +246,49 @@ fn reply(args: &[String], th: &str) {
     let (_, err) = m.tool("room_post", serde_json::json!({"title":"Chủ đề khác","kind":"thong_bao","text":"x"}));
     assert!(err, "lượt trả lời không được mở chủ đề mới");
     result(&format!("Đã trả lời {th}."));
+}
+
+/// PM giả xử lý `de_xuat_task` (G9.4) theo kịch bản của task đề xuất:
+///   propose-task        tạo 1 task `todo`
+///   propose-blocked     tạo 2 task `todo` + 1 task `blocked` "Chờ CEO duyệt task phát sinh…"
+///   propose-over-limit  tạo 3 task `todo` (vượt 2 task mỗi chủ đề)
+///   propose-budget      tạo 1 task `todo` 5 triệu token (vượt ngân sách dự án)
+///   propose-modify      sửa task đề xuất (chỉ được tạo mới)
+///   propose-reject      không tạo, gửi quyết định từ chối
+/// rồi gửi `quyet_dinh` có `new_tasks`.
+fn spawn(m: &mut Mcp, asker: &str, scenario: &str) {
+    let path = find(asker).unwrap();
+    let text = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+    let project = text.lines().find_map(|l| l.strip_prefix("project:")).unwrap_or("").trim().to_string();
+    let dir = path.parent().unwrap().to_path_buf();
+    if scenario == "propose-reject" {
+        m.tool("room_post", serde_json::json!({"kind":"quyet_dinh","text":"Không cần task mới: dùng số liệu có sẵn trong REQ."}));
+        return;
+    }
+    if scenario == "propose-modify" {
+        fs::write(&path, format!("{}\n- 2026-12-21 10:00 [pm] Sửa task\n", text.trim_end())).unwrap();
+        tool("Edit", serde_json::json!({"file_path": path.to_string_lossy()}));
+    }
+    let names = || {
+        fs::read_dir("projects").into_iter().flatten().flatten().flat_map(|p| fs::read_dir(p.path().join("tasks")).into_iter().flatten().flatten()).map(|e| e.file_name().to_string_lossy().to_string())
+    };
+    let plan: Vec<(&str, u64)> = match scenario {
+        "propose-blocked" => vec![("todo", 100_000), ("todo", 100_000), ("blocked", 100_000)],
+        "propose-over-limit" => vec![("todo", 100_000); 3],
+        "propose-budget" => vec![("todo", 5_000_000)],
+        _ => vec![("todo", 100_000)],
+    };
+    let mut ids = vec![];
+    for (st, budget) in plan {
+        let id = format!("T-{:04}", max_id(names(), "T-") + 1);
+        let reason = if st == "blocked" { "\"Chờ CEO duyệt task phát sinh: quá 2 task mỗi chủ đề\"".to_string() } else { "\"\"".to_string() };
+        let p = dir.join(format!("{id}.md"));
+        fs::write(&p, format!("---\nid: {id}\nproject: {project}\ntitle: Bảng số liệu cho {asker}\nowner: marketing\nstatus: {st}\npriority: medium\ndepends_on: []\nattempts: 0\nbudget_tokens: {budget}\ncreated: 2026-12-21\ndeadline: \"\"\nblocked_reason: {reason}\n---\n## Mô tả\nTask phát sinh.\nfake: ok\n\n## Acceptance Criteria\n- [ ] Có bảng\n\n## Output\n- outputs/{id}.md\n\n## Log\n- 2026-12-21 10:00 [pm] Tạo task phát sinh\n")).unwrap();
+        tool("Write", serde_json::json!({"file_path": p.to_string_lossy()}));
+        ids.push(id);
+    }
+    let (r, err) = m.tool("room_post", serde_json::json!({"kind":"quyet_dinh","text":format!("Đồng ý, tạo {}.", ids.join(", ")),"new_tasks":ids}));
+    assert!(!err, "quyết định bị từ chối: {r}");
 }
 
 /// PM giả: tạo dự án `active` + 1 task `todo` (marketing). Trả (mã dự án, mã task).
@@ -351,7 +404,7 @@ fn main() {
         room(&args, &scenario);
     }
     // G9.3: hỏi rồi để `doing` (lần sau, khi đã có trả lời, làm như ok); `ask-and-finish` hỏi rồi làm xong luôn
-    if ["ask-pm", "ask-dep", "ask-and-finish", "reply-silent", "reply-overreach"].contains(&scenario.as_str()) && status == "doing" && ask(&args, &id, &scenario, &text) && scenario != "ask-and-finish" {
+    if (["ask-pm", "ask-dep", "ask-and-finish", "reply-silent", "reply-overreach"].contains(&scenario.as_str()) || scenario.starts_with("propose")) && status == "doing" && ask(&args, &id, &scenario, &text) && scenario != "ask-and-finish" {
         result("Đã hỏi, chờ trả lời.");
         return;
     }
