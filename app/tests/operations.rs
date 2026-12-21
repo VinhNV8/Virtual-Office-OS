@@ -323,7 +323,7 @@ async fn role_and_dept_profile_is_injected() {
     assert!(root.join(json_rel(&r).replace(".json", ".profile.md")).exists());
 
     // Reviewer được nạp thêm vai trò của người làm (để lấy Tiêu chí duyệt) và phòng ban
-    let p = runner::profile(&root, "reviewer", "sales", Some("marketing")).unwrap();
+    let p = runner::profile(&root, "reviewer", "sales", Some("marketing"), None).unwrap();
     assert!(p.contains("agents/roles/reviewer.md") && p.contains("agents/roles/marketing.md") && p.contains("GIỌNG-VĂN-SALES"));
 }
 

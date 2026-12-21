@@ -208,9 +208,73 @@ fn read_body(root: &Path, rel: &str) -> Result<String> {
     Ok(frontmatter::parse(&t).map(|d| d.body).unwrap_or(t).trim().to_string())
 }
 
+/// Mỗi mục Bàn giao nạp vào hồ sơ dài tối đa bấy nhiêu ký tự (G9.1).
+pub const HANDOFF_MAX_CHARS: usize = 1500;
+
+/// Cắt `s` còn tối đa `max` ký tự, ở ranh giới dòng, ghi `…(đã cắt)`.
+fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    for l in s.lines() {
+        if out.chars().count() + l.chars().count() + 1 > max {
+            break;
+        }
+        out.push_str(l);
+        out.push('\n');
+    }
+    if out.is_empty() {
+        // 1 dòng rất dài: cắt giữa dòng
+        out = s.chars().take(max).collect();
+        out.push('\n');
+    }
+    out + "…(đã cắt)"
+}
+
+/// Phần "Bàn giao từ các task trước" cho task `t` (G9.1): mỗi task trực tiếp trong `depends_on` (không đi tiếp xuống)
+/// gồm tên, người làm, trạng thái, Output, mục `## Bàn giao` (cắt [`HANDOFF_MAX_CHARS`]) và lần chấm gần nhất.
+/// Task cũ chưa có Bàn giao: dòng Log cuối của người làm. `None` khi task không phụ thuộc task nào.
+pub fn handoffs(o: &Office, t: &crate::model::Task) -> Option<String> {
+    if t.depends_on.is_empty() {
+        return None;
+    }
+    let mut parts = vec![
+        "## Bàn giao từ các task trước (hệ thống nạp sẵn)\n\n\
+         Tóm tắt người làm các task trong `depends_on` để lại. Cần chi tiết thì mở file Output."
+            .to_string(),
+    ];
+    for d in &t.depends_on {
+        let Some(x) = o.tasks.iter().find(|x| &x.id == d) else {
+            parts.push(format!("### {d}\n(Không tìm thấy task này.)"));
+            continue;
+        };
+        let who = if x.dept.is_empty() { x.owner.clone() } else { format!("{}/{}", x.owner, x.dept) };
+        let mut s = format!("### {} · {} · {who} · {}\n", x.id, x.title, x.status);
+        if !x.outputs.is_empty() {
+            s += &format!("Output: {}\n", x.outputs.join(", "));
+        }
+        if x.handoff.is_empty() {
+            s += "(Chưa có mục Bàn giao. Đọc file Output.)\n";
+            if let Some(e) = x.log.iter().rev().find(|e| e.actor == x.owner) {
+                s += &format!("Log cuối của {}: {} {}\n", x.owner, e.ts, e.message);
+            }
+        } else {
+            s += &clip(&x.handoff, HANDOFF_MAX_CHARS);
+            s.push('\n');
+        }
+        if !x.review_last.is_empty() {
+            s += &format!("Review gần nhất: {}\n", x.review_last);
+        }
+        parts.push(s.trim_end().to_string());
+    }
+    Some(parts.join("\n\n"))
+}
+
 /// Hồ sơ nhân viên Rust nạp sẵn qua `--append-system-prompt-file` (agent không cần tự mở các file này):
 /// file vai trò + file phòng ban của task. Reviewer được nạp thêm file vai trò của người làm để lấy "Tiêu chí duyệt".
-pub fn profile(root: &Path, agent: &str, dept: &str, doer: Option<&str>) -> Result<String> {
+/// `extra`: phần thêm ở cuối (G9: Bàn giao từ các task trước, [`handoffs`]).
+pub fn profile(root: &Path, agent: &str, dept: &str, doer: Option<&str>, extra: Option<&str>) -> Result<String> {
     let mut parts = vec![format!(
         "# Hồ sơ nhân viên (hệ thống đã nạp sẵn, không cần mở lại các file dưới đây)\n\n\
          Bạn là vai trò `{agent}`{}. Trong `[...]` của Log, ghi đúng `{agent}`.",
@@ -225,6 +289,9 @@ pub fn profile(root: &Path, agent: &str, dept: &str, doer: Option<&str>) -> Resu
     if !dept.is_empty() {
         let f = dept_file(dept);
         parts.push(format!("## Phòng ban: `{dept}` (nguồn: `{f}`)\n\n{}", read_body(root, &f)?));
+    }
+    if let Some(x) = extra {
+        parts.push(x.to_string());
     }
     Ok(parts.join("\n\n---\n\n") + "\n")
 }
@@ -397,7 +464,11 @@ pub fn prepare(root: &Path, opts: &Options, target: &str, now: NaiveDateTime, bu
     }
     let Checked { cmd, target_path, agent, dept, doer, needs_plan_approval, dispatch, budget_left, write } = checked;
     let a = &cfg.agents[&agent];
-    let profile_text = profile(root, &agent, &dept, doer.as_deref().filter(|_| cmd == Cmd::Review))?;
+    let extra = match cmd {
+        Cmd::Work => o.tasks.iter().find(|t| t.id == target).and_then(|t| handoffs(&o, t)),
+        _ => None,
+    };
+    let profile_text = profile(root, &agent, &dept, doer.as_deref().filter(|_| cmd == Cmd::Review), extra.as_deref())?;
 
     // Mã lần chạy (không trùng)
     let base = format!("RUN-{}", now.format("%Y%m%d-%H%M%S"));

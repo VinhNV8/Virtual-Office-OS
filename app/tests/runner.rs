@@ -292,3 +292,101 @@ async fn get(app: axum::Router, uri: &str) -> (StatusCode, String) {
     let b = axum::body::to_bytes(res.into_body(), 10_000_000).await.unwrap();
     (st, String::from_utf8_lossy(&b).into_owned())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_profile_has_handoffs_of_dependencies() {
+    // G9.1: hồ sơ /work có Bàn giao của các task trong depends_on; task cũ chưa có Bàn giao thì có dòng Log cuối của người làm
+    let (_t, root, s) = setup(&[("T-0010", "done", "[]", "ok"), ("T-0011", "done", "[]", "ok"), ("T-0012", "todo", "[T-0010, T-0011]", "ok")], "active");
+    let p10 = format!("{P2}/tasks/T-0010.md");
+    let t10 = read(&root, &p10).replace(
+        "## Log\n",
+        "## Bàn giao\n- Kết quả: outputs/T-0010.md\n- Lưu ý cho người làm tiếp: LƯU-Ý-BÀN-GIAO\n\n## Review\n### Lần 1 · 2026-12-03 10:41\n- [Đạt] a\n- [Không đạt] b\n### Lần 2 · 2026-12-04 09:00\n- [Đạt] a\n- [Đạt] b\n\n## Log\n",
+    );
+    w(&root, &p10, &t10);
+    let p11 = format!("{P2}/tasks/T-0011.md");
+    w(&root, &p11, &(read(&root, &p11) + "- 2026-12-03 11:00 [marketing] Xong T-0011, chờ review\n"));
+    s.refresh().unwrap();
+    assert_eq!(errors(&root), Vec::<String>::new());
+
+    let o = Office::load(&root);
+    let t = |id: &str| o.tasks.iter().find(|t| t.id == id).unwrap().clone();
+    assert!(vo::runner::handoffs(&o, &t("T-0010")).is_none(), "không có depends_on thì không có phần Bàn giao");
+
+    let run = s.start_run("T-0012").unwrap();
+    let spec = s.run_handle(&run).unwrap().spec.clone();
+    let i = spec.args.iter().position(|a| a == "--append-system-prompt-file").unwrap();
+    let profile = fs::read_to_string(&spec.args[i + 1]).unwrap();
+    for want in [
+        "## Bàn giao từ các task trước",
+        "### T-0010 · Viết T-0010 · marketing · done",
+        "Output: outputs/T-0010.md",
+        "LƯU-Ý-BÀN-GIAO",
+        "Review gần nhất: Lần 2 · 2026-12-04 09:00: Đạt 2, Không đạt 0",
+        "### T-0011 · Viết T-0011 · marketing · done",
+        "(Chưa có mục Bàn giao. Đọc file Output.)",
+        "Log cuối của marketing: 2026-12-03 11:00 Xong T-0011, chờ review",
+    ] {
+        assert!(profile.contains(want), "thiếu `{want}` trong hồ sơ:\n{profile}");
+    }
+    // Phần Bàn giao chỉ có trong hồ sơ của /work, nằm sau hồ sơ vai trò
+    assert!(profile.find("## Vai trò của bạn").unwrap() < profile.find("## Bàn giao từ các task trước").unwrap());
+    wait(&s, &run).await;
+    assert_eq!(status(&root, "T-0012"), "review");
+}
+
+#[test]
+fn long_handoff_is_clipped_at_line_boundary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for e in walkdir::WalkDir::new(SAMPLE).into_iter().flatten() {
+        let dst = root.join(e.path().strip_prefix(SAMPLE).unwrap());
+        if e.file_type().is_dir() {
+            fs::create_dir_all(&dst).unwrap();
+        } else {
+            fs::copy(e.path(), &dst).unwrap();
+        }
+    }
+    w(root, "inbox/REQ-0002.md", "---\nid: REQ-0002\ntitle: Blog\nstatus: approved\npriority: medium\nneeds_plan_approval: true\ncreated: 2026-12-03\ndeadline: \"\"\nproject: P-002\n---\n## Kết quả mong muốn\nBlog.\n");
+    w(root, &format!("{P2}/project.md"), "---\nid: P-002\ntitle: Blog\nstatus: active\ngoal: \"Blog\"\ndeadline: \"\"\nbudget_tokens: 900000\nrequest: REQ-0002\n---\n## Log\n- 2026-12-03 09:30 [pm] Lập kế hoạch\n");
+    let long: String = (1..=200).map(|i| format!("- dòng bàn giao số {i:03}\n")).collect();
+    w(root, &format!("{P2}/tasks/T-0010.md"), &task("T-0010", "done", "[]", "ok").replace("## Log\n", &format!("## Bàn giao\n{long}\n## Log\n")));
+    w(root, &format!("{P2}/tasks/T-0012.md"), &task("T-0012", "todo", "[T-0010]", "ok"));
+    let o = Office::load(root);
+    let t = o.tasks.iter().find(|t| t.id == "T-0012").unwrap();
+    let h = vo::runner::handoffs(&o, t).unwrap();
+    let body = h.split("### T-0010").nth(1).unwrap();
+    assert!(body.contains("- dòng bàn giao số 001\n") && !body.contains("số 200"), "{body}");
+    assert!(body.trim_end().ends_with("…(đã cắt)"), "{body}");
+    // Phần đã cắt không vượt giới hạn, và không cắt giữa dòng
+    let kept = body.split_once('\n').unwrap().1.split("…(đã cắt)").next().unwrap();
+    let kept = kept.strip_prefix("Output: outputs/T-0010.md\n").expect("dòng Output đứng trước Bàn giao");
+    assert!(kept.chars().count() <= vo::runner::HANDOFF_MAX_CHARS, "{}", kept.chars().count());
+    assert!(kept.chars().count() > vo::runner::HANDOFF_MAX_CHARS - 40, "giữ gần đủ giới hạn: {}", kept.chars().count());
+    assert!(kept.lines().all(|l| l.starts_with("- dòng bàn giao số ") && l.len() == "- dòng bàn giao số 001".len()), "không cắt giữa dòng:\n{kept}");
+}
+
+#[test]
+fn missing_handoff_warns_only_for_new_tasks() {
+    // G9.1: task tạo từ HANDOFF_SINCE, đã review/done mà thiếu `## Bàn giao` → cảnh báo (không phải lỗi). Task cũ không bị
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for e in walkdir::WalkDir::new(SAMPLE).into_iter().flatten() {
+        let dst = root.join(e.path().strip_prefix(SAMPLE).unwrap());
+        if e.file_type().is_dir() {
+            fs::create_dir_all(&dst).unwrap();
+        } else {
+            fs::copy(e.path(), &dst).unwrap();
+        }
+    }
+    w(root, &format!("{P2}/project.md"), "---\nid: P-002\ntitle: Blog\nstatus: active\ngoal: \"Blog\"\ndeadline: \"\"\nbudget_tokens: 900000\nrequest: \"\"\n---\n## Log\n- 2026-12-03 09:30 [pm] Lập kế hoạch\n");
+    let new = |id: &str, st: &str| task(id, st, "[]", "ok").replace("created: 2026-12-03", &format!("created: {}", vo::rules::HANDOFF_SINCE));
+    w(root, &format!("{P2}/tasks/T-0020.md"), &new("T-0020", "review"));
+    w(root, &format!("{P2}/tasks/T-0021.md"), &new("T-0021", "review").replace("## Log\n", "## Bàn giao\n- Kết quả: x\n\n## Log\n"));
+    w(root, &format!("{P2}/tasks/T-0024.md"), &new("T-0024", "done").replace("## Log\n", "## Bàn giao\n\n## Log\n"));
+    w(root, &format!("{P2}/tasks/T-0022.md"), &new("T-0022", "todo"));
+    w(root, &format!("{P2}/tasks/T-0023.md"), &task("T-0023", "review", "[]", "ok"));
+    let issues = rules::validate(&Office::load(root));
+    let warned: Vec<&str> = issues.iter().filter(|i| i.message.contains("Bàn giao")).map(|i| i.path.as_str()).collect();
+    assert_eq!(warned, vec![format!("{P2}/tasks/T-0020.md").as_str(), format!("{P2}/tasks/T-0024.md").as_str()], "{issues:?}");
+    assert!(issues.iter().filter(|i| i.message.contains("Bàn giao")).all(|i| i.level == Level::Warning));
+}

@@ -6,6 +6,10 @@ use crate::store::{Office, dept_file, role_file};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+/// Từ ngày này (bật G9.1), task tạo mới mà tới `review`/`done` chưa viết mục `## Bàn giao` thì bị cảnh báo.
+/// Task tạo trước đó không bị cảnh báo.
+pub const HANDOFF_SINCE: &str = "2026-12-22";
+
 /// Toàn bộ vấn đề của công ty: lỗi lúc đọc + lỗi quan hệ. Đã sắp theo file, dòng.
 pub fn validate(o: &Office) -> Vec<Issue> {
     let mut v = o.issues.clone();
@@ -214,6 +218,9 @@ fn check_states(o: &Office, v: &mut Vec<Issue>) {
             if !t.sections.iter().any(|x| x == s) {
                 v.push(Issue::warning(&t.path, 1, format!("thiếu mục `## {s}`")));
             }
+        }
+        if matches!(t.status, TaskStatus::Review | TaskStatus::Done) && t.created.as_str() >= HANDOFF_SINCE && t.handoff.is_empty() {
+            v.push(Issue::warning(&t.path, 1, format!("task `{}` nhưng mục `## Bàn giao` chưa có hoặc để trống (G9.1)", t.status)));
         }
         if t.status == TaskStatus::Done && t.criteria_done < t.criteria_total {
             v.push(Issue::warning(

@@ -221,6 +221,12 @@ fn main() {
                 fs::write(&out, format!("# Kết quả {id}\n")).unwrap();
                 tool("Write", serde_json::json!({"file_path": out.to_string_lossy(), "content": "..."}));
                 let st = if scenario == "badstatus" { "done" } else { "review" };
+                // G9.1: viết mục Bàn giao như agent thật
+                let text = if text.contains("\n## Bàn giao") {
+                    text.clone()
+                } else {
+                    text.replacen("\n## Log", &format!("\n## Bàn giao\n- Kết quả: outputs/{id}.md (fake-claude)\n\n## Log"), 1)
+                };
                 log(&set(&text, "status", st), &format!("- {ts} [{owner}] Xong, chờ review ({run})"))
             };
             fs::write(&path, new).unwrap();

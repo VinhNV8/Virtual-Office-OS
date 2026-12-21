@@ -123,6 +123,10 @@ pub struct Task {
     /// Các đường dẫn ghi trong mục `## Output` (nguyên văn, bỏ `- ` và dấu `` ` ``).
     pub outputs: Vec<String>,
     pub sections: Vec<String>,
+    /// Nội dung mục `## Bàn giao` (G9.1), rỗng nếu chưa có.
+    pub handoff: String,
+    /// Tóm tắt lần chấm gần nhất trong `## Review`, vd `Lần 2 · 2026-12-03 10:41: Đạt 4, Không đạt 0`. Rỗng nếu chưa chấm.
+    pub review_last: String,
     pub log: Vec<LogEntry>,
     pub path: String,
     pub lines: Lines,
@@ -358,6 +362,23 @@ pub fn outputs(doc: &Doc) -> Vec<String> {
         .collect()
 }
 
+/// Nội dung mục `## name` (bỏ dòng trống ở đầu và cuối). Rỗng nếu không có mục.
+pub fn section_text(doc: &Doc, name: &str) -> String {
+    section_lines(doc, name).iter().map(|(_, l)| *l).collect::<Vec<_>>().join("\n").trim().to_string()
+}
+
+/// Lần chấm cuối trong `## Review`: tiêu đề `### Lần N · …` cuối cùng và số dòng `[Đạt]` / `[Không đạt]` dưới nó.
+pub fn review_last(doc: &Doc) -> String {
+    let lines = section_lines(doc, "Review");
+    let Some(i) = lines.iter().rposition(|(_, l)| l.starts_with("### ")) else {
+        return String::new();
+    };
+    let head = lines[i].1.trim_start_matches('#').trim();
+    let rest = &lines[i + 1..];
+    let count = |tag: &str| rest.iter().filter(|(_, l)| l.trim_start().starts_with(&format!("- {tag}"))).count();
+    format!("{head}: Đạt {}, Không đạt {}", count("[Đạt]"), count("[Không đạt]"))
+}
+
 /// Các dòng (kèm số dòng) thuộc mục `## name`.
 fn section_lines<'a>(doc: &'a Doc, name: &str) -> Vec<(usize, &'a str)> {
     let mut inside = false;
@@ -445,6 +466,19 @@ mod tests {
         assert_eq!(log[0].line, 8);
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].line, 9);
+    }
+
+    #[test]
+    fn handoff_and_review_last() {
+        let d = frontmatter::parse(
+            "---\nid: T-1\n---\n## Bàn giao\n\n- Kết quả: a\n- Lưu ý: b\n\n## Review\n### Lần 1 · 2026-12-03 10:41\n- [Đạt] x\n- [Không đạt] y\n- Gợi ý: z\n### Lần 2 · 2026-12-04 09:00\n- [Đạt] x\n- [Đạt] y\n## Log\n",
+        )
+        .unwrap();
+        assert_eq!(section_text(&d, "Bàn giao"), "- Kết quả: a\n- Lưu ý: b");
+        assert_eq!(section_text(&d, "Không có"), "");
+        assert_eq!(review_last(&d), "Lần 2 · 2026-12-04 09:00: Đạt 2, Không đạt 0");
+        let none = frontmatter::parse("---\nid: T-1\n---\n## Log\n").unwrap();
+        assert_eq!(review_last(&none), "");
     }
 
     #[test]
