@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Giao việc mới{% endblock %}
+{% block content %}
+<nav class="crumb" aria-label="Breadcrumb"><a href="/inbox">Yêu cầu</a> / <span>Giao việc mới</span></nav>
+<header class="page-h">
+  <div><h1>Giao việc mới</h1><span class="sub">Tạo 1 file <code>inbox/REQ-xxxx.md</code>. Bạn chỉ cần nói <b>muốn kết quả gì</b>; PM sẽ chia thành task và gửi kế hoạch để bạn duyệt.</span></div>
+</header>
+
+{% if !errors.is_empty() %}
+<div class="alert" role="alert"><strong>Chưa tạo được:</strong><ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
+{% endif %}
+
+<div class="split even">
+<form method="post" action="/inbox/new" class="card pad act-form form-main">
+  <label for="f-title">Tên yêu cầu <span class="red">*</span></label>
+  <input id="f-title" name="title" value="{{ f.title }}" maxlength="120" required placeholder="Ví dụ: Viết 3 bài blog giới thiệu sản phẩm" autofocus>
+
+  <div class="form-row">
+    <div><label for="f-pr">Ưu tiên</label>
+      <select id="f-pr" name="priority">{% for o in prio_opts %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select></div>
+    <div><label for="f-dl">Hạn <span class="muted small">(tuỳ chọn)</span></label>
+      <input id="f-dl" type="date" name="deadline" value="{{ f.deadline }}" min="{{ today }}"></div>
+  </div>
+
+  <label for="f-out">Kết quả mong muốn <span class="red">*</span></label>
+  <textarea id="f-out" name="outcome" rows="4" required placeholder="Xong việc này thì có gì? Đo bằng gì?">{{ f.outcome }}</textarea>
+
+  <label for="f-con">Ràng buộc <span class="muted small">(mỗi dòng 1 ý)</span></label>
+  <textarea id="f-con" name="constraints" rows="3" placeholder="Tiếng Việt, 500–800 từ&#10;Không bịa số liệu">{{ f.constraints }}</textarea>
+
+  <label for="f-note">Ghi chú thêm</label>
+  <textarea id="f-note" name="notes" rows="2">{{ f.notes }}</textarea>
+
+  <label class="check"><input type="checkbox" name="needs_plan_approval"{% if f.needs_plan_approval %} checked{% endif %}> Tôi muốn duyệt kế hoạch của PM trước khi làm</label>
+
+  <div class="actions">
+    <button class="btn" name="action" value="preview" formnovalidate>Xem trước file</button>
+    <button class="btn primary" name="action" value="create">Giao việc</button>
+    <a href="/inbox" class="muted">Huỷ</a>
+  </div>
+</form>
+
+<aside class="card pad">
+  {% if preview.is_empty() %}
+  <h2>Xem trước</h2>
+  <p class="muted small">Bấm <b>Xem trước file</b> để thấy đúng nội dung file sẽ được tạo. Không có gì được ghi cho đến khi bạn bấm <b>Giao việc</b>.</p>
+  {% else %}
+  <div class="row between"><h2>Xem trước</h2><code class="small">{{ preview_path }}</code></div>
+  <pre class="raw">{{ preview }}</pre>
+  {% endif %}
+</aside>
+</div>
+{% endblock %}

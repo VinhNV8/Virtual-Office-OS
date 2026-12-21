@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Yêu cầu{% endblock %}
+{% block content %}
+<header class="page-h">
+  <div><h1>Yêu cầu</h1><span class="sub">Việc bạn giao, mỗi yêu cầu là 1 file <code>inbox/REQ-xxxx.md</code>. PM đọc yêu cầu mới rồi lập kế hoạch để bạn duyệt.</span></div>
+  <div class="actions"><a class="btn primary" href="/inbox/new">+ Giao việc mới</a></div>
+</header>
+<section class="card">
+  <div class="tbl-wrap"><table class="tbl">
+    <thead><tr><th>ID</th><th>Yêu cầu</th><th>Trạng thái</th><th>Ưu tiên</th><th>Ngày tạo</th><th>Dự án</th><th><span class="sr">Thao tác</span></th></tr></thead>
+    <tbody>
+    {% for r in reqs %}
+      <tr>
+        <td><a href="{{ r.href }}"><code>{{ r.id }}</code></a></td>
+        <td><a href="{{ r.href }}">{{ r.title }}</a></td>
+        <td><span class="tag {{ r.status_class }}">{{ r.status_label }}</span></td>
+        <td><span class="pr {{ r.pr_class }}">{{ r.pr_label }}</span></td>
+        <td>{{ r.created }}</td>
+        <td>{% if !r.project.is_empty() %}<a href="/projects?id={{ r.project }}">{{ r.project }}</a>{% else %}<span class="muted">—</span>{% endif %}</td>
+        <td>{% if r.can_plan %}<form method="post" action="/requests/{{ r.id }}/run"><button class="btn sm"{% if !busy.is_empty() %} disabled title="Đang chạy {{ busy }}"{% endif %}>▶ PM lập kế hoạch</button></form>{% endif %}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="7" class="empty">Chưa có yêu cầu</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% endblock %}

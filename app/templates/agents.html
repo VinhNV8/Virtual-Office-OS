@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Nhân viên AI{% endblock %}
+{% block content %}
+<header class="page-h">
+  <div><h1>Nhân viên AI</h1><span class="sub">Mỗi nhân viên là 1 vai trò (<code>agents/roles/</code>) làm cho 1 phòng ban (<code>agents/depts/</code>), chạy bằng <code>claude -p</code>. Cấu hình trong <code>vo.toml</code>.</span></div>
+</header>
+
+<div class="split rev">
+  <aside class="card plist" aria-label="Danh sách nhân viên">
+    {% for a in list %}
+    <a class="agent{% if a.selected %} on{% endif %}" href="/agents?name={{ a.name }}">
+      <span class="av" style="background: {{ a.color }}">{{ a.ini }}</span>
+      <div class="grow min0"><strong>{{ a.label }}</strong><span class="small muted ell">{{ a.now }}</span></div>
+      <span class="small"><span class="dot {{ a.dot }}"></span>{{ a.state }}</span>
+    </a>
+    {% endfor %}
+  </aside>
+
+  {% if let Some(cur) = cur %}
+  <div class="min0 col-main">
+    <section class="card pad">
+      <div class="row gap10">
+        <span class="av lg" style="background: {{ cur.a.color }}">{{ cur.a.ini }}</span>
+        <div><h2 class="h-big">{{ cur.a.label }}</h2><span class="small muted">{{ cur.a.now }}</span></div>
+      </div>
+      <div class="metrics">
+        <div><span class="muted small">Token tuần này</span><b>{{ cur.week_used }}</b><span class="small muted">/ {{ cur.weekly }} ({{ cur.week_pct }}%)</span><div class="bar"><div style="width: {{ cur.week_pct }}%"></div></div></div>
+        <div><span class="muted small">Số lần chạy</span><b>{{ cur.runs_count }}</b><span class="small muted">TB {{ cur.avg_tok }} token · {{ cur.avg_dur }}</span></div>
+        <div><span class="muted small">Task được giao</span><b>{{ cur.owned }}</b><span class="small muted">{{ cur.returned }} task từng bị trả lại</span></div>
+      </div>
+      <div class="row gap10 small">{% for s in cur.counts %}<span><span class="tag {{ s.class }}">{{ s.label }}</span> {{ s.count }}</span>{% endfor %}</div>
+    </section>
+
+    <section class="card pad">
+      <h2>Cấu hình chạy</h2>
+      <dl class="kv">
+        <dt>Trạng thái</dt><dd>{% if cur.enabled %}Đang bật{% else %}Đã tắt{% endif %}</dd>
+        <dt>Công cụ được dùng</dt><dd>{% for t in cur.tools %}<code class="chip">{{ t }}</code>{% endfor %}</dd>
+        <dt>Được ghi vào</dt><dd>{% for w in cur.write %}<code class="chip">{{ w }}</code>{% endfor %}</dd>
+      </dl>
+    </section>
+
+    <section class="card">
+      <div class="card-h"><h2>Việc gần đây</h2></div>
+      {% let runs = cur.runs %}
+      {% include "runs_table.html" %}
+    </section>
+
+    <section class="card pad">
+      <div class="row between"><h2>Prompt · <code>{{ cur.prompt_path }}</code></h2><a class="small" href="{{ cur.prompt_href }}">Xem file gốc</a></div>
+      <div class="md">{{ cur.prompt_html|safe }}</div>
+    </section>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,239 @@
+//! Kiểm tra quan hệ giữa các file: ID, tham chiếu, vòng phụ thuộc, trạng thái.
+//! Lỗi từng trường riêng lẻ đã được báo lúc đọc (store.rs).
+
+use crate::model::*;
+use crate::store::{Office, dept_file, role_file};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+/// Toàn bộ vấn đề của công ty: lỗi lúc đọc + lỗi quan hệ. Đã sắp theo file, dòng.
+pub fn validate(o: &Office) -> Vec<Issue> {
+    let mut v = o.issues.clone();
+    check_ids(o, &mut v);
+    check_refs(o, &mut v);
+    check_cycles(o, &mut v);
+    check_states(o, &mut v);
+    v.sort();
+    v.dedup();
+    v
+}
+
+fn file_stem(path: &str) -> String {
+    crate::store::stem(Path::new(path))
+}
+
+fn check_ids(o: &Office, v: &mut Vec<Issue>) {
+    // ID khớp tên file
+    for r in &o.requests {
+        if !r.id.is_empty() && r.id != file_stem(&r.path) {
+            v.push(Issue::error(&r.path, r.lines.of("id"), format!("`id: {}` không khớp tên file", r.id)));
+        }
+        if !r.id.is_empty() && !is_id(&r.id, "REQ-", 4) {
+            v.push(Issue::error(&r.path, r.lines.of("id"), format!("`{}` sai dạng, cần `REQ-0001`", r.id)));
+        }
+    }
+    for p in &o.projects {
+        let folder = p.dir.rsplit('/').next().unwrap_or("");
+        if !p.id.is_empty() && !(folder == p.id || folder.starts_with(&format!("{}-", p.id))) {
+            v.push(Issue::error(&p.path, p.lines.of("id"), format!("`id: {}` không khớp thư mục `{folder}`", p.id)));
+        }
+        if !p.id.is_empty() && !is_id(&p.id, "P-", 3) {
+            v.push(Issue::error(&p.path, p.lines.of("id"), format!("`{}` sai dạng, cần `P-001`", p.id)));
+        }
+    }
+    for t in &o.tasks {
+        if !t.id.is_empty() && t.id != file_stem(&t.path) {
+            v.push(Issue::error(&t.path, t.lines.of("id"), format!("`id: {}` không khớp tên file", t.id)));
+        }
+        if !t.id.is_empty() && !is_id(&t.id, "T-", 4) {
+            v.push(Issue::error(&t.path, t.lines.of("id"), format!("`{}` sai dạng, cần `T-0001`", t.id)));
+        }
+    }
+
+    // ID trùng
+    dup(o.requests.iter().map(|r| (&r.id, &r.path, r.lines.of("id"))), v);
+    dup(o.projects.iter().map(|p| (&p.id, &p.path, p.lines.of("id"))), v);
+    dup(o.tasks.iter().map(|t| (&t.id, &t.path, t.lines.of("id"))), v);
+}
+
+/// `PREFIX` + ít nhất `digits` chữ số.
+fn is_id(id: &str, prefix: &str, digits: usize) -> bool {
+    id.strip_prefix(prefix)
+        .is_some_and(|n| n.len() >= digits && n.chars().all(|c| c.is_ascii_digit()))
+}
+
+fn dup<'a>(items: impl Iterator<Item = (&'a String, &'a String, usize)>, v: &mut Vec<Issue>) {
+    let mut seen: HashMap<&str, &str> = HashMap::new();
+    for (id, path, line) in items {
+        if id.is_empty() {
+            continue;
+        }
+        if let Some(first) = seen.get(id.as_str()) {
+            v.push(Issue::error(path, line, format!("ID `{id}` trùng với {first}")));
+        } else {
+            seen.insert(id, path);
+        }
+    }
+}
+
+fn check_refs(o: &Office, v: &mut Vec<Issue>) {
+    let reqs: HashSet<&str> = o.requests.iter().map(|r| r.id.as_str()).collect();
+    let projects: HashMap<&str, &Project> = o.projects.iter().map(|p| (p.id.as_str(), p)).collect();
+    let tasks: HashSet<&str> = o.tasks.iter().map(|t| t.id.as_str()).collect();
+
+    // Vai trò, phòng ban hợp lệ: theo vo.toml, nếu đọc được; không thì theo agents/roles/*.md, agents/depts/*.md
+    let (agents, depts): (Vec<String>, Vec<String>) = match &o.config {
+        Some(c) => (c.agents.keys().cloned().collect(), c.depts.keys().cloned().collect()),
+        None => (o.agent_files.clone(), o.dept_files.clone()),
+    };
+    if let Some(c) = &o.config {
+        for name in c.agents.keys() {
+            if !o.agent_files.contains(name) {
+                v.push(Issue::warning("vo.toml", 1, format!("vai trò `{name}` không có file `{}`", role_file(name))));
+            }
+        }
+        for name in c.depts.keys() {
+            if !o.dept_files.contains(name) {
+                v.push(Issue::warning("vo.toml", 1, format!("phòng ban `{name}` không có file `{}`", dept_file(name))));
+            }
+        }
+    }
+
+    for r in &o.requests {
+        if !r.project.is_empty() && !projects.contains_key(r.project.as_str()) {
+            v.push(Issue::error(&r.path, r.lines.of("project"), format!("dự án `{}` không tồn tại", r.project)));
+        }
+    }
+    for p in &o.projects {
+        if !p.request.is_empty() && !reqs.contains(p.request.as_str()) {
+            v.push(Issue::error(&p.path, p.lines.of("request"), format!("yêu cầu `{}` không tồn tại", p.request)));
+        }
+    }
+    for t in &o.tasks {
+        let folder_project = o
+            .projects
+            .iter()
+            .find(|p| t.path.starts_with(&format!("{}/", p.dir)))
+            .map(|p| p.id.as_str());
+        if !t.project.is_empty() {
+            if !projects.contains_key(t.project.as_str()) {
+                v.push(Issue::error(&t.path, t.lines.of("project"), format!("dự án `{}` không tồn tại", t.project)));
+            } else if folder_project.is_some_and(|fp| fp != t.project) {
+                v.push(Issue::error(
+                    &t.path,
+                    t.lines.of("project"),
+                    format!("`project: {}` nhưng file nằm trong thư mục của {}", t.project, folder_project.unwrap()),
+                ));
+            }
+        }
+        if !t.owner.is_empty() && !agents.contains(&t.owner) {
+            v.push(Issue::error(
+                &t.path,
+                t.lines.of("owner"),
+                format!("`owner: {}` không phải vai trò. Chọn: {}", t.owner, agents.join(", ")),
+            ));
+        }
+        if !t.dept.is_empty() && !depts.contains(&t.dept) {
+            v.push(Issue::error(
+                &t.path,
+                t.lines.of("dept"),
+                format!("`dept: {}` không phải phòng ban. Chọn: {}", t.dept, depts.join(", ")),
+            ));
+        }
+        for d in &t.depends_on {
+            if d == &t.id {
+                v.push(Issue::error(&t.path, t.lines.of("depends_on"), "task phụ thuộc vào chính nó"));
+            } else if !tasks.contains(d.as_str()) {
+                v.push(Issue::error(&t.path, t.lines.of("depends_on"), format!("`depends_on` trỏ tới `{d}` không tồn tại")));
+            }
+        }
+    }
+}
+
+/// Tìm vòng phụ thuộc (T-1 → T-2 → T-1). Báo 1 lần cho mỗi vòng, tại task đầu vòng.
+fn check_cycles(o: &Office, v: &mut Vec<Issue>) {
+    let by_id: HashMap<&str, &Task> = o.tasks.iter().map(|t| (t.id.as_str(), t)).collect();
+    // 0 = chưa thăm, 1 = đang trên đường đi, 2 = xong
+    let mut state: HashMap<&str, u8> = HashMap::new();
+
+    fn visit<'a>(
+        id: &'a str,
+        by_id: &HashMap<&'a str, &'a Task>,
+        state: &mut HashMap<&'a str, u8>,
+        stack: &mut Vec<&'a str>,
+        v: &mut Vec<Issue>,
+    ) {
+        state.insert(id, 1);
+        stack.push(id);
+        if let Some(t) = by_id.get(id) {
+            for d in &t.depends_on {
+                let d = d.as_str();
+                if d == id || !by_id.contains_key(d) {
+                    continue; // đã báo ở check_refs
+                }
+                match state.get(d).copied().unwrap_or(0) {
+                    0 => visit(d, by_id, state, stack, v),
+                    1 => {
+                        let start = stack.iter().position(|s| *s == d).unwrap_or(0);
+                        let mut cycle: Vec<&str> = stack[start..].to_vec();
+                        cycle.push(d);
+                        let head = by_id[d];
+                        v.push(Issue::error(&head.path, head.lines.of("depends_on"), format!("vòng phụ thuộc: {}", cycle.join(" → "))));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        stack.pop();
+        state.insert(id, 2);
+    }
+
+    let mut ids: Vec<&str> = by_id.keys().copied().collect();
+    ids.sort();
+    for id in ids {
+        if state.get(id).copied().unwrap_or(0) == 0 {
+            visit(id, &by_id, &mut state, &mut vec![], v);
+        }
+    }
+}
+
+fn check_states(o: &Office, v: &mut Vec<Issue>) {
+    let max_attempts = o.config.as_ref().map(|c| c.dispatcher.max_attempts).unwrap_or(2);
+    for t in &o.tasks {
+        if t.status == TaskStatus::Blocked && t.blocked_reason.is_empty() {
+            v.push(Issue::error(&t.path, t.lines.of("blocked_reason"), "task `blocked` phải ghi `blocked_reason`"));
+        }
+        if t.attempts >= max_attempts && matches!(t.status, TaskStatus::Todo | TaskStatus::Doing) {
+            v.push(Issue::warning(
+                &t.path,
+                t.lines.of("attempts"),
+                format!("`attempts: {}` ≥ {max_attempts} nhưng vẫn `{}` (lẽ ra phải `blocked`)", t.attempts, t.status),
+            ));
+        }
+        for s in ["Mô tả", "Acceptance Criteria", "Output", "Log"] {
+            if !t.sections.iter().any(|x| x == s) {
+                v.push(Issue::warning(&t.path, 1, format!("thiếu mục `## {s}`")));
+            }
+        }
+        if t.status == TaskStatus::Done && t.criteria_done < t.criteria_total {
+            v.push(Issue::warning(
+                &t.path,
+                1,
+                format!("task `done` nhưng mới đạt {}/{} tiêu chí", t.criteria_done, t.criteria_total),
+            ));
+        }
+    }
+    for p in &o.projects {
+        if p.status == ProjectStatus::Done {
+            let open: Vec<&str> = o
+                .tasks
+                .iter()
+                .filter(|t| t.project == p.id && !matches!(t.status, TaskStatus::Done | TaskStatus::Cancelled))
+                .map(|t| t.id.as_str())
+                .collect();
+            if !open.is_empty() {
+                v.push(Issue::warning(&p.path, p.lines.of("status"), format!("dự án `done` nhưng còn task chưa xong: {}", open.join(", "))));
+            }
+        }
+    }
+}

@@ -1,0 +1,23 @@
+<div class="tbl-wrap">
+<table class="tbl">
+  <thead><tr><th>Run</th><th>Task</th><th>Nhân viên</th><th>Bắt đầu</th><th>Thời gian</th><th class="num">Lượt</th><th class="num">Token mới</th><th class="num">Cache đọc</th><th class="num">Quy đổi</th><th>Kết quả</th></tr></thead>
+  <tbody>
+  {% for r in runs %}
+    <tr title="{{ r.summary }}">
+      <td><a href="{{ r.href }}"><code>{{ r.id }}</code></a></td>
+      <td>{% if !r.task_href.is_empty() %}<a href="{{ r.task_href }}"><code>{{ r.task }}</code></a>{% else %}<code>{{ r.task }}</code>{% endif %}</td>
+      <td><span class="av sm" style="background: {{ r.color }}"></span>{{ r.agent }}</td>
+      <td class="nowrap">{{ r.started }}</td>
+      <td class="nowrap">{{ r.dur }}</td>
+      <td class="num">{{ r.turns }}</td>
+      <td class="num">{{ r.fresh }}</td>
+      <td class="num muted">{{ r.cache }}</td>
+      <td class="num">{{ r.cost }}</td>
+      <td><span class="tag {{ r.exit_class }}">{{ r.exit_label }}</span></td>
+    </tr>
+  {% else %}
+    <tr><td colspan="10" class="empty">Chưa có lần chạy nào</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>

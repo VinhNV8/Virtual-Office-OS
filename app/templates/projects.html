@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Dự án{% endblock %}
+{% block content %}
+<header class="page-h">
+  <div><h1>Dự án</h1><span class="sub">Mỗi dự án là 1 thư mục <code>projects/P-xxx-slug/</code></span></div>
+</header>
+
+<div class="split rev">
+  <aside class="card plist" aria-label="Danh sách dự án">
+    {% for p in list %}
+    <a class="proj{% if p.selected %} on{% endif %}" href="/projects?id={{ p.id }}">
+      <div class="row between"><span><code class="id">{{ p.id }}</code>{{ p.title }}</span><span class="tag {{ p.status_class }}">{{ p.status_label }}</span></div>
+      <div class="bar"><div class="{% if p.late %}late{% endif %}" style="width: {{ p.pct }}%"></div></div>
+      <div class="row between small muted"><span>{{ p.done }}/{{ p.total }} task</span><span>{{ p.due }}</span></div>
+    </a>
+    {% else %}
+    <p class="empty">Chưa có dự án. PM tạo dự án khi lập kế hoạch cho một yêu cầu.</p>
+    {% endfor %}
+  </aside>
+
+  {% if let Some(cur) = cur %}
+  <div class="min0 col-main">
+    <section class="card pad">
+      <div class="row between"><h2 class="h-big"><code class="id">{{ cur.p.id }}</code>{{ cur.p.title }}</h2><span class="tag {{ cur.p.status_class }}">{{ cur.p.status_label }}</span></div>
+      <p><strong>Mục tiêu:</strong> {{ cur.goal }}</p>
+      <p class="small muted">Từ yêu cầu {% if !cur.request_href.is_empty() %}<a href="{{ cur.request_href }}">{{ cur.request_id }}</a>{% else %}{{ cur.request_id }}{% endif %} · <a href="{{ cur.path_href }}">project.md</a> · <a href="/board?project={{ cur.p.id }}">Xem trên bảng</a></p>
+      <div class="metrics">
+        <div><span class="muted small">Tiến độ</span><b>{{ cur.p.pct }}%</b><span class="small muted">{{ cur.p.done }}/{{ cur.p.total }} task xong</span></div>
+        <div><span class="muted small">Token đã dùng</span><b>{{ cur.used }}</b><span class="small muted">/ {{ cur.budget }} ngân sách ({{ cur.used_pct }}%)</span></div>
+        <div><span class="muted small">Hạn</span><b class="{% if cur.p.late %}late-t{% endif %}">{{ cur.p.due }}</b><span class="small muted">{{ cur.p.lead }}</span></div>
+      </div>
+      {% if cur.mix.len() > 0 %}
+      <span class="small muted">Phân bổ trạng thái</span>
+      <div class="mix">{% for m in cur.mix %}<div class="{{ m.class }}" style="width: {{ m.pct }}%" title="{{ m.label }}: {{ m.count }}"></div>{% endfor %}</div>
+      <div class="row gap10 small">{% for m in cur.mix %}<span><span class="tag {{ m.class }}">{{ m.label }}</span> {{ m.count }}</span>{% endfor %}</div>
+      {% endif %}
+    </section>
+
+    <section class="card">
+      <div class="card-h"><h2>Task</h2></div>
+      <div class="tbl-wrap"><table class="tbl">
+        <thead><tr><th>ID</th><th>Task</th><th>Giao cho</th><th>Trạng thái</th><th class="num">Token</th></tr></thead>
+        <tbody>
+        {% for t in cur.tasks %}
+          <tr><td><a href="/tasks/{{ t.id }}"><code>{{ t.id }}</code></a></td><td>{{ t.title }}</td><td><span class="av sm" style="background: {{ t.color }}"></span>{{ t.owner }}</td><td><span class="tag {{ t.status_class }}">{{ t.status_label }}</span></td><td class="num">{{ t.tok }}</td></tr>
+        {% else %}
+          <tr><td colspan="5" class="empty">Chưa có task</td></tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+    </section>
+
+    {% for s in cur.sections %}
+    <section class="card pad">{% if !s.title.is_empty() %}<h2>{{ s.title }}</h2>{% endif %}<div class="md">{{ s.html|safe }}</div></section>
+    {% endfor %}
+
+    <section class="card pad">
+      <h2>Nhật ký dự án</h2>
+      <ul class="events">
+        {% for e in cur.events %}<li><span class="ev-t">{{ e.when }}</span><span><strong style="color: {{ e.color }}">{{ e.who }}</strong> {{ e.ref_id }} · {{ e.msg }}</span></li>{% else %}<li class="empty">Chưa có</li>{% endfor %}
+      </ul>
+    </section>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

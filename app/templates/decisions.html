@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}Cần duyệt{% endblock %}
+{% block content %}
+<header class="page-h">
+  <div><h1>Cần bạn quyết định</h1><span class="sub">Mỗi quyết định được ghi vào file của REQ/task, thêm 1 mục DEC trong <code>memory/decisions.md</code> và 1 commit git.</span></div>
+</header>
+
+{% if plans.is_empty() && blocked.is_empty() %}
+<section class="card"><p class="empty">Không có việc nào chờ bạn. 👍</p></section>
+{% endif %}
+
+{% for p in plans %}
+<section class="card pad act-card" id="{{ p.req_id }}" aria-labelledby="h-{{ p.req_id }}">
+  <div class="row between">
+    <div class="row gap10"><span class="tag st-doing">Duyệt kế hoạch</span><span class="pr {{ p.pr_class }}">Ưu tiên {{ p.pr_label }}</span></div>
+    <a class="small" href="{{ p.req_href }}">Xem file yêu cầu</a>
+  </div>
+  <h2 id="h-{{ p.req_id }}"><code class="id">{{ p.req_id }}</code>{{ p.req_title }}</h2>
+  {% if p.project_id.is_empty() %}
+  <p class="muted">PM chưa ghi dự án cho yêu cầu này. Bạn chỉ có thể yêu cầu sửa hoặc từ chối.</p>
+  {% else %}
+  <dl class="kv">
+    <dt>Dự án đề xuất</dt><dd><a href="{{ p.project_href }}"><code>{{ p.project_id }}</code> {{ p.project_title }}</a></dd>
+    <dt>Mục tiêu</dt><dd>{{ p.goal }}</dd>
+    <dt>Ngân sách</dt><dd>{{ p.budget }} token</dd>
+    <dt>Hạn</dt><dd>{{ p.deadline }}</dd>
+  </dl>
+  <div class="tbl-wrap"><table class="tbl">
+    <thead><tr><th>Task</th><th>Việc</th><th>Người làm</th><th>Phụ thuộc</th><th>Ngân sách</th></tr></thead>
+    <tbody>
+    {% for t in p.tasks %}
+      <tr><td><a href="/tasks/{{ t.id }}"><code>{{ t.id }}</code></a></td><td>{{ t.title }}</td><td><span class="av sm" style="background: {{ t.owner_color }}"></span>{{ t.owner }}</td><td><code>{{ t.deps }}</code></td><td>{{ t.budget }}</td></tr>
+    {% else %}
+      <tr><td colspan="5" class="empty">Dự án chưa có task</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+  <form method="post" action="/requests/{{ p.req_id }}/plan" class="act-form">
+    <input type="hidden" name="back" value="/decisions">
+    <label for="note-{{ p.req_id }}">Ghi chú cho PM <span class="muted small">(bắt buộc khi yêu cầu sửa hoặc từ chối)</span></label>
+    <textarea id="note-{{ p.req_id }}" name="note" rows="2" placeholder="Ví dụ: gộp T-0003 vào T-0002, giảm ngân sách còn 1M"></textarea>
+    <div class="actions">
+      {% if !p.project_id.is_empty() %}<button class="btn primary" name="decision" value="approve">Duyệt kế hoạch</button>{% endif %}
+      <button class="btn" name="decision" value="revise" data-need-note>Yêu cầu PM sửa</button>
+      <button class="btn danger" name="decision" value="reject" data-need-note data-confirm="Từ chối {{ p.req_id }}? Dự án và các task chưa xong sẽ bị huỷ.">Từ chối</button>
+    </div>
+  </form>
+</section>
+{% endfor %}
+
+{% for b in blocked %}
+<section class="card pad act-card" id="{{ b.id }}" aria-labelledby="h-{{ b.id }}">
+  <div class="row between">
+    <span class="tag st-blocked">Task bị chặn</span>
+    <span class="small muted">Dự án <a href="/projects?id={{ b.project_id }}">{{ b.project_id }}</a> · bị trả lại {{ b.attempts }}/{{ b.max_attempts }} lần</span>
+  </div>
+  <h2 id="h-{{ b.id }}"><a href="/tasks/{{ b.id }}"><code class="id">{{ b.id }}</code></a>{{ b.title }}</h2>
+  <div class="alert"><strong><span class="av sm" style="background: {{ b.owner_color }}"></span>{{ b.owner }}:</strong> {{ b.reason }}</div>
+  {% include "unblock_form.html" %}
+</section>
+{% endfor %}
+
+<section class="card">
+  <div class="card-h"><div><h2>Kiểm tra dữ liệu</h2><span class="small muted">Kết quả <code>vo validate</code>, cập nhật mỗi khi file đổi</span></div></div>
+  <ul class="issues">
+    {% for i in issues %}
+    <li><span class="tag {% if i.error %}st-blocked{% else %}st-review{% endif %}">{% if i.error %}Lỗi{% else %}Cảnh báo{% endif %}</span><a href="{{ i.href }}"><code>{{ i.loc }}</code></a><span>{{ i.msg }}</span></li>
+    {% else %}
+    <li class="empty">Mọi file hợp lệ.</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endblock %}

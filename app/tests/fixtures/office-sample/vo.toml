@@ -1,0 +1,58 @@
+# Cấu hình Virtual Office OS. Rust đọc file này (từ G2).
+# Agent KHÔNG được sửa file này.
+
+[office]
+name = "Virtual Office"
+timezone = "Asia/Ho_Chi_Minh"
+
+[claude]
+bin = "claude"            # Biến môi trường VO_CLAUDE_BIN sẽ ghi đè (dùng fake-claude khi test)
+max_turns = 30
+timeout_minutes = 20
+# DEC-0015: luôn chạy với --tools <tools> --allowedTools <allowed_tools của agent>
+#           --permission-mode dontAsk --strict-mcp-config
+tools = ["Read", "Glob", "Grep", "Write", "Edit", "Bash"]
+
+[budget]
+daily_tokens = 2_000_000  # D8: số khởi điểm, chỉnh sau 1–2 tuần chạy thật
+
+[dispatcher]
+workers = 1               # D4
+poll_seconds = 30
+max_attempts = 2          # D7
+rate_limit_pause_minutes = 30
+
+[reports]
+daily_at = "18:00"
+weekly_on = "Fri"
+ai_comment = false        # D9: chỉ bật khi muốn PM viết nhận xét
+
+# Mỗi agent: bật/tắt, ngân sách tuần, công cụ được dùng, phạm vi được ghi (glob, tính từ office/).
+# Rust kiểm tra phạm vi ghi sau mỗi lần chạy (G5).
+# Ghi chú: tool "Bash(date:*)" để agent lấy giờ thật khi ghi Log.
+
+[agents.pm]
+enabled = true
+weekly_tokens = 1_500_000
+allowed_tools = ["Read", "Glob", "Grep", "Write", "Edit", "Bash(date:*)", "Bash(wc:*)", "Bash(grep:*)"]
+write = ["inbox/REQ-*.md", "projects/**/project.md", "projects/**/tasks/T-*.md"]
+
+[agents.engineering]
+enabled = true
+weekly_tokens = 4_000_000
+allowed_tools = ["Read", "Glob", "Grep", "Write", "Edit", "Bash(date:*)", "Bash(wc:*)", "Bash(grep:*)"]
+write = ["projects/**/outputs/**", "<task>"]
+
+[agents.marketing]
+enabled = true
+weekly_tokens = 2_500_000
+allowed_tools = ["Read", "Glob", "Grep", "Write", "Edit", "Bash(date:*)", "Bash(wc:*)", "Bash(grep:*)"]
+write = ["projects/**/outputs/**", "<task>"]
+
+[agents.reviewer]
+enabled = true
+weekly_tokens = 2_000_000
+allowed_tools = ["Read", "Glob", "Grep", "Write", "Edit", "Bash(date:*)", "Bash(wc:*)", "Bash(grep:*)"]
+write = ["<task>", "memory/lessons.md", "projects/**/project.md", "inbox/REQ-*.md"]
+
+# "<task>" = chỉ file task đang được giao trong lần chạy đó.

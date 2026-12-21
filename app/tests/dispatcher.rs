@@ -1,0 +1,229 @@
+//! Test Dispatcher tự động (G6) hoàn toàn bằng fake-claude: không tốn quota.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+use vo::dispatcher;
+use vo::model::Level;
+use vo::runner::{self, Cmd, Options};
+use vo::store::Office;
+use vo::web::AppState;
+use vo::rules;
+
+const SAMPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/office-sample");
+const FAKE: &str = env!("CARGO_BIN_EXE_fake-claude");
+const P2: &str = "projects/P-002-blog";
+
+fn w(root: &Path, rel: &str, s: &str) {
+    let p = root.join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, s).unwrap();
+}
+
+fn read(root: &Path, rel: &str) -> String {
+    fs::read_to_string(root.join(rel)).unwrap_or_default()
+}
+
+/// (mã, trạng thái, ưu tiên, depends_on, kịch bản fake)
+type T<'a> = (&'a str, &'a str, &'a str, &'a str, &'a str);
+
+fn task((id, status, prio, deps, fake): T) -> String {
+    format!(
+        "---\nid: {id}\nproject: P-002\ntitle: Viết {id}\nowner: marketing\nstatus: {status}\npriority: {prio}\ndepends_on: {deps}\nattempts: 0\nbudget_tokens: 300000\ncreated: 2026-12-03\ndeadline: \"\"\nblocked_reason: \"\"\n---\n## Mô tả\nViết bài.\nfake: {fake}\n\n## Acceptance Criteria\n- [ ] 600 từ\n\n## Output\n- outputs/{id}.md\n\n## Log\n- 2026-12-03 09:30 [pm] Tạo task\n"
+    )
+}
+
+fn request(id: &str, needs_approval: bool, prio: &str) -> String {
+    format!("---\nid: {id}\ntitle: Yêu cầu {id}\nstatus: new\npriority: {prio}\nneeds_plan_approval: {needs_approval}\ncreated: 2026-12-03\ndeadline: \"\"\nproject: \"\"\n---\n## Kết quả mong muốn\nCó kết quả.\n")
+}
+
+/// Office mẫu + dự án P-002 đang chạy, có git.
+fn setup(tasks: &[T], reqs: &[(&str, bool)]) -> (tempfile::TempDir, PathBuf, AppState) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("office có dấu cách");
+    for e in walkdir::WalkDir::new(SAMPLE).into_iter().flatten() {
+        let dst = root.join(e.path().strip_prefix(SAMPLE).unwrap());
+        if e.file_type().is_dir() {
+            fs::create_dir_all(&dst).unwrap();
+        } else {
+            fs::copy(e.path(), &dst).unwrap();
+        }
+    }
+    w(&root, "inbox/REQ-0002.md", "---\nid: REQ-0002\ntitle: Blog\nstatus: approved\npriority: medium\nneeds_plan_approval: true\ncreated: 2026-12-03\ndeadline: \"\"\nproject: P-002\n---\n## Kết quả mong muốn\nBlog.\n");
+    w(&root, &format!("{P2}/project.md"), "---\nid: P-002\ntitle: Blog\nstatus: active\ngoal: \"Blog\"\ndeadline: \"\"\nbudget_tokens: 900000\nrequest: REQ-0002\n---\n## Phạm vi\n- x\n\n## Kế hoạch\n- x\n\n## Rủi ro\n- x\n\n## Log\n- 2026-12-03 09:30 [pm] Lập kế hoạch\n");
+    for t in tasks {
+        w(&root, &format!("{P2}/tasks/{}.md", t.0), &task(*t));
+    }
+    for (id, npa) in reqs {
+        w(&root, &format!("inbox/{id}.md"), &request(id, *npa, "medium"));
+    }
+    let g = |a: &[&str]| assert!(Command::new("git").arg("-C").arg(&root).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(a).output().unwrap().status.success());
+    g(&["init", "-q", "-b", "main"]);
+    g(&["add", "-A"]);
+    g(&["commit", "-q", "-m", "khởi tạo"]);
+    let s = AppState::new(root.clone());
+    *s.0.run_opts.lock().unwrap() = Options { bin: Some(PathBuf::from(FAKE)), timeout: None };
+    s.refresh().unwrap();
+    assert_eq!(errors(&root), Vec::<String>::new());
+    (tmp, root, s)
+}
+
+fn errors(root: &Path) -> Vec<String> {
+    rules::validate(&Office::load(root)).into_iter().filter(|i| i.level == Level::Error).map(|i| i.to_string()).collect()
+}
+
+async fn wait(s: &AppState, run: &str) {
+    for _ in 0..600 {
+        if s.run_handle(run).unwrap().done() && s.active_run().is_none() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{run} không kết thúc");
+}
+
+fn status(root: &Path, rel: &str) -> String {
+    read(root, rel).lines().find_map(|l| l.strip_prefix("status: ")).unwrap_or("").to_string()
+}
+
+fn doing_count(root: &Path) -> usize {
+    Office::load(root).tasks.iter().filter(|t| t.status == vo::model::TaskStatus::Doing).count()
+}
+
+/// Gọi Dispatcher liên tục đến khi không còn việc nào tự chạy được. Trả các lần chạy (mã RUN, mã việc).
+async fn run_until_idle(s: &AppState, root: &Path) -> Vec<(String, String)> {
+    let mut runs = vec![];
+    for _ in 0..20 {
+        let Some(run) = s.tick() else { break };
+        assert!(s.tick().is_none(), "đang chạy thì không giao thêm");
+        assert!(doing_count(root) <= 1, "không bao giờ có 2 task doing");
+        let target = s.run_handle(&run).unwrap().spec.target.clone();
+        wait(s, &run).await;
+        runs.push((run, target));
+    }
+    runs
+}
+
+#[test]
+fn queue_order_and_waiting_reasons() {
+    let (_t, root, _s) = setup(
+        &[
+            ("T-0002", "todo", "medium", "[]", "ok"),
+            ("T-0003", "review", "low", "[]", "ok"),
+            ("T-0004", "todo", "urgent", "[]", "ok"),
+            ("T-0005", "todo", "high", "[T-0002]", "ok"),
+            ("T-0006", "done", "urgent", "[]", "ok"),
+        ],
+        &[("REQ-0003", true)],
+    );
+    let o = Office::load(&root);
+    let q = dispatcher::queue(&o, o.config.as_ref().unwrap(), runner::now());
+    let ids: Vec<&str> = q.iter().map(|i| i.target.as_str()).collect();
+    assert_eq!(ids, ["REQ-0003", "T-0003", "T-0004", "T-0005", "T-0002"], "REQ → review → todo; trong nhóm theo ưu tiên");
+    assert_eq!((q[0].cmd, q[1].cmd, q[2].cmd), (Cmd::Plan, Cmd::Review, Cmd::Work));
+    assert_eq!(q[1].agent, "reviewer");
+    assert!(q[3].wait.as_deref().unwrap().contains("T-0002"), "{:?}", q[3].wait);
+    assert_eq!(dispatcher::next(&q).unwrap().target, "REQ-0003");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_request_runs_to_done_without_ceo() {
+    // DoD 1: giao 1 REQ (không cần duyệt kế hoạch) rồi không chạm vào gì
+    let (_t, root, s) = setup(&[], &[("REQ-0003", false)]);
+    let runs = run_until_idle(&s, &root).await;
+    let targets: Vec<&str> = runs.iter().map(|(_, t)| t.as_str()).collect();
+    assert_eq!(targets, ["REQ-0003", "T-0002", "T-0002"], "lập kế hoạch → làm → kiểm duyệt");
+    let cmds: Vec<Cmd> = runs.iter().map(|(r, _)| s.run_handle(r).unwrap().spec.cmd).collect();
+    assert_eq!(cmds, [Cmd::Plan, Cmd::Work, Cmd::Review]);
+    assert_eq!(status(&root, "inbox/REQ-0003.md"), "approved");
+    assert_eq!(status(&root, "projects/P-003-tu-dong/tasks/T-0002.md"), "done");
+    assert_eq!(errors(&root), Vec::<String>::new());
+    assert!(s.tick().is_none(), "hết việc");
+    let st = Command::new("git").arg("-C").arg(&root).args(["status", "--porcelain"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&st.stdout), "", "mỗi lần chạy đã commit");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plan_approval_gate_stops_and_waits_for_ceo() {
+    let (_t, root, s) = setup(&[], &[("REQ-0003", true)]);
+    let runs = run_until_idle(&s, &root).await;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(status(&root, "inbox/REQ-0003.md"), "awaiting_approval");
+    assert!(s.tick().is_none(), "chờ CEO duyệt");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rate_limit_pauses_then_resumes() {
+    // DoD 3
+    let (_t, root, s) = setup(&[("T-0002", "todo", "medium", "[]", "ratelimit")], &[]);
+    let run = s.tick().unwrap();
+    wait(&s, &run).await;
+    let tf = format!("{P2}/tasks/T-0002.md");
+    assert_eq!(status(&root, &tf), "todo", "bị giới hạn gói thì trả task về todo");
+    let a = s.auto();
+    let until = a.until.expect("Dispatcher tạm dừng");
+    let mins = (until - runner::now()).num_minutes();
+    assert!((28..=30).contains(&mins), "lần đầu chờ 30 phút: {mins}");
+    assert!(a.last.contains("giới hạn gói"), "{}", a.last);
+    assert!(s.tick().is_none(), "đang tạm dừng");
+
+    // Lần 2 liên tiếp: chờ gấp đôi
+    s.0.auto.lock().unwrap().until = Some(runner::now() - chrono::Duration::seconds(1));
+    let run = s.tick().expect("hết giờ chờ thì tự chạy lại");
+    wait(&s, &run).await;
+    let mins = (s.auto().until.unwrap() - runner::now()).num_minutes();
+    assert!((58..=60).contains(&mins), "lần 2 chờ 60 phút: {mins}");
+
+    // Gói hồi lại: chạy tiếp, xong thì đặt lại bộ đếm
+    w(&root, &tf, &read(&root, &tf).replace("fake: ratelimit", "fake: ok"));
+    s.0.auto.lock().unwrap().until = Some(runner::now() - chrono::Duration::seconds(1));
+    let run = s.tick().expect("tự chạy lại");
+    wait(&s, &run).await;
+    assert_eq!(status(&root, &tf), "review");
+    assert_eq!(s.auto().strikes, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn over_budget_is_killed_and_blocked() {
+    let (_t, root, s) = setup(&[("T-0002", "todo", "medium", "[]", "budget")], &[]);
+    let run = s.tick().unwrap();
+    assert_eq!(s.run_handle(&run).unwrap().spec.budget_left, Some(300_000));
+    wait(&s, &run).await;
+    let tf = format!("{P2}/tasks/T-0002.md");
+    assert_eq!(status(&root, &tf), "blocked");
+    let t = read(&root, &tf);
+    assert!(t.contains("Hết ngân sách"), "{t}");
+    let j: serde_json::Value = serde_json::from_str(&read(&root, &format!("runs/{}-{}/{run}.json", &run[4..8], &run[8..10]))).unwrap();
+    assert_eq!(j["exit"], "killed");
+    assert!(s.tick().is_none(), "task bị chặn: chờ CEO");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_without_progress_is_not_retried() {
+    // Reviewer chạy xong mà không đổi gì: không tự chạy lại (tránh đốt token), chờ CEO
+    let (_t, root, s) = setup(&[("T-0002", "review", "medium", "[]", "leave")], &[]);
+    let run = s.tick().unwrap();
+    wait(&s, &run).await;
+    assert_eq!(status(&root, &format!("{P2}/tasks/T-0002.md")), "review");
+    assert!(s.tick().is_none());
+    s.refresh().unwrap();
+    let q = s.queue();
+    assert!(q[0].wait.as_deref().unwrap().contains("Lần chạy trước chưa có kết quả"), "{:?}", q[0].wait);
+    // CEO vẫn bấm ▶ tay được
+    assert!(s.start_run("T-0002").is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pause_is_kept_across_restart() {
+    let (_t, root, s) = setup(&[("T-0002", "todo", "medium", "[]", "ok")], &[]);
+    s.set_paused(true).unwrap();
+    assert!(s.tick().is_none());
+    let s2 = AppState::new(root.clone());
+    assert!(s2.auto().paused, "mở lại vẫn tạm dừng");
+    *s2.0.run_opts.lock().unwrap() = Options { bin: Some(PathBuf::from(FAKE)), timeout: None };
+    s2.set_paused(false).unwrap();
+    let run = s2.tick().expect("tiếp tục thì chạy");
+    wait(&s2, &run).await;
+    assert_eq!(status(&root, &format!("{P2}/tasks/T-0002.md")), "review");
+}

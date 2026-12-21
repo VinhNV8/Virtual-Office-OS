@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Runs &amp; Token{% endblock %}
+{% block content %}
+<header class="page-h">
+  <div>
+    <h1>Runs &amp; Token</h1>
+    <span class="sub">Mỗi lần gọi <code>claude -p</code> là 1 run, lưu trong <code>runs/YYYY-MM/</code>. Bạn dùng gói Claude nên <strong>không bị tính tiền theo token</strong>; cột "Quy đổi" chỉ để so sánh.</span>
+  </div>
+  <nav class="seg" aria-label="Khoảng thời gian">
+    {% for o in ranges %}<a href="/runs?days={{ o.value }}"{% if o.selected %} aria-current="true"{% endif %}>{{ o.label }}</a>{% endfor %}
+  </nav>
+</header>
+
+<section class="kpis" aria-label="Tổng hợp">
+  <div class="kpi"><span class="kpi-l">Số run</span><span class="kpi-n">{{ n_runs }}</span><span class="muted">{{ days }} ngày qua</span></div>
+  <div class="kpi"><span class="kpi-l">Token mới</span><span class="kpi-n">{{ fresh }}</span><span class="muted">vào + ghi cache + ra</span></div>
+  <div class="kpi"><span class="kpi-l">Đọc từ cache</span><span class="kpi-n">{{ cache }}</span><span class="muted">rẻ hơn ~10 lần, tính riêng</span></div>
+  <div class="kpi"><span class="kpi-l">Quy đổi</span><span class="kpi-n">{{ cost }}</span><span class="muted">theo giá API, không phải tiền thật</span></div>
+  <div class="kpi"><span class="kpi-l">Thời gian TB</span><span class="kpi-n sm">{{ avg_dur }}</span><span class="muted">mỗi run</span></div>
+</section>
+
+<div class="grid2 wide">
+  <section class="card pad">
+    <h2>Token mới mỗi ngày theo nhân viên</h2>
+    {{ chart|safe }}
+    <div class="row gap10 small">{% for l in legend %}<span><span class="av sm" style="background: {{ l.color }}"></span>{{ l.label }}</span>{% endfor %}</div>
+  </section>
+  <section class="card pad">
+    <h2>Phân bổ theo dự án</h2>
+    {% for s in shares %}
+    <div class="share">
+      <div class="row between small"><span>{% if !s.href.is_empty() %}<a href="{{ s.href }}">{{ s.label }}</a>{% else %}{{ s.label }}{% endif %}</span><b>{{ s.tok }} · {{ s.pct }}%</b></div>
+      <div class="bar"><div style="width: {{ s.pct }}%"></div></div>
+    </div>
+    {% else %}
+    <p class="empty">Chưa có dữ liệu</p>
+    {% endfor %}
+  </section>
+</div>
+
+<section class="card">
+  <div class="card-h"><h2>Các run</h2><span class="small muted">{{ runs.len() }} run · rê chuột lên dòng để xem tóm tắt</span></div>
+  {% include "runs_table.html" %}
+</section>
+{% endblock %}

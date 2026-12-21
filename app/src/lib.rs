@@ -1,0 +1,37 @@
+//! Virtual Office OS: lõi đọc, kiểm tra và index dữ liệu công ty trong `office/`.
+
+pub mod backup;
+pub mod claude_output;
+pub mod config;
+pub mod dispatcher;
+pub mod edit;
+pub mod frontmatter;
+pub mod git;
+pub mod guard;
+pub mod index;
+pub mod live;
+pub mod model;
+pub mod ops;
+pub mod report;
+pub mod rules;
+pub mod runner;
+pub mod store;
+pub mod watch;
+pub mod web;
+
+use std::path::{Path, PathBuf};
+
+/// Tìm thư mục `office/`: tham số → biến `VO_OFFICE` → thư mục hiện tại, `./office`, `../office`
+/// (thư mục nào có `vo.toml`).
+pub fn find_office(arg: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = arg {
+        return Some(p.to_path_buf());
+    }
+    if let Some(p) = std::env::var_os("VO_OFFICE") {
+        return Some(PathBuf::from(p));
+    }
+    let cwd = std::env::current_dir().ok()?;
+    [cwd.clone(), cwd.join("office"), cwd.join("..").join("office")]
+        .into_iter()
+        .find(|p| p.join("vo.toml").is_file())
+}

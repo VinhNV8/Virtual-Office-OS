@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Báo cáo{% endblock %}
+{% block content %}
+<header class="page-h">
+  <div><h1>Báo cáo</h1><span class="sub">Hệ thống tự viết báo cáo ngày lúc {{ daily_at }} và báo cáo tuần vào {{ weekly_on }} (khi đang mở <code>vo serve</code>). Số liệu lấy từ file, không dùng AI.</span></div>
+  <div class="row gap10">
+    <form method="post" action="/reports/write"><input type="hidden" name="kind" value="daily"><button class="btn">Viết báo cáo hôm nay</button></form>
+    <form method="post" action="/reports/write"><input type="hidden" name="kind" value="weekly"><button class="btn">Viết báo cáo tuần này</button></form>
+  </div>
+</header>
+{% if !chores.is_empty() %}<p class="muted small">Gần nhất: {{ chores }}</p>{% endif %}
+<div class="rep-grid">
+  <section class="card pad">
+    <h2 class="rep-h">Ngày</h2>
+    {% if daily.is_empty() %}<p class="empty">Chưa có</p>{% endif %}
+    <ul class="rep-list">{% for l in daily %}<li><a href="/reports?path={{ l.path }}"{% if l.on %} aria-current="true"{% endif %}>{{ l.label }}</a></li>{% endfor %}</ul>
+    <h2 class="rep-h">Tuần</h2>
+    {% if weekly.is_empty() %}<p class="empty">Chưa có</p>{% endif %}
+    <ul class="rep-list">{% for l in weekly %}<li><a href="/reports?path={{ l.path }}"{% if l.on %} aria-current="true"{% endif %}>{{ l.label }}</a></li>{% endfor %}</ul>
+    <h2 class="rep-h">Sao lưu</h2>
+    <p class="muted small">Tự sao lưu mỗi ngày sau báo cáo ngày, vào <code>{{ backup_dir }}</code>. Khôi phục: <code>git clone &lt;file&gt; office</code>.</p>
+    <form method="post" action="/backup"><input type="hidden" name="back" value="/reports"><button class="btn">Sao lưu ngay</button></form>
+    <ul class="rep-list small">{% for b in backups %}<li>{{ b }}</li>{% endfor %}</ul>
+  </section>
+  <section class="card pad">
+    {% if path.is_empty() %}<p class="empty">Chưa có báo cáo nào. Bấm "Viết báo cáo hôm nay".</p>
+    {% else %}<div class="row between"><code class="muted">{{ path }}</code><a class="small" href="/file?path={{ path }}&amp;raw=1">Xem nguồn</a></div>
+    <div class="md">{{ html|safe }}</div>{% endif %}
+  </section>
+</div>
+{% endblock %}

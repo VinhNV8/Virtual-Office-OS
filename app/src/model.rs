@@ -1,0 +1,450 @@
+//! Kiểu dữ liệu của công ty: REQ, Project, Task, Run. Theo hợp đồng dữ liệu (PLAN.md mục 4).
+
+use crate::frontmatter::Doc;
+use serde_json::Value;
+use std::fmt;
+
+// ---------- Báo lỗi ----------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    Error,
+    Warning,
+}
+
+/// Một vấn đề tìm thấy trong file: `path:line: mức: nội dung`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Issue {
+    pub path: String,
+    pub line: usize,
+    pub level: Level,
+    pub message: String,
+}
+
+impl Issue {
+    pub fn error(path: &str, line: usize, message: impl Into<String>) -> Self {
+        Issue { path: path.into(), line, level: Level::Error, message: message.into() }
+    }
+    pub fn warning(path: &str, line: usize, message: impl Into<String>) -> Self {
+        Issue { path: path.into(), line, level: Level::Warning, message: message.into() }
+    }
+}
+
+impl fmt::Display for Issue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let lv = match self.level {
+            Level::Error => "lỗi",
+            Level::Warning => "cảnh báo",
+        };
+        write!(f, "{}:{}: {}: {}", self.path, self.line, lv, self.message)
+    }
+}
+
+// ---------- Trạng thái ----------
+
+macro_rules! str_enum {
+    ($name:ident default $def:ident { $($var:ident = $s:literal),+ $(,)? }) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum $name { $($var),+ }
+        impl Default for $name { fn default() -> Self { Self::$def } }
+        impl $name {
+            pub const ALL: &'static [&'static str] = &[$($s),+];
+            pub fn as_str(self) -> &'static str { match self { $(Self::$var => $s),+ } }
+            pub fn parse(s: &str) -> Option<Self> { match s { $($s => Some(Self::$var),)+ _ => None } }
+        }
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(self.as_str()) }
+        }
+    };
+}
+
+str_enum!(TaskStatus default Todo { Todo = "todo", Doing = "doing", Review = "review", Done = "done", Blocked = "blocked", Cancelled = "cancelled" });
+str_enum!(ProjectStatus default Proposed { Proposed = "proposed", Active = "active", Done = "done", Cancelled = "cancelled" });
+str_enum!(RequestStatus default New { New = "new", Planning = "planning", AwaitingApproval = "awaiting_approval", Approved = "approved", Rejected = "rejected", Done = "done" });
+str_enum!(Priority default Medium { Urgent = "urgent", High = "high", Medium = "medium", Low = "low" });
+str_enum!(RunExit default Error { Ok = "ok", Error = "error", Timeout = "timeout", Killed = "killed", RateLimited = "rate_limited", MaxTurns = "max_turns" });
+
+/// Vai trò được phép xuất hiện trong `[...]` của dòng Log, ngoài các vai trò/phòng ban có file trong `agents/roles/`, `agents/depts/` (G7.5: thêm
+/// phòng ban chỉ cần thêm file, không sửa code).
+pub const LOG_ACTORS: &[&str] = &["dispatcher", "ceo", "system"];
+
+// ---------- Đối tượng ----------
+
+#[derive(Debug, Clone, Default)]
+pub struct Request {
+    pub id: String,
+    pub title: String,
+    pub status: RequestStatus,
+    pub priority: Priority,
+    pub needs_plan_approval: bool,
+    pub created: String,
+    pub deadline: String,
+    pub project: String,
+    pub log: Vec<LogEntry>,
+    pub path: String,
+    pub lines: Lines,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Project {
+    pub id: String,
+    pub title: String,
+    pub status: ProjectStatus,
+    pub goal: String,
+    pub deadline: String,
+    pub budget_tokens: u64,
+    pub request: String,
+    pub log: Vec<LogEntry>,
+    /// `projects/P-001-slug`
+    pub dir: String,
+    pub path: String,
+    pub lines: Lines,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Task {
+    pub id: String,
+    pub project: String,
+    pub title: String,
+    /// Vai trò làm task (kỹ năng): khoá `[agents.<owner>]` trong vo.toml.
+    pub owner: String,
+    /// Phòng ban được phục vụ (bối cảnh). Rỗng = không nạp bối cảnh phòng ban.
+    pub dept: String,
+    pub status: TaskStatus,
+    pub priority: Priority,
+    pub depends_on: Vec<String>,
+    pub attempts: u32,
+    pub budget_tokens: u64,
+    pub created: String,
+    pub deadline: String,
+    pub blocked_reason: String,
+    pub criteria_done: usize,
+    pub criteria_total: usize,
+    pub sections: Vec<String>,
+    pub log: Vec<LogEntry>,
+    pub path: String,
+    pub lines: Lines,
+}
+
+/// Bản ghi 1 lần chạy agent: `runs/YYYY-MM/RUN-*.json` (Rust ghi từ G5).
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+pub struct Run {
+    pub id: String,
+    pub task: String,
+    pub agent: String,
+    /// Phòng ban của task lúc chạy (rỗng với PM/lập kế hoạch và các bản ghi cũ).
+    #[serde(default)]
+    pub dept: String,
+    pub started: String,
+    #[serde(default)]
+    pub ended: String,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub num_turns: u32,
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub cache_creation_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub cost_usd_equivalent: f64,
+    #[serde(default)]
+    pub session_id: String,
+    pub exit: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(skip)]
+    pub path: String,
+}
+
+/// Dòng Log: `- 2026-12-03 10:30 [engineering] Nội dung`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LogEntry {
+    pub ts: String,
+    pub actor: String,
+    pub message: String,
+    pub line: usize,
+}
+
+/// Số dòng của từng khoá frontmatter (để báo lỗi đúng dòng).
+#[derive(Debug, Clone, Default)]
+pub struct Lines(pub Vec<(String, usize)>);
+
+impl Lines {
+    pub fn of(&self, key: &str) -> usize {
+        self.0.iter().find(|(k, _)| k == key).map(|(_, l)| *l).unwrap_or(1)
+    }
+}
+
+// ---------- Đọc trường frontmatter ----------
+
+/// Đọc trường từ frontmatter, ghi lỗi vào `issues` thay vì dừng.
+pub struct Fields<'a> {
+    pub doc: &'a Doc,
+    pub path: &'a str,
+    pub issues: &'a mut Vec<Issue>,
+}
+
+impl Fields<'_> {
+    fn err(&mut self, key: &str, msg: String) {
+        let line = self.doc.line_of(key);
+        self.issues.push(Issue::error(self.path, line, msg));
+    }
+
+    fn get(&self, key: &str) -> Option<&Value> {
+        self.doc.fields.get(key).filter(|v| !v.is_null())
+    }
+
+    /// Chuỗi bắt buộc, không rỗng.
+    pub fn req_str(&mut self, key: &str) -> String {
+        let s = self.opt_str(key);
+        if s.is_empty() && !self.has_type_error(key) {
+            self.err(key, format!("thiếu trường `{key}` hoặc để trống"));
+        }
+        s
+    }
+
+    fn has_type_error(&self, key: &str) -> bool {
+        matches!(self.get(key), Some(v) if !v.is_string() && !v.is_number())
+    }
+
+    /// Chuỗi tuỳ chọn. Thiếu hoặc null = rỗng. Số được đổi sang chuỗi.
+    pub fn opt_str(&mut self, key: &str) -> String {
+        match self.get(key).cloned() {
+            None => String::new(),
+            Some(Value::String(s)) => s.trim().to_string(),
+            Some(Value::Number(n)) => n.to_string(),
+            Some(_) => {
+                self.err(key, format!("trường `{key}` phải là chuỗi"));
+                String::new()
+            }
+        }
+    }
+
+    /// Trường phải có mặt (được phép rỗng `""`).
+    pub fn present_str(&mut self, key: &str) -> String {
+        if !self.doc.fields.contains_key(key) {
+            self.issues.push(Issue::error(self.path, 1, format!("thiếu trường `{key}`")));
+        }
+        self.opt_str(key)
+    }
+
+    pub fn req_u64(&mut self, key: &str) -> u64 {
+        match self.get(key).cloned() {
+            Some(Value::Number(n)) if n.as_u64().is_some() => n.as_u64().unwrap(),
+            None => {
+                self.err(key, format!("thiếu trường `{key}`"));
+                0
+            }
+            Some(v) => {
+                self.err(key, format!("`{key}` phải là số nguyên ≥ 0, đang là {v}"));
+                0
+            }
+        }
+    }
+
+    pub fn req_bool(&mut self, key: &str) -> bool {
+        match self.get(key) {
+            Some(Value::Bool(b)) => *b,
+            None => {
+                self.err(key, format!("thiếu trường `{key}`"));
+                false
+            }
+            Some(v) => {
+                let v = v.to_string();
+                self.err(key, format!("`{key}` phải là true hoặc false, đang là {v}"));
+                false
+            }
+        }
+    }
+
+    pub fn str_list(&mut self, key: &str) -> Vec<String> {
+        match self.get(key).cloned() {
+            None => {
+                self.err(key, format!("thiếu trường `{key}` (rỗng thì ghi `[]`)"));
+                vec![]
+            }
+            Some(Value::Array(items)) => items
+                .into_iter()
+                .filter_map(|v| match v {
+                    Value::String(s) => Some(s.trim().to_string()),
+                    other => {
+                        self.err(key, format!("phần tử của `{key}` phải là chuỗi: {other}"));
+                        None
+                    }
+                })
+                .collect(),
+            Some(v) => {
+                self.err(key, format!("`{key}` phải là danh sách, ví dụ `[T-0001]`, đang là {v}"));
+                vec![]
+            }
+        }
+    }
+
+    /// Giá trị enum bắt buộc.
+    pub fn req_enum<T: Default>(&mut self, key: &str, all: &[&str], parse: fn(&str) -> Option<T>) -> T {
+        let s = self.req_str(key);
+        if s.is_empty() {
+            return T::default();
+        }
+        parse(&s).unwrap_or_else(|| {
+            self.err(key, format!("`{key}: {s}` không hợp lệ. Chọn: {}", all.join(", ")));
+            T::default()
+        })
+    }
+
+    /// Ngày `YYYY-MM-DD`. `required = false` thì cho phép rỗng.
+    pub fn date(&mut self, key: &str, required: bool) -> String {
+        let s = if required { self.req_str(key) } else { self.opt_str(key) };
+        if !s.is_empty() && chrono::NaiveDate::parse_from_str(&s, "%Y-%m-%d").is_err() {
+            self.err(key, format!("`{key}: {s}` không phải ngày dạng YYYY-MM-DD"));
+        }
+        s
+    }
+
+    /// Cảnh báo trường lạ (CLAUDE.md mục 3: không thêm trường lạ).
+    pub fn warn_unknown(&mut self, known: &[&str]) {
+        for (k, line) in &self.doc.key_lines {
+            if !known.contains(&k.as_str()) {
+                self.issues.push(Issue::warning(self.path, *line, format!("trường lạ `{k}`")));
+            }
+        }
+    }
+
+    pub fn lines(&self) -> Lines {
+        Lines(self.doc.key_lines.clone())
+    }
+}
+
+// ---------- Thân bài ----------
+
+/// Tiêu đề `## ...` trong thân bài.
+pub fn sections(doc: &Doc) -> Vec<String> {
+    doc.body
+        .lines()
+        .filter_map(|l| l.strip_prefix("## "))
+        .map(|s| s.trim().to_string())
+        .collect()
+}
+
+/// Đếm tiêu chí `- [x]` / `- [ ]` trong mục `## Acceptance Criteria`.
+pub fn criteria(doc: &Doc) -> (usize, usize) {
+    let (mut done, mut total) = (0, 0);
+    for l in section_lines(doc, "Acceptance Criteria") {
+        let t = l.1.trim_start();
+        if t.starts_with("- [x]") || t.starts_with("- [X]") {
+            done += 1;
+            total += 1;
+        } else if t.starts_with("- [ ]") {
+            total += 1;
+        }
+    }
+    (done, total)
+}
+
+/// Các dòng (kèm số dòng) thuộc mục `## name`.
+fn section_lines<'a>(doc: &'a Doc, name: &str) -> Vec<(usize, &'a str)> {
+    let mut inside = false;
+    let mut out = vec![];
+    for (i, l) in doc.body.lines().enumerate() {
+        if let Some(h) = l.strip_prefix("## ") {
+            inside = h.trim() == name;
+            continue;
+        }
+        if inside {
+            out.push((doc.body_line + i, l));
+        }
+    }
+    out
+}
+
+/// Đọc mục `## Log`. Dòng sai format, hoặc vai trò không có trong `agents` và [`LOG_ACTORS`], thì cảnh báo.
+pub fn log(doc: &Doc, path: &str, agents: &[String], issues: &mut Vec<Issue>) -> Vec<LogEntry> {
+    let mut out = vec![];
+    for (line, l) in section_lines(doc, "Log") {
+        let l = l.trim_end();
+        if l.trim().is_empty() {
+            continue;
+        }
+        match parse_log_line(l) {
+            Some((ts, actor, message)) => {
+                if !LOG_ACTORS.contains(&actor) && !agents.iter().any(|a| a == actor) {
+                    issues.push(Issue::warning(path, line, format!("Log: vai trò lạ `[{actor}]`")));
+                }
+                out.push(LogEntry { ts: ts.into(), actor: actor.into(), message: message.into(), line });
+            }
+            None if l.starts_with("  ") => {} // dòng tiếp nối của mục trên
+            None => issues.push(Issue::warning(
+                path,
+                line,
+                "Log sai format, cần `- YYYY-MM-DD HH:MM [vai-trò] nội dung`",
+            )),
+        }
+    }
+    out
+}
+
+/// `- 2026-12-03 10:30 [pm] text` → (ts, actor, text).
+pub fn parse_log_line(l: &str) -> Option<(&str, &str, &str)> {
+    let rest = l.strip_prefix("- ")?;
+    let ts = rest.get(..16)?;
+    chrono::NaiveDateTime::parse_from_str(ts, "%Y-%m-%d %H:%M").ok()?;
+    let rest = rest[16..].strip_prefix(" [")?;
+    let (actor, msg) = rest.split_once(']')?;
+    Some((ts, actor, msg.trim()))
+}
+
+pub fn value_str(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frontmatter;
+
+    #[test]
+    fn log_line() {
+        assert_eq!(
+            parse_log_line("- 2026-12-03 14:12 [marketing] Bắt đầu làm (RUN-1)"),
+            Some(("2026-12-03 14:12", "marketing", "Bắt đầu làm (RUN-1)"))
+        );
+        assert_eq!(parse_log_line("- 2026-12-03 [pm] thiếu giờ"), None);
+        assert_eq!(parse_log_line("- 2026-13-03 10:00 [pm] tháng 13"), None);
+    }
+
+    #[test]
+    fn criteria_and_log() {
+        let d = frontmatter::parse(
+            "---\nid: T-1\n---\n## Acceptance Criteria\n- [x] Một\n- [ ] Hai\n## Log\n- 2026-12-03 10:00 [pm] Tạo task\n- hôm qua [pm] sai\n",
+        )
+        .unwrap();
+        assert_eq!(criteria(&d), (1, 2));
+        let mut issues = vec![];
+        let log = log(&d, "x.md", &["pm".to_string(), "marketing".to_string()], &mut issues);
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].line, 8);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].line, 9);
+    }
+
+    #[test]
+    fn fields_errors_have_lines() {
+        let d = frontmatter::parse("---\nid: T-1\nstatus: xong\nattempts: -1\ndepends_on: T-2\n---\n").unwrap();
+        let mut issues = vec![];
+        let mut f = Fields { doc: &d, path: "t.md", issues: &mut issues };
+        f.req_enum("status", TaskStatus::ALL, TaskStatus::parse);
+        f.req_u64("attempts");
+        f.str_list("depends_on");
+        f.req_str("title");
+        let lines: Vec<usize> = issues.iter().map(|i| i.line).collect();
+        assert_eq!(lines, vec![3, 4, 5, 1]);
+    }
+}

@@ -1,0 +1,218 @@
+//! fake-claude (G5.7): giả lập `claude -p --output-format stream-json` để test Runner không tốn quota.
+//! Đọc prompt từ stdin, tìm mã T-xxxx / REQ-xxxx, đọc dòng `fake: <kịch bản>` trong file đó (mặc định `ok`):
+//!   ok          làm đúng: ghi output, chuyển task sang review (review → done, REQ → awaiting_approval;
+//!               REQ `needs_plan_approval: false` thì PM tạo luôn 1 dự án `active` + 1 task `todo`, REQ → approved)
+//!   budget      tiêu rất nhiều token rồi treo (test dừng khi vượt ngân sách)
+//!   outside     làm như ok nhưng sửa thêm `company/charter.md` (ngoài phạm vi)
+//!   badstatus   tự chuyển task thẳng sang done (sai luật)
+//!   leave       kết thúc ok nhưng không đổi trạng thái
+//!   hang        sinh 1 tiến trình con rồi treo (test Dừng / timeout, kill cả cây)
+//!   ratelimit   trả kết quả bị giới hạn gói (429)
+//!   crash       in 1 dòng rồi thoát mã 1, không có dòng result
+//! Dòng đầu (system/init) có `args` để test kiểm tra tham số.
+
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+fn emit(v: serde_json::Value) {
+    let mut o = std::io::stdout().lock();
+    let _ = writeln!(o, "{v}");
+    let _ = o.flush();
+    std::thread::sleep(Duration::from_millis(40));
+}
+
+static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Tin nhắn assistant có `usage` như claude thật (để Runner đếm token trong lúc chạy).
+fn assistant(content: serde_json::Value, out_tokens: u64) {
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    emit(serde_json::json!({"type":"assistant","message":{"id":format!("msg_fake_{n}"),"role":"assistant","content":content,
+        "usage":{"input_tokens":3,"cache_creation_input_tokens":100,"cache_read_input_tokens":5000,"output_tokens":out_tokens}}}));
+}
+
+fn tool(name: &str, input: serde_json::Value) {
+    assistant(serde_json::json!([{"type":"tool_use","id":"t1","name":name,"input":input}]), 20);
+    emit(serde_json::json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}));
+}
+
+fn result(text: &str) {
+    emit(serde_json::json!({
+        "type":"result","subtype":"success","is_error":false,"num_turns":4,"duration_ms":1234,
+        "result":text,"session_id":"fake-session","total_cost_usd":0.01,
+        "usage":{"input_tokens":10,"cache_creation_input_tokens":1000,"cache_read_input_tokens":5000,"output_tokens":200}
+    }));
+}
+
+fn set(text: &str, key: &str, val: &str) -> String {
+    text.lines()
+        .map(|l| if l.starts_with(&format!("{key}:")) { format!("{key}: {val}") } else { l.to_string() })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
+}
+
+fn log(text: &str, line: &str) -> String {
+    format!("{}\n{line}\n", text.trim_end())
+}
+
+fn find(id: &str) -> Option<PathBuf> {
+    if id.starts_with("REQ-") {
+        let p = PathBuf::from(format!("inbox/{id}.md"));
+        return p.exists().then_some(p);
+    }
+    for e in fs::read_dir("projects").ok()?.flatten() {
+        let p = e.path().join("tasks").join(format!("{id}.md"));
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Số lớn nhất của mã dạng `<prefix>NNN` trong các tên.
+fn max_id(names: impl Iterator<Item = String>, prefix: &str) -> u32 {
+    names.filter_map(|n| n.strip_prefix(prefix).map(|r| r.chars().take_while(char::is_ascii_digit).collect::<String>())).filter_map(|d| d.parse().ok()).max().unwrap_or(0)
+}
+
+/// PM giả: tạo dự án `active` + 1 task `todo` (marketing). Trả (mã dự án, mã task).
+fn plan(req: &str, run: &str) -> (String, String) {
+    let dirs: Vec<PathBuf> = fs::read_dir("projects").map(|r| r.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default();
+    let name = |p: &Path| p.file_name().unwrap().to_string_lossy().to_string();
+    let pn = max_id(dirs.iter().map(|d| name(d)), "P-") + 1;
+    let tn = max_id(dirs.iter().flat_map(|d| fs::read_dir(d.join("tasks")).into_iter().flatten().flatten().map(|e| name(&e.path()))), "T-") + 1;
+    let (pid, tid) = (format!("P-{pn:03}"), format!("T-{tn:04}"));
+    let dir = PathBuf::from(format!("projects/{pid}-tu-dong"));
+    fs::create_dir_all(dir.join("tasks")).unwrap();
+    fs::write(dir.join("project.md"), format!("---
+id: {pid}
+title: Dự án từ {req}
+status: active
+goal: \"Làm {req}\"
+deadline: \"\"
+budget_tokens: 900000
+request: {req}
+---
+## Phạm vi
+- x
+
+## Kế hoạch
+- {tid}
+
+## Rủi ro
+- x
+
+## Log
+- 2026-12-03 16:00 [pm] Lập kế hoạch ({run})
+")).unwrap();
+    fs::write(dir.join("tasks").join(format!("{tid}.md")), format!("---
+id: {tid}
+project: {pid}
+title: Việc của {req}
+owner: marketing
+status: todo
+priority: medium
+depends_on: []
+attempts: 0
+budget_tokens: 300000
+created: 2026-12-03
+deadline: \"\"
+blocked_reason: \"\"
+---
+## Mô tả
+Việc tự động.
+
+## Acceptance Criteria
+- [ ] Có file kết quả
+
+## Output
+- outputs/{tid}.md
+
+## Log
+- 2026-12-03 16:00 [pm] Tạo task ({run})
+")).unwrap();
+    (pid, tid)
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--sleep") {
+        std::thread::sleep(Duration::from_secs(600));
+        return;
+    }
+    let mut prompt = String::new();
+    let _ = std::io::stdin().read_to_string(&mut prompt);
+    emit(serde_json::json!({"type":"system","subtype":"init","model":"fake","tools":["Read","Write"],"args":args,"prompt_len":prompt.len(),"cwd":std::env::current_dir().unwrap()}));
+
+    let id = prompt
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .find(|w| (w.starts_with("T-") || w.starts_with("REQ-")) && w.len() >= 6)
+        .unwrap_or("")
+        .to_string();
+    let run = prompt.lines().find_map(|l| l.strip_prefix("Mã lần chạy: ")).unwrap_or("RUN-?").trim().to_string();
+    let Some(path) = find(&id) else {
+        result(&format!("không thấy {id}"));
+        return;
+    };
+    let text = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+    let scenario = text.lines().find_map(|l| l.trim().strip_prefix("fake:")).map(|s| s.trim().to_string()).unwrap_or("ok".into());
+    let status = text.lines().find_map(|l| l.strip_prefix("status:")).unwrap_or("").trim().to_string();
+    let owner = text.lines().find_map(|l| l.strip_prefix("owner:")).unwrap_or("pm").trim().to_string();
+    // Giờ thật của máy, như Claude thật (lấy bằng `date`). Báo cáo ngày/tuần dựa vào giờ này
+    let ts = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+    let ts = ts.as_str();
+    tool("Read", serde_json::json!({"file_path": path.to_string_lossy()}));
+    assistant(serde_json::json!([{"type":"text","text":format!("Đang làm {id} ({scenario})")}]), 20);
+
+    match scenario.as_str() {
+        "hang" => {
+            let me = std::env::current_exe().unwrap();
+            let mut child = std::process::Command::new(me).arg("--sleep").spawn().unwrap();
+            emit(serde_json::json!({"type":"system","subtype":"child","child_pid":child.id(),"pid":std::process::id()}));
+            let _ = child.wait(); // treo tới khi bị kill
+        }
+        "budget" => {
+            for _ in 0..5 {
+                assistant(serde_json::json!([{"type":"text","text":"Suy nghĩ rất dài..."}]), 400_000);
+            }
+            std::thread::sleep(Duration::from_secs(600));
+        }
+        "ratelimit" => emit(serde_json::json!({
+            "type":"result","subtype":"success","is_error":true,"api_error_status":429,"num_turns":1,"duration_ms":300,
+            "result":"You've hit your limit · resets 5pm","session_id":"fake","total_cost_usd":0,"usage":{"input_tokens":3,"output_tokens":1}
+        })),
+        "crash" => {
+            eprintln!("fake-claude: lỗi giả lập");
+            std::process::exit(1);
+        }
+        "leave" => result("Tôi chưa làm xong."),
+        _ => {
+            let auto = text.lines().any(|l| l.trim() == "needs_plan_approval: false");
+            let new = if id.starts_with("REQ-") && auto {
+                let (p, t) = plan(&id, &run);
+                log(&set(&set(&text, "status", "approved"), "project", &p), &format!("- {ts} [pm] Lập kế hoạch: {p}, task {t} ({run})"))
+            } else if id.starts_with("REQ-") {
+                log(&set(&text, "status", "awaiting_approval"), &format!("- {ts} [pm] Lập kế hoạch, chờ CEO duyệt ({run})"))
+            } else if status == "review" {
+                log(&set(&text, "status", "done"), &format!("- {ts} [reviewer] Duyệt ({run})"))
+            } else {
+                let out = path.parent().unwrap().parent().unwrap().join("outputs").join(format!("{id}.md"));
+                fs::create_dir_all(out.parent().unwrap()).unwrap();
+                fs::write(&out, format!("# Kết quả {id}\n")).unwrap();
+                tool("Write", serde_json::json!({"file_path": out.to_string_lossy(), "content": "..."}));
+                let st = if scenario == "badstatus" { "done" } else { "review" };
+                log(&set(&text, "status", st), &format!("- {ts} [{owner}] Xong, chờ review ({run})"))
+            };
+            fs::write(&path, new).unwrap();
+            tool("Edit", serde_json::json!({"file_path": path.to_string_lossy()}));
+            if scenario == "outside" {
+                let p = Path::new("company/charter.md");
+                let t = fs::read_to_string(p).unwrap_or_default();
+                fs::write(p, format!("{t}\nAgent sửa bậy.\n")).unwrap();
+                tool("Edit", serde_json::json!({"file_path": "company/charter.md"}));
+            }
+            result(&format!("Đã xong {id}."));
+        }
+    }
+}

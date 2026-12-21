@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}{{ path }}{% endblock %}
+{% block content %}
+<header class="page-h">
+  <div><span class="muted">Xem file (chỉ đọc)</span><h1 class="mono">{{ path }}</h1></div>
+  {% if is_md %}
+  <nav class="seg" aria-label="Kiểu xem">
+    <a href="{{ href }}"{% if !raw_mode %} aria-current="true"{% endif %}>Trình bày</a>
+    <a href="{{ href }}&amp;raw=1"{% if raw_mode %} aria-current="true"{% endif %}>Nguồn</a>
+  </nav>
+  {% endif %}
+</header>
+{% if raw_mode %}
+<section class="card pad"><pre class="raw">{{ text }}</pre></section>
+{% else %}
+  {% if fields.len() > 0 %}
+  <section class="card pad"><dl class="kv">{% for (k, v) in fields %}<dt><code>{{ k }}</code></dt><dd>{{ v }}</dd>{% endfor %}</dl></section>
+  {% endif %}
+  <section class="card pad"><div class="md">{{ html|safe }}</div></section>
+{% endif %}
+{% endblock %}

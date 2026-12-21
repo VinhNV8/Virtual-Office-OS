@@ -1,0 +1,25 @@
+{
+  "permissions": {
+    "allow": [
+      "Read",
+      "Glob",
+      "Grep",
+      "Edit",
+      "Write",
+      "Bash(date:*)",
+      "Bash(wc:*)",
+      "Bash(grep:*)"
+    ],
+    "deny": [
+      "Edit(./CLAUDE.md)",
+      "Edit(./vo.toml)",
+      "Edit(./agents/**)",
+      "Edit(./company/**)",
+      "Edit(./templates/**)",
+      "Edit(./.claude/**)",
+      "Edit(./runs/**)",
+      "Edit(./.vo/**)",
+      "Edit(./memory/decisions.md)"
+    ]
+  }
+}

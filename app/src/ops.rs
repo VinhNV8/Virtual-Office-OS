@@ -1,0 +1,450 @@
+//! Thao tác của CEO (G4): chỉ ghi file `.md` trong `office/`, không đụng DB.
+//! Mỗi thao tác trả về [`Change`]: các file đã ghi + nội dung commit. Web gọi git và reindex sau đó.
+//!
+//! Quyết định (duyệt/sửa/từ chối kế hoạch, gỡ chặn, huỷ, nghiệm thu) có mục DEC trong `memory/decisions.md`.
+//! Giao việc mới và sửa ưu tiên/hạn chỉ ghi Log `[ceo]` (file REQ/task đã là bản ghi).
+
+use crate::edit::{append_log, one_line, set_field, yaml_str};
+use crate::frontmatter::normalize;
+use crate::model::{Priority, Project, ProjectStatus, Request, RequestStatus, Task, TaskStatus};
+use crate::store::{Office, write_atomic};
+use anyhow::{Context, Result, bail};
+use chrono::{Local, NaiveDate, NaiveDateTime};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const DECISIONS: &str = "memory/decisions.md";
+
+/// Kết quả 1 thao tác: file đã ghi (tương đối từ office/), dòng đầu commit, thân commit, câu báo cho CEO.
+#[derive(Debug, Clone)]
+pub struct Change {
+    pub files: Vec<String>,
+    pub subject: String,
+    pub body: String,
+    pub flash: String,
+}
+
+impl Change {
+    pub fn commit_message(&self) -> String {
+        if self.body.is_empty() { self.subject.clone() } else { format!("{}\n\n{}", self.subject, self.body) }
+    }
+}
+
+pub struct Ceo {
+    root: PathBuf,
+    now: NaiveDateTime,
+}
+
+/// Các file sẽ ghi; chỉ ghi khi mọi bước kiểm tra đã qua.
+#[derive(Default)]
+struct Pending(Vec<(String, String)>);
+
+impl Pending {
+    fn put(&mut self, rel: &str, text: String) {
+        match self.0.iter_mut().find(|(r, _)| r == rel) {
+            Some(e) => e.1 = text,
+            None => self.0.push((rel.to_string(), text)),
+        }
+    }
+}
+
+impl Ceo {
+    pub fn new(root: &Path) -> Ceo {
+        Ceo { root: root.to_path_buf(), now: Local::now().naive_local() }
+    }
+
+    /// Cố định thời điểm (cho test).
+    pub fn at(root: &Path, now: NaiveDateTime) -> Ceo {
+        Ceo { root: root.to_path_buf(), now }
+    }
+
+    fn today(&self) -> String {
+        self.now.format("%Y-%m-%d").to_string()
+    }
+
+    fn log(&self, msg: &str) -> String {
+        format!("- {} [ceo] {}", self.now.format("%Y-%m-%d %H:%M"), one_line(msg))
+    }
+
+    fn read(&self, p: &Pending, rel: &str) -> Result<String> {
+        if let Some((_, t)) = p.0.iter().find(|(r, _)| r == rel) {
+            return Ok(t.clone());
+        }
+        let t = fs::read_to_string(self.root.join(rel)).with_context(|| format!("không đọc được {rel}"))?;
+        Ok(normalize(&t))
+    }
+
+    fn edit(&self, p: &mut Pending, rel: &str, fields: &[(&str, String)], log: &str) -> Result<()> {
+        let mut t = self.read(p, rel)?;
+        for (k, v) in fields {
+            t = set_field(&t, k, v).with_context(|| rel.to_string())?;
+        }
+        if !log.is_empty() {
+            t = append_log(&t, &self.log(log));
+        }
+        p.put(rel, t);
+        Ok(())
+    }
+
+    fn commit(&self, p: Pending, subject: String, body: String, flash: String) -> Result<Change> {
+        for (rel, text) in &p.0 {
+            write_atomic(&self.root.join(rel), text.as_bytes()).with_context(|| format!("không ghi được {rel}"))?;
+        }
+        Ok(Change { files: p.0.into_iter().map(|(r, _)| r).collect(), subject, body, flash })
+    }
+
+    fn load(&self) -> Office {
+        Office::load(&self.root)
+    }
+
+    /// Thêm mục DEC vào cuối `memory/decisions.md`, trả mã DEC.
+    fn decide(&self, p: &mut Pending, decision: &str, reason: &str, related: &[&str]) -> Result<String> {
+        let mut t = if self.root.join(DECISIONS).exists() { self.read(p, DECISIONS)? } else { "# Quyết định\n".into() };
+        let n = t
+            .lines()
+            .filter_map(|l| l.strip_prefix("## DEC-"))
+            .filter_map(|r| r.get(..4)?.parse::<u32>().ok())
+            .max()
+            .unwrap_or(0);
+        let id = format!("DEC-{:04}", n + 1);
+        let reason = reason.trim();
+        let reason = if reason.is_empty() { "CEO không ghi chú.".to_string() } else { reason.lines().map(str::trim_end).collect::<Vec<_>>().join("\n  ") };
+        let rel: Vec<&str> = related.iter().copied().filter(|r| !r.is_empty()).collect();
+        t = format!(
+            "{}\n\n## {id} · {}\n- **Quyết định:** {decision}\n- **Lý do:** {reason}\n- **Liên quan:** {} · CEO quyết trên web\n",
+            t.trim_end(),
+            self.today(),
+            rel.join(", ")
+        );
+        p.put(DECISIONS, t);
+        Ok(id)
+    }
+}
+
+// ---------- 4.1 Giao việc ----------
+
+#[derive(Debug, Clone, Default)]
+pub struct NewRequest {
+    pub title: String,
+    pub priority: String,
+    pub needs_plan_approval: bool,
+    pub deadline: String,
+    pub outcome: String,
+    pub constraints: String,
+    pub notes: String,
+}
+
+impl NewRequest {
+    /// Lỗi nhập liệu, rỗng = hợp lệ.
+    pub fn check(&self, today: &str) -> Vec<String> {
+        let mut e = vec![];
+        let title = self.title.trim();
+        if title.is_empty() {
+            e.push("Cần nhập tên yêu cầu.".into());
+        } else if title.chars().count() > 120 {
+            e.push("Tên yêu cầu tối đa 120 ký tự.".into());
+        }
+        if Priority::parse(&self.priority).is_none() {
+            e.push("Chọn mức ưu tiên.".into());
+        }
+        let d = self.deadline.trim();
+        if !d.is_empty() {
+            match NaiveDate::parse_from_str(d, "%Y-%m-%d") {
+                Err(_) => e.push("Hạn phải có dạng YYYY-MM-DD.".into()),
+                Ok(_) if d < today => e.push("Hạn đã qua.".into()),
+                Ok(_) => {}
+            }
+        }
+        if self.outcome.trim().is_empty() {
+            e.push("Cần mô tả kết quả mong muốn (PM dựa vào đây để lập kế hoạch).".into());
+        }
+        e
+    }
+}
+
+fn bullets(s: &str, empty: &str) -> String {
+    let v: Vec<String> = s
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| if l.starts_with("- ") || l.starts_with("* ") { format!("- {}", &l[2..]) } else { format!("- {l}") })
+        .collect();
+    if v.is_empty() { format!("- {empty}") } else { v.join("\n") }
+}
+
+fn paragraph(s: &str, empty: &str) -> String {
+    let t: Vec<&str> = s.lines().map(str::trim_end).collect();
+    let t = t.join("\n").trim().to_string();
+    if t.is_empty() { empty.to_string() } else { t }
+}
+
+impl Ceo {
+    /// Mã REQ tiếp theo: số lớn nhất trong `inbox/` + 1.
+    pub fn next_request_id(&self) -> String {
+        let n = fs::read_dir(self.root.join("inbox"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.strip_prefix("REQ-")?.strip_suffix(".md")?.parse::<u32>().ok()
+            })
+            .max()
+            .unwrap_or(0);
+        format!("REQ-{:04}", n + 1)
+    }
+
+    /// Nội dung file REQ sẽ tạo (dùng cho xem trước và cho ghi thật).
+    pub fn render_request(&self, id: &str, r: &NewRequest) -> String {
+        let deadline = r.deadline.trim();
+        format!(
+            "---\nid: {id}\ntitle: {}\nstatus: new\npriority: {}\nneeds_plan_approval: {}\ncreated: {}\ndeadline: {}\nproject: \"\"\n---\n\
+             ## Kết quả mong muốn\n{}\n\n## Ràng buộc\n{}\n\n## Ghi chú thêm\n{}\n\n## Log\n{}\n",
+            yaml_str(&one_line(&r.title)),
+            r.priority,
+            r.needs_plan_approval,
+            self.today(),
+            if deadline.is_empty() { "\"\"".into() } else { deadline.to_string() },
+            paragraph(&r.outcome, ""),
+            bullets(&r.constraints, "Không có"),
+            paragraph(&r.notes, "Không có."),
+            self.log("Giao việc"),
+        )
+    }
+
+    pub fn create_request(&self, r: &NewRequest) -> Result<(String, Change)> {
+        let errs = r.check(&self.today());
+        if !errs.is_empty() {
+            bail!("{}", errs.join(" "));
+        }
+        let id = self.next_request_id();
+        let rel = format!("inbox/{id}.md");
+        if self.root.join(&rel).exists() {
+            bail!("{rel} đã tồn tại, thử lại");
+        }
+        let mut p = Pending::default();
+        p.put(&rel, self.render_request(&id, r));
+        let title = one_line(&r.title);
+        let c = self.commit(
+            p,
+            format!("ceo: giao việc {id} · {title}"),
+            format!("Ưu tiên: {}. Duyệt kế hoạch: {}.", r.priority, if r.needs_plan_approval { "có" } else { "không" }),
+            format!("Đã tạo {id}. PM sẽ lập kế hoạch cho yêu cầu này."),
+        )?;
+        Ok((id, c))
+    }
+}
+
+// ---------- 4.2 Duyệt kế hoạch PM ----------
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Plan {
+    /// Duyệt: REQ approved, dự án active.
+    Approve,
+    /// Yêu cầu PM sửa: REQ về planning, dự án vẫn proposed.
+    Revise,
+    /// Từ chối: REQ rejected, dự án và các task chưa xong bị huỷ.
+    Reject,
+}
+
+impl Plan {
+    pub fn parse(s: &str) -> Option<Plan> {
+        match s {
+            "approve" => Some(Plan::Approve),
+            "revise" => Some(Plan::Revise),
+            "reject" => Some(Plan::Reject),
+            _ => None,
+        }
+    }
+}
+
+fn find_req<'a>(o: &'a Office, id: &str) -> Result<&'a Request> {
+    o.requests.iter().find(|r| r.id == id).with_context(|| format!("không tìm thấy {id} (hoặc file đang lỗi, xem Cần duyệt)"))
+}
+
+fn plan_of<'a>(o: &'a Office, r: &Request) -> Option<&'a Project> {
+    o.projects
+        .iter()
+        .find(|p| !r.project.is_empty() && p.id == r.project)
+        .or_else(|| o.projects.iter().find(|p| p.request == r.id))
+}
+
+impl Ceo {
+    pub fn decide_plan(&self, req_id: &str, d: Plan, note: &str) -> Result<Change> {
+        let o = self.load();
+        let r = find_req(&o, req_id)?;
+        if r.status != RequestStatus::AwaitingApproval {
+            bail!("{req_id} không ở trạng thái chờ duyệt (hiện: {}). Có thể đã có người xử lý, tải lại trang.", r.status.as_str());
+        }
+        if d != Plan::Approve && note.trim().is_empty() {
+            bail!("Cần ghi lý do để PM biết phải sửa gì.");
+        }
+        let proj = plan_of(&o, r);
+        let tasks: Vec<&Task> = proj.map(|p| o.tasks.iter().filter(|t| t.project == p.id).collect()).unwrap_or_default();
+        let pid = proj.map(|p| p.id.as_str()).unwrap_or("");
+        let mut p = Pending::default();
+        let n = one_line(note);
+        let with_note = |s: &str| if n.is_empty() { s.to_string() } else { format!("{s}: {n}") };
+
+        let (decision, subject, flash) = match d {
+            Plan::Approve => {
+                let Some(pr) = proj else { bail!("{req_id} chưa có dự án nào để duyệt (PM chưa ghi trường `project`).") };
+                (
+                    format!(
+                        "Duyệt kế hoạch {} ({req_id} · {}): {} task, ngân sách {} token.",
+                        pr.id,
+                        r.title,
+                        tasks.len(),
+                        pr.budget_tokens
+                    ),
+                    format!("ceo: duyệt kế hoạch {} ({req_id})", pr.id),
+                    format!("Đã duyệt kế hoạch {}. Dự án chuyển sang Đang chạy.", pr.id),
+                )
+            }
+            Plan::Revise => (
+                format!("Yêu cầu PM sửa kế hoạch {} ({req_id} · {}).", if pid.is_empty() { "(chưa có dự án)" } else { pid }, r.title),
+                format!("ceo: yêu cầu sửa kế hoạch {req_id}"),
+                format!("Đã trả kế hoạch {req_id} về cho PM sửa."),
+            ),
+            Plan::Reject => (
+                format!("Từ chối {req_id} · {}{}.", r.title, if pid.is_empty() { String::new() } else { format!(", huỷ dự án {pid}") }),
+                format!("ceo: từ chối {req_id}"),
+                format!("Đã từ chối {req_id}."),
+            ),
+        };
+        let dec = self.decide(&mut p, &decision, note, &[req_id, pid])?;
+
+        match d {
+            Plan::Approve => {
+                self.edit(&mut p, &r.path, &[("status", RequestStatus::Approved.as_str().into())], &with_note(&format!("Duyệt kế hoạch ({dec})")))?;
+                if let Some(pr) = proj {
+                    let fields = if pr.status == ProjectStatus::Proposed { vec![("status", ProjectStatus::Active.as_str().into())] } else { vec![] };
+                    self.edit(&mut p, &pr.path, &fields, &format!("Duyệt kế hoạch ({dec}), bắt đầu dự án"))?;
+                }
+            }
+            Plan::Revise => {
+                self.edit(&mut p, &r.path, &[("status", RequestStatus::Planning.as_str().into())], &with_note(&format!("Yêu cầu sửa kế hoạch ({dec})")))?;
+                if let Some(pr) = proj {
+                    self.edit(&mut p, &pr.path, &[], &with_note(&format!("Yêu cầu sửa kế hoạch ({dec})")))?;
+                }
+            }
+            Plan::Reject => {
+                self.edit(&mut p, &r.path, &[("status", RequestStatus::Rejected.as_str().into())], &with_note(&format!("Từ chối ({dec})")))?;
+                if let Some(pr) = proj {
+                    self.edit(&mut p, &pr.path, &[("status", ProjectStatus::Cancelled.as_str().into())], &format!("Huỷ dự án vì CEO từ chối {req_id} ({dec})"))?;
+                    for t in tasks.iter().filter(|t| !matches!(t.status, TaskStatus::Done | TaskStatus::Cancelled)) {
+                        self.edit(&mut p, &t.path, &[("status", TaskStatus::Cancelled.as_str().into())], &format!("Huỷ vì CEO từ chối {req_id} ({dec})"))?;
+                    }
+                }
+            }
+        }
+        self.commit(p, subject, format!("{dec}. {}", if n.is_empty() { "Không ghi chú.".into() } else { n.clone() }), format!("{flash} Ghi {dec}."))
+    }
+}
+
+// ---------- 4.3 / 4.4 Task ----------
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TaskAction {
+    /// blocked → todo. `reset` = đặt lại số lần bị trả về 0.
+    Unblock { reset: bool },
+    /// bất kỳ (trừ done/cancelled) → cancelled.
+    Cancel,
+    /// review → done (CEO nghiệm thu thay Reviewer).
+    Accept,
+    /// Đổi ưu tiên / hạn.
+    Update { priority: String, deadline: String },
+}
+
+fn find_task<'a>(o: &'a Office, id: &str) -> Result<&'a Task> {
+    o.tasks.iter().find(|t| t.id == id).with_context(|| format!("không tìm thấy {id} (hoặc file đang lỗi, xem Cần duyệt)"))
+}
+
+/// Task đang `doing` thì agent đang ghi file: CEO không được sửa (tránh ghi đè).
+pub fn locked(t: &Task) -> bool {
+    t.status == TaskStatus::Doing
+}
+
+impl Ceo {
+    pub fn task_action(&self, id: &str, a: &TaskAction, note: &str) -> Result<Change> {
+        let o = self.load();
+        let t = find_task(&o, id)?;
+        if locked(t) {
+            bail!("{id} đang được agent làm (Đang làm). Tạm khoá để không ghi đè, chờ agent xong rồi thao tác.");
+        }
+        let n = one_line(note);
+        let with_note = |s: &str| if n.is_empty() { s.to_string() } else { format!("{s}: {n}") };
+        let mut p = Pending::default();
+        let related = [id, t.project.as_str()];
+        let st = t.status.as_str();
+
+        match a {
+            TaskAction::Unblock { reset } => {
+                if t.status != TaskStatus::Blocked {
+                    bail!("{id} không bị chặn (hiện: {st}). Tải lại trang.");
+                }
+                let what = if *reset { "Gỡ chặn, cho làm lại từ đầu (đặt lại số lần bị trả về 0)" } else { "Gỡ chặn, cho làm tiếp" };
+                let dec = self.decide(&mut p, &format!("{what}: {id} · {}. Lý do bị chặn: {}", t.title, one_line(&t.blocked_reason)), note, &related)?;
+                let mut f = vec![("status", "todo".to_string()), ("blocked_reason", "\"\"".to_string())];
+                if *reset {
+                    f.push(("attempts", "0".into()));
+                }
+                self.edit(&mut p, &t.path, &f, &with_note(&format!("{what} ({dec})")))?;
+                self.commit(p, format!("ceo: gỡ chặn {id}"), format!("{dec}. {}", with_note(what)), format!("Đã gỡ chặn {id}, task quay về Cần làm. Ghi {dec}."))
+            }
+            TaskAction::Cancel => {
+                if matches!(t.status, TaskStatus::Done | TaskStatus::Cancelled) {
+                    bail!("{id} đã đóng (hiện: {st}).");
+                }
+                if n.is_empty() {
+                    bail!("Cần ghi lý do huỷ.");
+                }
+                let dec = self.decide(&mut p, &format!("Huỷ task {id} · {} (đang: {st}).", t.title), note, &related)?;
+                self.edit(&mut p, &t.path, &[("status", "cancelled".into())], &with_note(&format!("Huỷ task ({dec})")))?;
+                let waiting: Vec<&str> = o
+                    .tasks
+                    .iter()
+                    .filter(|x| x.depends_on.iter().any(|d| d == id) && !matches!(x.status, TaskStatus::Done | TaskStatus::Cancelled))
+                    .map(|x| x.id.as_str())
+                    .collect();
+                let warn = if waiting.is_empty() { String::new() } else { format!(" Lưu ý: {} đang chờ task này.", waiting.join(", ")) };
+                self.commit(p, format!("ceo: huỷ {id}"), format!("{dec}. {n}"), format!("Đã huỷ {id}. Ghi {dec}.{warn}"))
+            }
+            TaskAction::Accept => {
+                if t.status != TaskStatus::Review {
+                    bail!("Chỉ nghiệm thu được task đang Chờ review (hiện: {st}).");
+                }
+                let dec = self.decide(&mut p, &format!("CEO nghiệm thu {id} · {} (đạt {}/{} tiêu chí), chuyển done.", t.title, t.criteria_done, t.criteria_total), note, &related)?;
+                self.edit(&mut p, &t.path, &[("status", "done".into())], &with_note(&format!("Nghiệm thu, chuyển done ({dec})")))?;
+                self.commit(p, format!("ceo: nghiệm thu {id}"), format!("{dec}. {n}"), format!("Đã nghiệm thu {id}. Ghi {dec}."))
+            }
+            TaskAction::Update { priority, deadline } => {
+                if matches!(t.status, TaskStatus::Done | TaskStatus::Cancelled) {
+                    bail!("{id} đã đóng, không sửa được.");
+                }
+                let Some(pr) = Priority::parse(priority) else { bail!("Ưu tiên không hợp lệ: {priority}") };
+                let dl = deadline.trim();
+                if !dl.is_empty() && NaiveDate::parse_from_str(dl, "%Y-%m-%d").is_err() {
+                    bail!("Hạn phải có dạng YYYY-MM-DD.");
+                }
+                let mut f = vec![];
+                let mut what = vec![];
+                if pr != t.priority {
+                    f.push(("priority", pr.as_str().to_string()));
+                    what.push(format!("ưu tiên {} → {}", t.priority.as_str(), pr.as_str()));
+                }
+                if dl != t.deadline {
+                    f.push(("deadline", if dl.is_empty() { "\"\"".into() } else { dl.to_string() }));
+                    let show = |s: &str| if s.is_empty() { "không đặt".to_string() } else { s.to_string() };
+                    what.push(format!("hạn {} → {}", show(&t.deadline), show(dl)));
+                }
+                if f.is_empty() {
+                    bail!("Không có gì thay đổi.");
+                }
+                let what = what.join("; ");
+                self.edit(&mut p, &t.path, &f, &with_note(&format!("Đổi {what}")))?;
+                self.commit(p, format!("ceo: {id} đổi {what}"), n.clone(), format!("Đã cập nhật {id}: {what}."))
+            }
+        }
+    }
+}

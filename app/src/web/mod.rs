@@ -1,0 +1,853 @@
+//! Web UI (G3 xem, G4 CEO điều hành). Server chỉ nghe 127.0.0.1. Trang đọc từ index SQLite;
+//! file `office/` là gốc, đổi file thì `watch` dựng lại index và trang tự tải lại.
+//! Nút bấm của CEO chỉ **ghi file** (`ops`), commit git, rồi dựng lại index; không ghi thẳng vào DB.
+
+mod data;
+pub mod fmt;
+mod pages;
+
+use crate::config::Config;
+use crate::dispatcher;
+use crate::model::RunExit;
+use crate::model::{Issue, Level};
+use crate::guard::Snapshot;
+use crate::live::LiveEvent;
+use crate::ops::{Ceo, Change, NewRequest, Plan, TaskAction};
+use crate::runner::{self, Events, Outcome, Spec};
+use crate::store::Office;
+use crate::{git, index, rules};
+use anyhow::Result;
+use axum::extract::{Form, Path, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use axum::Router;
+use std::collections::{BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+pub struct Inner {
+    pub root: PathBuf,
+    pub db: PathBuf,
+    started: u128,
+    version: AtomicU64,
+    issues: Mutex<Vec<Issue>>,
+    config: Mutex<Option<Config>>,
+    refresh_lock: Mutex<()>,
+    write_lock: Mutex<()>,
+    fingerprint: Mutex<Option<u64>>,
+    flash: Mutex<Option<Flash>>,
+    /// Lần chạy đang diễn ra (chỉ 1 lúc 1 lần: workers = 1)
+    active: Mutex<Option<Arc<RunHandle>>>,
+    /// Mọi lần chạy từ khi mở server (cho màn Live)
+    runs: Mutex<HashMap<String, Arc<RunHandle>>>,
+    pub run_opts: Mutex<runner::Options>,
+    /// Dispatcher tự động (G6)
+    pub auto: Mutex<Auto>,
+    /// Hàng đợi tính lại mỗi lần dữ liệu đổi (màn Tổng quan)
+    queue: Mutex<Vec<dispatcher::Item>>,
+    /// Đánh thức vòng Dispatcher ngay (xong 1 lần chạy, CEO thao tác, bấm Tiếp tục)
+    wake: tokio::sync::Notify,
+    /// "Hôm nay" cố định cho các trang web (chỉ test đặt, để dữ liệu mẫu không bị trôi ra ngoài khoảng 7 ngày). `None` = ngày của máy
+    pub today: Mutex<Option<chrono::NaiveDate>>,
+}
+
+/// Trạng thái Dispatcher tự động.
+#[derive(Debug, Clone, Default)]
+pub struct Auto {
+    /// Vòng tự chạy đã bật (chỉ `vo serve`; test gọi `tick` tay)
+    pub looping: bool,
+    /// CEO bấm Tạm dừng. Lưu ở `.vo/dispatcher-paused` nên mở lại vẫn giữ
+    pub paused: bool,
+    /// Tạm dừng vì bị giới hạn gói, tới giờ này thì tự chạy lại
+    pub until: Option<chrono::NaiveDateTime>,
+    /// Số lần bị giới hạn gói liên tiếp (thời gian chờ tăng gấp đôi mỗi lần)
+    pub strikes: u32,
+    /// Việc Dispatcher làm gần nhất, hoặc lý do không chạy được
+    pub last: String,
+    /// Báo cáo / sao lưu tự động gần nhất (G7)
+    pub chores: String,
+}
+
+/// 1 lần chạy agent do web khởi động.
+pub struct RunHandle {
+    pub spec: Spec,
+    pub events: Events,
+    stop: tokio::sync::watch::Sender<bool>,
+    /// File CEO sửa qua web trong lúc chạy: không tính là của agent
+    external: Mutex<BTreeSet<String>>,
+    pub outcome: Mutex<Option<Result<Outcome, String>>>,
+}
+
+impl RunHandle {
+    pub fn done(&self) -> bool {
+        self.outcome.lock().unwrap().is_some()
+    }
+}
+
+/// Thông báo hiện 1 lần ở đầu trang sau khi CEO thao tác.
+#[derive(Debug, Clone)]
+pub struct Flash {
+    pub msg: String,
+    pub error: bool,
+}
+
+#[derive(Clone)]
+pub struct AppState(pub Arc<Inner>);
+
+impl AppState {
+    pub fn new(root: PathBuf) -> Self {
+        let db = index::db_path(&root);
+        let started = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        AppState(Arc::new(Inner {
+            root,
+            db,
+            started,
+            version: AtomicU64::new(0),
+            issues: Mutex::new(vec![]),
+            config: Mutex::new(None),
+            refresh_lock: Mutex::new(()),
+            write_lock: Mutex::new(()),
+            fingerprint: Mutex::new(None),
+            flash: Mutex::new(None),
+            active: Mutex::new(None),
+            runs: Mutex::new(HashMap::new()),
+            run_opts: Mutex::new(runner::Options::default()),
+            auto: Mutex::new(Auto::default()),
+            queue: Mutex::new(vec![]),
+            wake: tokio::sync::Notify::new(),
+            today: Mutex::new(None),
+        }))
+        .load_paused()
+    }
+
+    fn paused_file(&self) -> PathBuf {
+        self.0.root.join(".vo").join("dispatcher-paused")
+    }
+
+    fn load_paused(self) -> Self {
+        self.0.auto.lock().unwrap().paused = self.paused_file().is_file();
+        self
+    }
+
+    /// Đọc lại toàn bộ `office/`, kiểm tra, dựng lại index. Gọi lúc khởi động và khi file đổi.
+    /// Chỉ tăng số phiên bản (trang tự tải lại) khi file thật sự đổi so với lần trước.
+    pub fn refresh(&self) -> Result<index::Counts> {
+        let _g = self.0.refresh_lock.lock().unwrap();
+        let o = Office::load(&self.0.root);
+        let issues = rules::validate(&o);
+        let mut c = index::open(&self.0.db)?;
+        let n = index::reindex(&mut c, &o)?;
+        *self.0.queue.lock().unwrap() = o.config.as_ref().map(|cfg| dispatcher::queue(&o, cfg, runner::now())).unwrap_or_default();
+        *self.0.issues.lock().unwrap() = issues;
+        *self.0.config.lock().unwrap() = o.config;
+        let fp = fingerprint(&self.0.root);
+        let mut last = self.0.fingerprint.lock().unwrap();
+        if *last != Some(fp) {
+            *last = Some(fp);
+            self.0.version.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(n)
+    }
+
+    /// Chạy 1 thao tác CEO: ghi file → commit git `office/` → dựng lại index → đặt thông báo.
+    /// Các thao tác chạy lần lượt (khoá ghi), nên 2 tab bấm cùng lúc không ghi đè nhau.
+    /// `target`: mã REQ/task bị thao tác (rỗng nếu tạo mới). Agent đang chạy trên đúng mã đó thì từ chối.
+    pub fn apply(&self, target: &str, op: impl FnOnce(&Ceo) -> Result<Change>) -> Result<Change> {
+        let _g = self.0.write_lock.lock().unwrap();
+        let active = self.active_run();
+        if let Some(r) = &active
+            && !target.is_empty()
+            && r.spec.target == target
+        {
+            anyhow::bail!("Agent đang chạy trên {target} ({}). Chờ xong hoặc bấm Dừng rồi thao tác.", r.spec.run_id);
+        }
+        let ch = op(&Ceo::new(&self.0.root))?;
+        if let Some(r) = active {
+            r.external.lock().unwrap().extend(ch.files.iter().cloned());
+        }
+        let mut flash = ch.flash.clone();
+        if git::is_repo(&self.0.root) {
+            let g = self.config().map(|c| c.git).unwrap_or_default();
+            match git::commit(&self.0.root, &ch.files, &ch.commit_message(), &g.name, &g.email) {
+                Ok(h) => flash.push_str(&format!(" Commit {h}.")),
+                Err(e) => flash.push_str(&format!(" (Chưa commit được git: {e})")),
+            }
+        }
+        if let Err(e) = self.refresh() {
+            flash.push_str(&format!(" (Dựng lại index lỗi: {e:#})"));
+        }
+        self.set_flash(&flash, false);
+        self.0.wake.notify_one();
+        Ok(Change { flash, ..ch })
+    }
+
+    pub fn active_run(&self) -> Option<Arc<RunHandle>> {
+        self.0.active.lock().unwrap().clone()
+    }
+
+    pub fn run_handle(&self, id: &str) -> Option<Arc<RunHandle>> {
+        self.0.runs.lock().unwrap().get(id).cloned()
+    }
+
+    /// Bắt đầu 1 lần chạy cho task/REQ `target` (G5). Trả mã RUN. Cần đang ở trong tokio runtime.
+    pub fn start_run(&self, target: &str) -> Result<String> {
+        let _g = self.0.write_lock.lock().unwrap();
+        if let Some(r) = self.active_run() {
+            anyhow::bail!("Đang chạy {} ({}). Mỗi lúc chỉ chạy 1 việc.", r.spec.run_id, r.spec.target);
+        }
+        let opts = self.0.run_opts.lock().unwrap().clone();
+        let spec = runner::prepare(&self.0.root, &opts, target, runner::now())?;
+        let before = Snapshot::take(&self.0.root);
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let h = Arc::new(RunHandle {
+            spec,
+            events: Events::default(),
+            stop: tx,
+            external: Mutex::new(BTreeSet::new()),
+            outcome: Mutex::new(None),
+        });
+        let id = h.spec.run_id.clone();
+        *self.0.active.lock().unwrap() = Some(h.clone());
+        self.0.runs.lock().unwrap().insert(id.clone(), h.clone());
+        drop(_g);
+        let _ = self.refresh();
+
+        let s = self.clone();
+        tokio::spawn(async move {
+            let ex = runner::execute(&s.0.root, &h.spec, &h.events, rx).await;
+            let s2 = s.clone();
+            let h2 = h.clone();
+            let res = tokio::task::spawn_blocking(move || s2.finish_run(&h2, &before, &ex)).await;
+            let res = match res {
+                Ok(r) => r.map_err(|e| format!("{e:#}")),
+                Err(e) => Err(format!("lỗi nội bộ: {e}")),
+            };
+            let (kind, text) = match &res {
+                Ok(o) => ("result", o.note.clone()),
+                Err(e) => ("error", format!("Kiểm tra sau khi chạy lỗi: {e}")),
+            };
+            {
+                let mut ev = h.events.lock().unwrap();
+                let t = ev.last().map_or(0, |e| e.t);
+                ev.push(LiveEvent { t, kind, text });
+            }
+            let exit = res.as_ref().ok().map(|o| o.exit);
+            *h.outcome.lock().unwrap() = Some(res);
+            *s.0.active.lock().unwrap() = None;
+            if let Some(e) = exit {
+                s.after_run(e);
+            }
+            let _ = s.refresh();
+            s.0.wake.notify_one();
+        });
+        Ok(id)
+    }
+
+    /// Kiểm tra sau khi chạy + commit. Giữ khoá ghi để thao tác CEO không xen vào giữa.
+    fn finish_run(&self, h: &RunHandle, before: &Snapshot, ex: &runner::Exec) -> Result<Outcome> {
+        let _g = self.0.write_lock.lock().unwrap();
+        let external = h.external.lock().unwrap().clone();
+        let mut o = runner::finalize(&self.0.root, &h.spec, before, ex, &external, runner::now())?;
+        if git::is_repo(&self.0.root) {
+            let g = self.config().map(|c| c.git).unwrap_or_default();
+            let msg = format!("{}\n\n{}", o.commit_subject, o.note);
+            match git::commit(&self.0.root, &o.files, &msg, &g.name, &g.email) {
+                Ok(hash) => o.note.push_str(&format!(" Commit {hash}.")),
+                Err(e) => o.note.push_str(&format!(" (Chưa commit được git: {e})")),
+            }
+        }
+        Ok(o)
+    }
+
+    /// Sau mỗi lần chạy: bị giới hạn gói thì tạm dừng Dispatcher (30 → 60 → 120 → 240 phút), chạy ổn thì đặt lại.
+    fn after_run(&self, exit: RunExit) {
+        let base = self.config().map(|c| c.dispatcher.rate_limit_pause_minutes).unwrap_or(30).max(1);
+        let mut a = self.0.auto.lock().unwrap();
+        match exit {
+            RunExit::RateLimited => {
+                a.strikes += 1;
+                let mins = base * (1u64 << (a.strikes - 1).min(3));
+                let until = runner::now() + chrono::Duration::minutes(mins as i64);
+                a.until = Some(until);
+                a.last = format!("Bị giới hạn gói Claude: tạm dừng {mins} phút, tự chạy lại lúc {}.", until.format("%H:%M"));
+            }
+            RunExit::Ok => a.strikes = 0,
+            _ => {}
+        }
+    }
+
+    /// Khôi phục khi khởi động (G7.4): gọi trước khi bật Dispatcher, lúc chưa có lần chạy nào.
+    /// Task kẹt ở `doing` → `todo`, lần chạy dở → ghi RUN json, rồi commit. Trả các dòng mô tả.
+    pub fn recover(&self) -> Result<Vec<String>> {
+        let _g = self.0.write_lock.lock().unwrap();
+        if self.active_run().is_some() {
+            return Ok(vec![]);
+        }
+        let mut r = runner::recover(&self.0.root, runner::now())?;
+        // Commit bị ngắt giữa chừng (app tắt sau `git add`): commit nốt, để lịch sử và bản sao lưu đủ
+        if git::is_repo(&self.0.root) {
+            let staged = git::staged(&self.0.root).unwrap_or_default();
+            if !staged.is_empty() {
+                r.notes.push(format!("Commit nốt {} file đã ghi nhưng chưa kịp commit", staged.len()));
+                r.files.extend(staged);
+                r.files.sort();
+                r.files.dedup();
+            }
+        }
+        if r.files.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut notes = r.notes.clone();
+        if git::is_repo(&self.0.root) {
+            let g = self.config().map(|c| c.git).unwrap_or_default();
+            let msg = format!("system: khôi phục sau khi app tắt đột ngột
+
+{}", r.notes.join("
+"));
+            if let Err(e) = git::commit(&self.0.root, &r.files, &msg, &g.name, &g.email) {
+                notes.push(format!("(Chưa commit được git: {e})"));
+            }
+        }
+        drop(_g);
+        let _ = self.refresh();
+        self.0.auto.lock().unwrap().last = format!("Khôi phục {} việc sau khi app tắt đột ngột.", r.notes.len());
+        Ok(notes)
+    }
+
+    /// Việc định kỳ (G7.1, 7.2, 7.6): viết báo cáo ngày/tuần đến hạn, sau báo cáo ngày thì sao lưu (1 lần/ngày).
+    /// Chạy cả khi Dispatcher tạm dừng. Không viết lúc agent đang chạy để số liệu trọn vẹn.
+    pub fn chores(&self, now: chrono::NaiveDateTime) -> Vec<String> {
+        if self.active_run().is_some() {
+            return vec![];
+        }
+        let _g = self.0.write_lock.lock().unwrap();
+        let mut notes = vec![];
+        let written = match crate::report::write_due(&self.0.root, now) {
+            Ok(w) => w,
+            Err(e) => {
+                notes.push(format!("Viết báo cáo lỗi: {e:#}"));
+                vec![]
+            }
+        };
+        let cfg = self.config();
+        let g = cfg.as_ref().map(|c| c.git.clone()).unwrap_or_default();
+        for (kind, path) in &written {
+            let what = if *kind == crate::report::Kind::Daily { "báo cáo ngày" } else { "báo cáo tuần" };
+            let mut n = format!("{} {what}: {path}", now.format("%H:%M"));
+            if git::is_repo(&self.0.root) && let Err(e) = git::commit(&self.0.root, std::slice::from_ref(path), &format!("report: {what} {path}"), &g.name, &g.email) {
+                n.push_str(&format!(" (chưa commit: {e})"));
+            }
+            notes.push(n);
+        }
+        let daily = written.iter().any(|(k, _)| *k == crate::report::Kind::Daily);
+        if let Some(cfg) = &cfg
+            && daily
+            && git::is_repo(&self.0.root)
+            && git::has_commits(&self.0.root)
+            && !crate::backup::done_today(&self.0.root, cfg, now)
+        {
+            notes.push(match crate::backup::run(&self.0.root, cfg, now) {
+                Ok(d) => d.message(),
+                Err(e) => format!("Sao lưu lỗi: {e:#}"),
+            });
+        }
+        drop(_g);
+        if !notes.is_empty() {
+            let _ = self.refresh();
+            self.0.auto.lock().unwrap().chores = notes.join(" · ");
+        }
+        notes
+    }
+
+    /// CEO bấm Viết báo cáo: viết (ghi đè) báo cáo ngày/tuần chứa hôm nay rồi commit. Trả đường dẫn.
+    pub fn write_report(&self, kind: crate::report::Kind) -> Result<String> {
+        let _g = self.0.write_lock.lock().unwrap();
+        let now = runner::now();
+        let o = Office::load(&self.0.root);
+        let cfg = o.config.clone().ok_or_else(|| anyhow::anyhow!("vo.toml lỗi"))?;
+        let path = crate::report::write(&o, &cfg, kind, now.date(), now)?;
+        if git::is_repo(&self.0.root) {
+            let g = cfg.git;
+            git::commit(&self.0.root, std::slice::from_ref(&path), &format!("report: {path}"), &g.name, &g.email)?;
+        }
+        drop(_g);
+        let _ = self.refresh();
+        Ok(path)
+    }
+
+    /// CEO bấm Sao lưu ngay.
+    pub fn backup_now(&self) -> Result<String> {
+        let _g = self.0.write_lock.lock().unwrap();
+        let cfg = self.config().ok_or_else(|| anyhow::anyhow!("vo.toml lỗi"))?;
+        let m = crate::backup::run(&self.0.root, &cfg, runner::now())?.message();
+        self.0.auto.lock().unwrap().chores = m.clone();
+        Ok(m)
+    }
+
+    /// 1 vòng Dispatcher: rảnh thì giao việc đầu tiên sẵn sàng trong hàng đợi. Trả mã RUN nếu có giao.
+    /// Cần đang ở trong tokio runtime.
+    pub fn tick(&self) -> Option<String> {
+        let now = runner::now();
+        {
+            let mut a = self.0.auto.lock().unwrap();
+            if a.paused {
+                return None;
+            }
+            match a.until {
+                Some(u) if now < u => return None,
+                Some(_) => {
+                    a.until = None;
+                    a.last = "Hết thời gian chờ giới hạn gói, chạy tiếp.".into();
+                }
+                None => {}
+            }
+        }
+        if self.active_run().is_some() {
+            return None;
+        }
+        let o = Office::load(&self.0.root);
+        let cfg = o.config.as_ref()?;
+        let items = dispatcher::queue(&o, cfg, now);
+        let mut errs = vec![];
+        for it in items.iter().filter(|i| i.ready()) {
+            match self.start_run(&it.target) {
+                Ok(id) => {
+                    self.0.auto.lock().unwrap().last = format!("{} {}: tự giao {} ({id}).", now.format("%H:%M"), it.cmd.label(), it.target);
+                    return Some(id);
+                }
+                Err(e) => errs.push(format!("{}: {e:#}", it.target)),
+            }
+        }
+        if !errs.is_empty() {
+            self.0.auto.lock().unwrap().last = format!("Không giao được: {}", errs.join(" · "));
+        }
+        None
+    }
+
+    /// Vòng Dispatcher chạy nền (chỉ `vo serve`): mỗi `poll_seconds` giây, hoặc ngay khi có việc đổi.
+    pub fn spawn_dispatcher(&self) {
+        self.0.auto.lock().unwrap().looping = true;
+        let s = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let s2 = s.clone();
+                let _ = tokio::task::spawn_blocking(move || s2.chores(runner::now())).await;
+                s.tick();
+                let secs = s.config().map(|c| c.dispatcher.poll_seconds).unwrap_or(30).max(1);
+                tokio::select! {
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(secs)) => {}
+                    _ = s.0.wake.notified() => {}
+                }
+            }
+        });
+    }
+
+    /// CEO bấm Tạm dừng / Tiếp tục. Tiếp tục cũng bỏ thời gian chờ giới hạn gói.
+    pub fn set_paused(&self, paused: bool) -> Result<()> {
+        let f = self.paused_file();
+        if paused {
+            std::fs::create_dir_all(f.parent().unwrap())?;
+            std::fs::write(&f, runner::now().format("%Y-%m-%d %H:%M").to_string())?;
+        } else if f.exists() {
+            std::fs::remove_file(&f)?;
+        }
+        let mut a = self.0.auto.lock().unwrap();
+        a.paused = paused;
+        if !paused {
+            a.until = None;
+            a.strikes = 0;
+        }
+        a.last = if paused { "CEO tạm dừng Dispatcher.".into() } else { "CEO cho chạy tiếp.".into() };
+        drop(a);
+        self.0.wake.notify_one();
+        Ok(())
+    }
+
+    pub fn auto(&self) -> Auto {
+        self.0.auto.lock().unwrap().clone()
+    }
+
+    pub fn queue(&self) -> Vec<dispatcher::Item> {
+        self.0.queue.lock().unwrap().clone()
+    }
+
+    /// Bấm Dừng: báo cho lần chạy kill cả cây tiến trình.
+    pub fn stop_run(&self, id: &str) -> bool {
+        match self.run_handle(id) {
+            Some(h) if !h.done() => h.stop.send(true).is_ok(),
+            _ => false,
+        }
+    }
+
+    pub fn set_flash(&self, msg: &str, error: bool) {
+        *self.0.flash.lock().unwrap() = Some(Flash { msg: msg.into(), error });
+    }
+
+    pub fn take_flash(&self) -> Option<Flash> {
+        self.0.flash.lock().unwrap().take()
+    }
+
+    pub fn version(&self) -> String {
+        format!("{}-{}", self.0.started, self.0.version.load(Ordering::SeqCst))
+    }
+
+    pub fn issues(&self) -> Vec<Issue> {
+        self.0.issues.lock().unwrap().clone()
+    }
+
+    pub fn config(&self) -> Option<Config> {
+        self.0.config.lock().unwrap().clone()
+    }
+
+    pub fn conn(&self) -> Result<rusqlite::Connection> {
+        let c = rusqlite::Connection::open_with_flags(&self.0.db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        c.busy_timeout(std::time::Duration::from_secs(2))?;
+        Ok(c)
+    }
+
+    pub fn error_count(&self) -> usize {
+        self.0.issues.lock().unwrap().iter().filter(|i| i.level == Level::Error).count()
+    }
+}
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/", get(dashboard))
+        .route("/board", get(board))
+        .route("/tasks/{id}", get(task))
+        .route("/projects", get(projects))
+        .route("/agents", get(agents))
+        .route("/runs", get(runs))
+        .route("/inbox", get(inbox))
+        .route("/inbox/new", get(new_request).post(new_request_post))
+        .route("/requests/{id}/plan", post(plan_post))
+        .route("/tasks/{id}/action", post(task_post))
+        .route("/tasks/{id}/run", post(run_post))
+        .route("/requests/{id}/run", post(run_post))
+        .route("/runs/{id}", get(run_page))
+        .route("/runs/{id}/stop", post(stop_post))
+        .route("/api/runs/{id}", get(run_api))
+        .route("/dispatcher/pause", post(pause_post))
+        .route("/dispatcher/resume", post(resume_post))
+        .route("/decisions", get(decisions))
+        .route("/reports", get(reports))
+        .route("/reports/write", post(report_post))
+        .route("/backup", post(backup_post))
+        .route("/file", get(file))
+        .route("/api/version", get(version))
+        .route("/static/app.css", get(css))
+        .route("/static/app.js", get(js))
+        .with_state(state)
+}
+
+type Q = Query<HashMap<String, String>>;
+
+/// Lỗi trả về trang 500 kèm nội dung lỗi.
+pub struct AppError(anyhow::Error);
+impl<E: Into<anyhow::Error>> From<E> for AppError {
+    fn from(e: E) -> Self {
+        AppError(e.into())
+    }
+}
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        let body = format!(
+            "<!doctype html><meta charset=utf-8><title>Lỗi</title><body style=\"font-family:system-ui;padding:32px\"><h1>Lỗi máy chủ</h1><pre>{}</pre><p><a href=\"/\">Về trang chủ</a></p>",
+            fmt::esc(&format!("{:#}", self.0))
+        );
+        (StatusCode::INTERNAL_SERVER_ERROR, Html(body)).into_response()
+    }
+}
+
+type Page = Result<Response, AppError>;
+
+fn html(r: askama::Result<String>) -> Page {
+    Ok(Html(r?).into_response())
+}
+
+fn not_found(what: &str) -> Page {
+    let body = format!(
+        "<!doctype html><meta charset=utf-8><title>Không thấy</title><body style=\"font-family:system-ui;padding:32px\"><h1>Không tìm thấy {}</h1><p><a href=\"/\">Về trang chủ</a></p>",
+        fmt::esc(what)
+    );
+    Ok((StatusCode::NOT_FOUND, Html(body)).into_response())
+}
+
+async fn dashboard(State(s): State<AppState>) -> Page {
+    html(pages::dashboard(&s)?)
+}
+async fn board(State(s): State<AppState>, Query(q): Q) -> Page {
+    html(pages::board(&s, q.get("project").map(String::as_str), q.get("owner").map(String::as_str), q.get("dept").map(String::as_str))?)
+}
+async fn task(State(s): State<AppState>, Path(id): Path<String>, Query(q): Q) -> Page {
+    match pages::task(&s, &id, q.get("tab").map(String::as_str).unwrap_or("overview"))? {
+        Some(r) => html(r),
+        None => not_found(&format!("task {id}")),
+    }
+}
+async fn projects(State(s): State<AppState>, Query(q): Q) -> Page {
+    html(pages::projects(&s, q.get("id").map(String::as_str))?)
+}
+async fn agents(State(s): State<AppState>, Query(q): Q) -> Page {
+    html(pages::agents(&s, q.get("name").map(String::as_str))?)
+}
+async fn runs(State(s): State<AppState>, Query(q): Q) -> Page {
+    let days = q.get("days").and_then(|d| d.parse().ok()).filter(|d| [7, 30, 90].contains(d)).unwrap_or(7);
+    html(pages::runs(&s, days)?)
+}
+async fn inbox(State(s): State<AppState>) -> Page {
+    html(pages::inbox(&s)?)
+}
+async fn decisions(State(s): State<AppState>) -> Page {
+    html(pages::decisions(&s)?)
+}
+async fn reports(State(s): State<AppState>, Query(q): Q) -> Page {
+    html(pages::reports(&s, q.get("path").map(String::as_str))?)
+}
+async fn file(State(s): State<AppState>, Query(q): Q) -> Page {
+    let path = q.get("path").cloned().unwrap_or_default();
+    match pages::file(&s, &path, q.contains_key("raw"))? {
+        Some(r) => html(r),
+        None => not_found(&path),
+    }
+}
+// ---------- G4: thao tác ghi ----------
+
+type F = Form<HashMap<String, String>>;
+
+/// Chặn yêu cầu ghi từ trang web khác (CSRF) và tên miền lạ trỏ về máy này (DNS rebinding).
+fn same_origin(h: &HeaderMap) -> bool {
+    let get = |k: header::HeaderName| h.get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
+    if h.get("sec-fetch-site").and_then(|v| v.to_str().ok()).is_some_and(|v| v == "cross-site" || v == "same-site") {
+        return false;
+    }
+    let local = |h: &str| {
+        let name = h.rsplit_once(':').map(|(n, _)| n).unwrap_or(h);
+        matches!(name, "127.0.0.1" | "localhost" | "[::1]")
+    };
+    let host = get(header::HOST);
+    if host.as_deref().is_some_and(|h| !local(h)) {
+        return false;
+    }
+    match (get(header::ORIGIN), host) {
+        (Some(o), Some(h)) => o == format!("http://{h}"),
+        (Some(o), None) => o.strip_prefix("http://").is_some_and(local),
+        (None, _) => true,
+    }
+}
+
+fn forbidden() -> Page {
+    Ok((StatusCode::FORBIDDEN, Html("<!doctype html><meta charset=utf-8><h1>Từ chối</h1><p>Chỉ nhận thao tác từ chính trang Virtual Office OS.</p>")).into_response())
+}
+
+/// Trang quay về sau khi thao tác: chỉ chấp nhận đường dẫn nội bộ.
+fn back(f: &HashMap<String, String>, default: &str) -> String {
+    match f.get("back") {
+        Some(b) if b.starts_with('/') && !b.starts_with("//") && !b.contains('\\') => b.clone(),
+        _ => default.to_string(),
+    }
+}
+
+fn val<'a>(f: &'a HashMap<String, String>, k: &str) -> &'a str {
+    f.get(k).map(String::as_str).unwrap_or("")
+}
+
+/// Kết quả thao tác → chuyển hướng về trang cũ; lỗi thì hiện thông báo đỏ.
+fn done(s: &AppState, r: Result<Change>, to: String) -> Page {
+    if let Err(e) = r {
+        s.set_flash(&format!("{e:#}"), true);
+    }
+    Ok(Redirect::to(&to).into_response())
+}
+
+pub fn request_from(f: &HashMap<String, String>) -> NewRequest {
+    NewRequest {
+        title: val(f, "title").into(),
+        priority: f.get("priority").cloned().unwrap_or_else(|| "medium".into()),
+        needs_plan_approval: f.contains_key("needs_plan_approval"),
+        deadline: val(f, "deadline").into(),
+        outcome: val(f, "outcome").replace("\r\n", "\n"),
+        constraints: val(f, "constraints").replace("\r\n", "\n"),
+        notes: val(f, "notes").replace("\r\n", "\n"),
+    }
+}
+
+async fn new_request(State(s): State<AppState>) -> Page {
+    let r = NewRequest { priority: "medium".into(), needs_plan_approval: true, ..Default::default() };
+    html(pages::new_request(&s, &r, vec![], false)?)
+}
+
+async fn new_request_post(State(s): State<AppState>, h: HeaderMap, Form(f): F) -> Page {
+    if !same_origin(&h) {
+        return forbidden();
+    }
+    let r = request_from(&f);
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let errors = r.check(&today);
+    if val(&f, "action") == "preview" || !errors.is_empty() {
+        return html(pages::new_request(&s, &r, errors, true)?);
+    }
+    match s.apply("", |c| c.create_request(&r).map(|(_, ch)| ch)) {
+        Ok(_) => Ok(Redirect::to("/inbox").into_response()),
+        Err(e) => html(pages::new_request(&s, &r, vec![format!("{e:#}")], true)?),
+    }
+}
+
+async fn plan_post(State(s): State<AppState>, Path(id): Path<String>, h: HeaderMap, Form(f): F) -> Page {
+    if !same_origin(&h) {
+        return forbidden();
+    }
+    let to = back(&f, "/decisions");
+    let r = match Plan::parse(val(&f, "decision")) {
+        Some(d) => s.apply(&id, |c| c.decide_plan(&id, d, val(&f, "note"))),
+        None => Err(anyhow::anyhow!("Thiếu lựa chọn duyệt / sửa / từ chối.")),
+    };
+    done(&s, r, to)
+}
+
+async fn task_post(State(s): State<AppState>, Path(id): Path<String>, h: HeaderMap, Form(f): F) -> Page {
+    if !same_origin(&h) {
+        return forbidden();
+    }
+    let to = back(&f, &format!("/tasks/{id}"));
+    let a = match val(&f, "action") {
+        "unblock" => Some(TaskAction::Unblock { reset: val(&f, "reset") == "1" }),
+        "cancel" => Some(TaskAction::Cancel),
+        "accept" => Some(TaskAction::Accept),
+        "update" => Some(TaskAction::Update { priority: val(&f, "priority").into(), deadline: val(&f, "deadline").into() }),
+        _ => None,
+    };
+    let r = match a {
+        Some(a) => s.apply(&id, |c| c.task_action(&id, &a, val(&f, "note"))),
+        None => Err(anyhow::anyhow!("Thao tác không hợp lệ.")),
+    };
+    done(&s, r, to)
+}
+
+// ---------- G5: chạy agent ----------
+
+async fn run_post(State(s): State<AppState>, Path(id): Path<String>, h: HeaderMap, Form(f): F) -> Page {
+    if !same_origin(&h) {
+        return forbidden();
+    }
+    let default = if id.starts_with("REQ-") { "/inbox".to_string() } else { format!("/tasks/{id}") };
+    match s.start_run(&id) {
+        Ok(run) => Ok(Redirect::to(&format!("/runs/{run}")).into_response()),
+        Err(e) => {
+            s.set_flash(&format!("Chưa chạy được: {e:#}"), true);
+            Ok(Redirect::to(&back(&f, &default)).into_response())
+        }
+    }
+}
+
+async fn pause_post(State(s): State<AppState>, h: HeaderMap, Form(f): F) -> Page {
+    dispatcher_post(s, h, f, true)
+}
+async fn resume_post(State(s): State<AppState>, h: HeaderMap, Form(f): F) -> Page {
+    dispatcher_post(s, h, f, false)
+}
+fn dispatcher_post(s: AppState, h: HeaderMap, f: HashMap<String, String>, paused: bool) -> Page {
+    if !same_origin(&h) {
+        return forbidden();
+    }
+    match s.set_paused(paused) {
+        Ok(()) => s.set_flash(if paused { "Đã tạm dừng Dispatcher. Lần chạy đang dở (nếu có) vẫn chạy tiếp tới xong." } else { "Dispatcher chạy tiếp." }, false),
+        Err(e) => s.set_flash(&format!("Không đổi được trạng thái Dispatcher: {e:#}"), true),
+    }
+    Ok(Redirect::to(&back(&f, "/")).into_response())
+}
+
+async fn report_post(State(s): State<AppState>, h: HeaderMap, Form(f): F) -> Page {
+    if !same_origin(&h) {
+        return forbidden();
+    }
+    let kind = if val(&f, "kind") == "weekly" { crate::report::Kind::Weekly } else { crate::report::Kind::Daily };
+    let to = match s.write_report(kind) {
+        Ok(p) => {
+            s.set_flash(&format!("Đã viết {p}."), false);
+            format!("/reports?path={p}")
+        }
+        Err(e) => {
+            s.set_flash(&format!("Không viết được báo cáo: {e:#}"), true);
+            "/reports".into()
+        }
+    };
+    Ok(Redirect::to(&to).into_response())
+}
+
+async fn backup_post(State(s): State<AppState>, h: HeaderMap, Form(f): F) -> Page {
+    if !same_origin(&h) {
+        return forbidden();
+    }
+    match s.backup_now() {
+        Ok(m) => s.set_flash(&m, false),
+        Err(e) => s.set_flash(&format!("Không sao lưu được: {e:#}"), true),
+    }
+    Ok(Redirect::to(&back(&f, "/reports")).into_response())
+}
+
+async fn stop_post(State(s): State<AppState>, Path(id): Path<String>, h: HeaderMap) -> Page {
+    if !same_origin(&h) {
+        return forbidden();
+    }
+    if !s.stop_run(&id) {
+        s.set_flash(&format!("{id} không còn chạy."), true);
+    }
+    Ok(Redirect::to(&format!("/runs/{id}")).into_response())
+}
+
+async fn run_page(State(s): State<AppState>, Path(id): Path<String>) -> Page {
+    match pages::run(&s, &id)? {
+        Some(r) => html(r),
+        None => not_found(&id),
+    }
+}
+
+/// Sự kiện mới của lần chạy (màn Live hỏi mỗi giây).
+async fn run_api(State(s): State<AppState>, Path(id): Path<String>, Query(q): Q) -> Response {
+    let after: usize = q.get("after").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let Some(h) = s.run_handle(&id) else {
+        return (StatusCode::NOT_FOUND, axum::Json(serde_json::json!({"done": true, "events": []}))).into_response();
+    };
+    let ev = h.events.lock().unwrap();
+    let body = serde_json::json!({
+        "done": h.done(),
+        "next": ev.len(),
+        "events": ev.iter().skip(after).collect::<Vec<_>>(),
+    });
+    ([(header::CACHE_CONTROL, "no-store")], axum::Json(body)).into_response()
+}
+
+/// Dấu vân tay của các file trong office/ (đường dẫn, cỡ, giờ sửa). Bỏ `.vo`, `.git`.
+fn fingerprint(root: &std::path::Path) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for e in walkdir::WalkDir::new(root)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_entry(|e| !matches!(e.file_name().to_str(), Some(".vo" | ".git")))
+        .flatten()
+    {
+        e.path().hash(&mut h);
+        if let Ok(m) = e.metadata() {
+            m.len().hash(&mut h);
+            m.modified().ok().hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+async fn version(State(s): State<AppState>) -> impl IntoResponse {
+    ([(header::CACHE_CONTROL, "no-store")], s.version())
+}
+async fn css() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], include_str!("../../static/app.css"))
+}
+async fn js() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../../static/app.js"))
+}

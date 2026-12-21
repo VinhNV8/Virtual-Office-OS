@@ -1,0 +1,1607 @@
+//! Dựng từng trang: lấy dữ liệu, tính sẵn chuỗi hiển thị, đổ vào template askama.
+
+use super::AppState;
+use super::data::{self, EventRow, ProjectRow, RunRow, TaskRow};
+use super::fmt::{self, esc};
+use crate::frontmatter;
+use crate::model::Level;
+use anyhow::Result;
+use askama::Template;
+use chrono::{Datelike, Duration, Local, NaiveDate};
+use std::collections::{BTreeMap, HashMap};
+
+type R = Result<askama::Result<String>>;
+
+// ---------- Khung chung ----------
+
+pub struct Nav {
+    pub active: &'static str,
+    pub office: String,
+    pub decisions: usize,
+    pub inbox_new: usize,
+    pub tasks: usize,
+    pub projects: usize,
+    pub agents: usize,
+    pub today_tok: String,
+    pub budget_tok: String,
+    pub today_pct: i64,
+    pub errors: usize,
+    pub flash_msg: String,
+    pub flash_err: bool,
+    /// Lần chạy đang diễn ra: mã RUN, mô tả
+    pub running: String,
+    pub running_label: String,
+    /// Dispatcher: `on` · `paused` · `limited` · `off` (chưa bật vòng tự chạy)
+    pub disp_state: &'static str,
+    pub disp_note: String,
+    /// Việc Dispatcher sẽ giao tiếp theo
+    pub disp_next: String,
+    pub disp_next_href: String,
+}
+
+impl Nav {
+    fn with_dispatcher(mut self, s: &AppState) -> Nav {
+        let a = s.auto();
+        self.disp_state = if !a.looping {
+            "off"
+        } else if a.paused {
+            "paused"
+        } else if a.until.is_some() {
+            "limited"
+        } else {
+            "on"
+        };
+        self.disp_note = a.last;
+        if let Some(i) = crate::dispatcher::next(&s.queue()) {
+            self.disp_next = format!("{} {} · {}", i.cmd.label(), i.target, fmt::agent_label(&i.agent));
+            self.disp_next_href = i.href();
+        }
+        self
+    }
+    fn with_flash(mut self, f: Option<super::Flash>) -> Nav {
+        if let Some(f) = f {
+            self.flash_msg = f.msg;
+            self.flash_err = f.error;
+        }
+        self
+    }
+}
+
+/// Dữ liệu dùng chung cho mọi trang (đọc 1 lần mỗi request).
+struct Ctx {
+    tasks: Vec<TaskRow>,
+    projects: Vec<ProjectRow>,
+    requests: Vec<data::RequestRow>,
+    runs_all: Vec<RunRow>,
+    agents: Vec<String>,
+    /// Phòng ban trong vo.toml (`[depts.*]`)
+    depts: Vec<String>,
+    enabled: HashMap<String, bool>,
+    daily_budget: i64,
+    today: NaiveDate,
+    indexed_at: String,
+    s: AppState,
+    c: rusqlite::Connection,
+}
+
+impl Ctx {
+    fn load(s: &AppState) -> Result<Ctx> {
+        let c = s.conn()?;
+        let cfg = s.config();
+        let mut agents: Vec<String> = cfg.as_ref().map(|c| c.agents.keys().cloned().collect()).unwrap_or_default();
+        let order = ["pm", "coder", "writer", "analyst", "engineering", "marketing", "reviewer"];
+        agents.sort_by_key(|a| (order.iter().position(|o| o == a).unwrap_or(99), a.clone()));
+        let mut depts: Vec<String> = cfg.as_ref().map(|c| c.depts.keys().cloned().collect()).unwrap_or_default();
+        let dorder = ["engineering", "marketing", "sales", "finance"];
+        depts.sort_by_key(|d| (dorder.iter().position(|o| o == d).unwrap_or(99), d.clone()));
+        Ok(Ctx {
+            depts,
+            tasks: data::tasks(&c, "")?,
+            projects: data::projects(&c)?,
+            requests: data::requests(&c)?,
+            runs_all: data::runs(&c, "")?,
+            enabled: cfg.as_ref().map(|c| c.agents.iter().map(|(k, v)| (k.clone(), v.enabled)).collect()).unwrap_or_default(),
+            daily_budget: cfg.as_ref().map(|c| c.budget.daily_tokens as i64).unwrap_or(0),
+            agents,
+            today: s.0.today.lock().unwrap().unwrap_or_else(|| Local::now().date_naive()),
+            indexed_at: data::indexed_at(&c),
+            s: s.clone(),
+            c,
+        })
+    }
+
+    fn day(&self) -> String {
+        self.today.format("%Y-%m-%d").to_string()
+    }
+
+    fn week_start(&self) -> String {
+        (self.today - Duration::days(self.today.weekday().num_days_from_monday() as i64)).format("%Y-%m-%d").to_string()
+    }
+
+    fn runs_since(&self, since: &str) -> impl Iterator<Item = &RunRow> {
+        let since = since.to_string();
+        self.runs_all.iter().filter(move |r| r.started.as_str() >= since.as_str())
+    }
+
+    fn today_tokens(&self) -> i64 {
+        let d = self.day();
+        self.runs_since(&d).map(RunRow::fresh_tokens).sum()
+    }
+
+    fn decision_count(&self) -> usize {
+        self.requests.iter().filter(|r| r.status == "awaiting_approval").count()
+            + self.tasks.iter().filter(|t| t.status == "blocked").count()
+            + self.s.error_count().min(1)
+    }
+
+    fn nav(&self, active: &'static str) -> Nav {
+        let today = self.today_tokens();
+        Nav {
+            active,
+            office: self.s.config().map(|c| c.office.name).unwrap_or_else(|| "Virtual Office".into()),
+            decisions: self.decision_count(),
+            inbox_new: self.requests.iter().filter(|r| matches!(r.status.as_str(), "new" | "planning" | "awaiting_approval")).count(),
+            tasks: self.tasks.iter().filter(|t| t.status != "cancelled").count(),
+            projects: self.projects.iter().filter(|p| p.status != "cancelled").count(),
+            agents: self.agents.len(),
+            today_tok: fmt::tok(today),
+            budget_tok: fmt::tok(self.daily_budget),
+            today_pct: fmt::pct(today, self.daily_budget),
+            errors: self.s.error_count(),
+            flash_msg: String::new(),
+            flash_err: false,
+            running: self.s.active_run().map(|r| r.spec.run_id.clone()).unwrap_or_default(),
+            running_label: self
+                .s
+                .active_run()
+                .map(|r| format!("{} {} · {}", r.spec.cmd.label(), r.spec.target, fmt::agent_label(&r.spec.agent)))
+                .unwrap_or_default(),
+            disp_state: "",
+            disp_note: String::new(),
+            disp_next: String::new(),
+            disp_next_href: String::new(),
+        }
+        .with_dispatcher(&self.s)
+        .with_flash(self.s.take_flash())
+    }
+
+    fn task(&self, id: &str) -> Option<&TaskRow> {
+        self.tasks.iter().find(|t| t.id == id)
+    }
+
+    /// Token mới đã dùng cho 1 task (hoặc REQ/dự án), và cache đọc.
+    fn used_by(&self, ids: &[&str]) -> (i64, i64) {
+        self.runs_all
+            .iter()
+            .filter(|r| ids.contains(&r.task_id.as_str()))
+            .fold((0, 0), |(a, b), r| (a + r.fresh_tokens(), b + r.cache_read_tokens))
+    }
+}
+
+pub fn file_href(path: &str) -> String {
+    format!("/file?path={}", urlencode(path))
+}
+
+fn urlencode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'/' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// Link tới đối tượng theo ID: task → trang task, P → dự án, REQ → file.
+fn ref_href(c: &Ctx, id: &str) -> String {
+    if id.starts_with("T-") {
+        format!("/tasks/{id}")
+    } else if id.starts_with("P-") {
+        format!("/projects?id={id}")
+    } else if let Some(r) = c.requests.iter().find(|r| r.id == id) {
+        file_href(&r.path)
+    } else {
+        String::new()
+    }
+}
+
+// ---------- Mảnh dùng lại ----------
+
+pub struct EventItem {
+    pub when: String,
+    pub who: String,
+    pub color: &'static str,
+    pub ref_id: String,
+    pub href: String,
+    pub msg: String,
+    pub file: String,
+    pub file_href: String,
+}
+
+fn event_items(c: &Ctx, ev: Vec<EventRow>) -> Vec<EventItem> {
+    let today = c.day();
+    ev.into_iter()
+        .map(|e| {
+            let (who, _, color) = fmt::agent(&e.actor);
+            EventItem {
+                when: if e.ts.starts_with(&today) { fmt::hhmm(&e.ts) } else { format!("{} {}", fmt::date_vn(&e.ts).get(..5).unwrap_or(""), fmt::hhmm(&e.ts)) },
+                who,
+                color,
+                href: ref_href(c, &e.ref_id),
+                ref_id: e.ref_id,
+                msg: e.message,
+                file_href: file_href(&e.path),
+                file: e.path,
+            }
+        })
+        .collect()
+}
+
+pub struct RunItem {
+    pub id: String,
+    pub href: String,
+    pub task: String,
+    pub task_href: String,
+    pub agent: String,
+    pub color: &'static str,
+    pub started: String,
+    pub dur: String,
+    pub turns: i64,
+    pub fresh: String,
+    pub cache: String,
+    pub cost: String,
+    pub exit_label: &'static str,
+    pub exit_class: &'static str,
+    pub summary: String,
+}
+
+fn run_items<'a>(c: &Ctx, runs: impl Iterator<Item = &'a RunRow>) -> Vec<RunItem> {
+    runs.map(|r| {
+        let (label, _, color) = fmt::agent(&r.agent);
+        let (el, ec) = fmt::status(&r.exit);
+        RunItem {
+            id: r.id.clone(),
+            href: format!("/runs/{}", r.id),
+            task: if r.task_id.is_empty() { "—".into() } else { r.task_id.clone() },
+            task_href: ref_href(c, &r.task_id),
+            agent: label,
+            color,
+            started: format!("{} {}", fmt::date_vn(&r.started), fmt::hhmm(&r.started)),
+            dur: fmt::dur(r.duration_ms),
+            turns: r.num_turns,
+            fresh: fmt::tok(r.fresh_tokens()),
+            cache: fmt::tok(r.cache_read_tokens),
+            cost: fmt::usd(r.cost_usd),
+            exit_label: el,
+            exit_class: ec,
+            summary: r.summary.chars().take(160).collect(),
+        }
+    })
+    .collect()
+}
+
+pub struct Section {
+    pub title: String,
+    pub html: String,
+}
+
+/// Đọc file Markdown trong office, trả các mục (trừ những mục trong `skip`).
+fn file_sections(c: &Ctx, rel: &str, skip: &[&str]) -> (Vec<Section>, String) {
+    let raw = std::fs::read_to_string(c.s.0.root.join(rel)).unwrap_or_default();
+    let body = frontmatter::parse(&raw).map(|d| d.body).unwrap_or_default();
+    let secs = fmt::split_sections(&body)
+        .into_iter()
+        .filter(|(h, _)| !skip.contains(&h.as_str()))
+        .map(|(title, md)| Section { title, html: fmt::markdown(&md) })
+        .collect();
+    (secs, raw)
+}
+
+pub struct Opt {
+    pub value: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+fn prio_opts(sel: &str) -> Vec<Opt> {
+    ["urgent", "high", "medium", "low"]
+        .iter()
+        .map(|p| Opt { value: p.to_string(), label: fmt::priority(p).0.into(), selected: *p == sel })
+        .collect()
+}
+
+// ---------- Tổng quan ----------
+
+pub struct DecisionItem {
+    pub tag: &'static str,
+    pub tag_class: &'static str,
+    pub title: String,
+    pub meta: String,
+    pub href: String,
+    pub since: String,
+}
+
+fn decision_items(c: &Ctx) -> Vec<DecisionItem> {
+    let mut v = vec![];
+    for r in c.requests.iter().filter(|r| r.status == "awaiting_approval") {
+        let tasks = r.project_id.as_str();
+        let n = c.tasks.iter().filter(|t| t.project_id == tasks).count();
+        v.push(DecisionItem {
+            tag: "Duyệt kế hoạch",
+            tag_class: "st-doing",
+            title: format!("{} · {}", r.id, r.title),
+            meta: if r.project_id.is_empty() { "PM đã lập kế hoạch".into() } else { format!("PM đề xuất {} ({n} task)", r.project_id) },
+            href: format!("/decisions#{}", r.id),
+            since: format!("cập nhật {}", r.updated.get(..16).map(fmt::hhmm).unwrap_or_default()),
+        });
+    }
+    for t in c.tasks.iter().filter(|t| t.status == "blocked") {
+        v.push(DecisionItem {
+            tag: "Task bị chặn",
+            tag_class: "st-blocked",
+            title: format!("{} · {}", t.id, t.title),
+            meta: format!("{}: {}", fmt::agent_label(&t.owner), t.blocked_reason),
+            href: format!("/tasks/{}", t.id),
+            since: String::new(),
+        });
+    }
+    let errors = c.s.error_count();
+    if errors > 0 {
+        v.push(DecisionItem {
+            tag: "Lỗi dữ liệu",
+            tag_class: "st-blocked",
+            title: format!("{errors} lỗi trong file office/"),
+            meta: "Hệ thống không chạy task có file lỗi. Xem chi tiết để sửa".into(),
+            href: "/decisions".into(),
+            since: String::new(),
+        });
+    }
+    v
+}
+
+pub struct ProjectProgress {
+    pub id: String,
+    pub title: String,
+    pub done: usize,
+    pub total: usize,
+    pub pct: i64,
+    pub status_label: &'static str,
+    pub status_class: &'static str,
+    pub lead: String,
+    pub due: String,
+    pub late: bool,
+    pub selected: bool,
+}
+
+fn project_progress(c: &Ctx, p: &ProjectRow) -> ProjectProgress {
+    let ts: Vec<&TaskRow> = c.tasks.iter().filter(|t| t.project_id == p.id && t.status != "cancelled").collect();
+    let done = ts.iter().filter(|t| t.status == "done").count();
+    let mut owners: Vec<String> = ts.iter().map(|t| fmt::agent_label(&t.owner)).collect();
+    owners.sort();
+    owners.dedup();
+    let (sl, sc) = fmt::status(&p.status);
+    let late = !p.deadline.is_empty() && p.status != "done" && p.deadline < c.day();
+    ProjectProgress {
+        id: p.id.clone(),
+        title: p.title.clone(),
+        done,
+        total: ts.len(),
+        pct: fmt::pct(done as i64, ts.len() as i64),
+        status_label: sl,
+        status_class: sc,
+        lead: if owners.is_empty() { "PM".into() } else { format!("PM · {}", owners.join(", ")) },
+        due: if p.deadline.is_empty() { "Không đặt hạn".into() } else if late { format!("Hạn {} · trễ hạn", fmt::date_vn(&p.deadline)) } else { format!("Hạn {}", fmt::date_vn(&p.deadline)) },
+        late,
+        selected: false,
+    }
+}
+
+pub struct QueueItem {
+    pub id: String,
+    pub title: String,
+    pub agent: String,
+}
+
+/// 1 dòng hàng đợi Dispatcher trên Tổng quan (G6.9).
+pub struct DispItem {
+    pub n: usize,
+    pub target: String,
+    pub href: String,
+    pub title: String,
+    pub cmd: &'static str,
+    pub agent: String,
+    pub prio_label: String,
+    pub prio_class: String,
+    pub wait: String,
+}
+
+pub struct AgentLine {
+    pub name: String,
+    pub label: String,
+    pub ini: String,
+    pub color: &'static str,
+    pub now: String,
+    pub state: &'static str,
+    pub dot: &'static str,
+    pub week_tok: String,
+    pub selected: bool,
+}
+
+fn agent_line(c: &Ctx, name: &str) -> AgentLine {
+    let (label, ini, color) = fmt::agent(name);
+    let enabled = c.enabled.get(name).copied().unwrap_or(false);
+    let doing = c.tasks.iter().find(|t| t.owner == name && t.status == "doing");
+    let review_own = c.tasks.iter().find(|t| t.owner == name && t.status == "review");
+    let review_all = c.tasks.iter().filter(|t| t.status == "review").count();
+    let (now, state, dot) = if !enabled {
+        ("Đã tắt".to_string(), "Tắt", "dot-off")
+    } else if let Some(t) = doing {
+        (format!("Đang làm {} · {}", t.id, t.title), "Đang làm", "dot-doing")
+    } else if name == "reviewer" && review_all > 0 {
+        (format!("{review_all} task chờ review"), "Có việc", "dot-wait")
+    } else if let Some(t) = review_own {
+        (format!("Chờ · {} đang chờ review", t.id), "Chờ", "dot-wait")
+    } else {
+        let last = c.runs_all.iter().find(|r| r.agent == name);
+        (
+            match last {
+                Some(r) => format!("Rảnh · lần chạy cuối {} {}", fmt::date_vn(&r.started), fmt::hhmm(&r.started)),
+                None => "Rảnh · chưa chạy lần nào".into(),
+            },
+            "Rảnh",
+            "dot-idle",
+        )
+    };
+    let week = c.week_start();
+    AgentLine {
+        name: name.into(),
+        label,
+        ini,
+        color,
+        now,
+        state,
+        dot,
+        week_tok: fmt::tok(c.runs_since(&week).filter(|r| r.agent == name).map(RunRow::fresh_tokens).sum()),
+        selected: false,
+    }
+}
+
+#[derive(Template)]
+#[template(path = "dashboard.html")]
+struct DashboardPage {
+    nav: Nav,
+    date_line: String,
+    summary: String,
+    decisions: Vec<DecisionItem>,
+    doing: Vec<QueueItem>,
+    review: usize,
+    blocked: usize,
+    blocked_hint: String,
+    done_week: usize,
+    today_tok: String,
+    budget_tok: String,
+    today_pct: i64,
+    cache_today: String,
+    projects: Vec<ProjectProgress>,
+    queue: Vec<DispItem>,
+    queue_more: usize,
+    agents: Vec<AgentLine>,
+    events: Vec<EventItem>,
+}
+
+fn queue_items<'a>(ts: impl Iterator<Item = &'a TaskRow>) -> Vec<QueueItem> {
+    ts.map(|t| QueueItem { id: t.id.clone(), title: t.title.clone(), agent: fmt::agent_label(&t.owner) }).collect()
+}
+
+/// Hàng đợi đúng thứ tự Dispatcher sẽ chạy (`dispatcher::queue`), kèm lý do việc nào đang chờ.
+fn disp_items(s: &AppState) -> Vec<DispItem> {
+    s.queue()
+        .into_iter()
+        .enumerate()
+        .map(|(i, q)| {
+            let (pl, pc) = fmt::priority(q.priority.as_str());
+            DispItem {
+                n: i + 1,
+                href: q.href(),
+                title: q.title.clone(),
+                cmd: q.cmd.label(),
+                agent: fmt::agent_label(&q.agent),
+                prio_label: pl.to_string(),
+                prio_class: pc.to_string(),
+                wait: q.wait.clone().unwrap_or_default(),
+                target: q.target,
+            }
+        })
+        .collect()
+}
+
+pub fn dashboard(s: &AppState) -> R {
+    let c = Ctx::load(s)?;
+    let decisions = decision_items(&c);
+    let active = c.projects.iter().filter(|p| p.status == "active").count();
+    let working = c.tasks.iter().filter(|t| t.status == "doing").count();
+    let blocked: Vec<&TaskRow> = c.tasks.iter().filter(|t| t.status == "blocked").collect();
+    let week = c.week_start();
+    let done_week = c
+        .tasks
+        .iter()
+        .filter(|t| t.status == "done")
+        .filter(|t| {
+            data::events(&c.c, &[t.id.as_str()], 1).ok().and_then(|e| e.into_iter().next()).is_some_and(|e| e.ts >= week)
+        })
+        .count();
+    let today = c.today_tokens();
+    let d = c.day();
+    let page = DashboardPage {
+        date_line: format!(
+            "{}, {} · cập nhật {}",
+            fmt::weekday_vn(c.today),
+            c.today.format("%d/%m/%Y"),
+            fmt::hhmm(&c.indexed_at)
+        ),
+        summary: format!("{active} dự án đang chạy · {working} task đang làm · {} việc cần bạn quyết định", decisions.len()),
+        doing: queue_items(c.tasks.iter().filter(|t| t.status == "doing")),
+        review: c.tasks.iter().filter(|t| t.status == "review").count(),
+        blocked: blocked.len(),
+        blocked_hint: blocked.first().map(|t| format!("{} · {}", t.id, t.blocked_reason)).unwrap_or_else(|| "Không có task nào bị chặn".into()),
+        done_week,
+        today_tok: fmt::tok(today),
+        budget_tok: fmt::tok(c.daily_budget),
+        today_pct: fmt::pct(today, c.daily_budget),
+        cache_today: fmt::tok(c.runs_since(&d).map(|r| r.cache_read_tokens).sum()),
+        projects: {
+            // Dự án đang chạy / chờ duyệt trước, rồi dự án mới nhất; tối đa 5
+            let mut ps: Vec<&ProjectRow> = c.projects.iter().filter(|p| p.status != "cancelled").collect();
+            ps.sort_by_key(|p| (!matches!(p.status.as_str(), "active" | "proposed"), std::cmp::Reverse(p.id.clone())));
+            ps.into_iter().take(5).map(|p| project_progress(&c, p)).collect()
+        },
+        queue: {
+            let mut q = disp_items(s);
+            q.truncate(10);
+            q
+        },
+        queue_more: s.queue().len().saturating_sub(10),
+        agents: c.agents.iter().map(|a| agent_line(&c, a)).collect(),
+        events: event_items(&c, data::events(&c.c, &[], 10)?),
+        decisions,
+        nav: c.nav("dashboard"),
+    };
+    Ok(page.render())
+}
+
+// ---------- Bảng công việc ----------
+
+pub struct Card {
+    pub id: String,
+    pub title: String,
+    pub project: String,
+    pub owner: String,
+    /// Tên phòng ban hiển thị (rỗng nếu task không ghi `dept`)
+    pub dept: String,
+    pub color: &'static str,
+    pub pr_label: &'static str,
+    pub pr_class: &'static str,
+    pub criteria: String,
+    pub attempts: i64,
+    pub blocked_reason: String,
+}
+
+pub struct Column {
+    pub label: &'static str,
+    pub class: &'static str,
+    pub cards: Vec<Card>,
+}
+
+#[derive(Template)]
+#[template(path = "board.html")]
+struct BoardPage {
+    nav: Nav,
+    projects: Vec<Opt>,
+    owners: Vec<Opt>,
+    depts: Vec<Opt>,
+    columns: Vec<Column>,
+    shown: usize,
+    filtered: bool,
+}
+
+pub fn board(s: &AppState, project: Option<&str>, owner: Option<&str>, dept: Option<&str>) -> R {
+    let c = Ctx::load(s)?;
+    let project = project.filter(|p| !p.is_empty());
+    let owner = owner.filter(|p| !p.is_empty());
+    let dept = dept.filter(|p| !p.is_empty());
+    let keep = |t: &&TaskRow| {
+        project.is_none_or(|p| t.project_id == p) && owner.is_none_or(|o| t.owner == o) && dept.is_none_or(|d| t.dept == d)
+    };
+    let mut columns = vec![];
+    let mut shown = 0;
+    for st in ["todo", "doing", "review", "done", "blocked"] {
+        let (label, class) = fmt::status(st);
+        let mut ts: Vec<&TaskRow> = c.tasks.iter().filter(|t| t.status == st).filter(keep).collect();
+        ts.sort_by(|a, b| (fmt::priority_rank(&a.priority), &a.id).cmp(&(fmt::priority_rank(&b.priority), &b.id)));
+        shown += ts.len();
+        columns.push(Column {
+            label,
+            class,
+            cards: ts
+                .into_iter()
+                .map(|t| {
+                    let (owner, _, color) = fmt::agent(&t.owner);
+                    let (pl, pc) = fmt::priority(&t.priority);
+                    Card {
+                        id: t.id.clone(),
+                        title: t.title.clone(),
+                        project: t.project_id.clone(),
+                        owner,
+                        dept: fmt::dept_label(&t.dept),
+                        color,
+                        pr_label: pl,
+                        pr_class: pc,
+                        criteria: if t.criteria_total > 0 { format!("{}/{}", t.criteria_done, t.criteria_total) } else { String::new() },
+                        attempts: t.attempts,
+                        blocked_reason: t.blocked_reason.clone(),
+                    }
+                })
+                .collect(),
+        });
+    }
+    let page = BoardPage {
+        projects: c.projects.iter().map(|p| Opt { value: p.id.clone(), label: format!("{} · {}", p.id, p.title), selected: project == Some(p.id.as_str()) }).collect(),
+        owners: c.agents.iter().map(|a| Opt { value: a.clone(), label: fmt::agent_label(a), selected: owner == Some(a.as_str()) }).collect(),
+        depts: c.depts.iter().map(|d| Opt { value: d.clone(), label: fmt::dept_label(d), selected: dept == Some(d.as_str()) }).collect(),
+        columns,
+        shown,
+        filtered: project.is_some() || owner.is_some() || dept.is_some(),
+        nav: c.nav("board"),
+    };
+    Ok(page.render())
+}
+
+// ---------- Chi tiết task ----------
+
+pub struct DepItem {
+    pub id: String,
+    pub title: String,
+    pub status_label: &'static str,
+    pub status_class: &'static str,
+}
+
+pub struct FileLink {
+    pub path: String,
+    pub href: String,
+    pub exists: bool,
+}
+
+#[derive(Template)]
+#[template(path = "task.html")]
+struct TaskPage {
+    nav: Nav,
+    id: String,
+    title: String,
+    project_id: String,
+    project_title: String,
+    status_label: &'static str,
+    status_class: &'static str,
+    pr_label: &'static str,
+    pr_class: &'static str,
+    owner: String,
+    owner_color: &'static str,
+    /// Mã phòng ban (để lọc Board) và tên hiển thị. Rỗng nếu task không ghi `dept`
+    dept: String,
+    dept_label: String,
+    attempts: i64,
+    created: String,
+    deadline: String,
+    blocked_reason: String,
+    criteria: String,
+    path: String,
+    path_href: String,
+    tab: String,
+    sections: Vec<Section>,
+    outputs: Vec<FileLink>,
+    events: Vec<EventItem>,
+    runs: Vec<RunItem>,
+    raw: String,
+    deps: Vec<DepItem>,
+    dependents: Vec<DepItem>,
+    used: String,
+    cache: String,
+    budget: String,
+    used_pct: i64,
+    over: bool,
+    // G4: điều hành
+    status: String,
+    locked: bool,
+    closed: bool,
+    prio_opts: Vec<Opt>,
+    deadline_raw: String,
+    unblock: BlockedCard,
+    criteria_open: i64,
+    // G5: chạy agent
+    run_label: String,
+    run_note: String,
+    active_run: String,
+}
+
+fn dep_item(c: &Ctx, id: &str) -> DepItem {
+    match c.task(id) {
+        Some(t) => {
+            let (l, cl) = fmt::status(&t.status);
+            DepItem { id: id.into(), title: t.title.clone(), status_label: l, status_class: cl }
+        }
+        None => DepItem { id: id.into(), title: "không tồn tại".into(), status_label: "Lỗi", status_class: "st-blocked" },
+    }
+}
+
+/// Nút chạy agent trên trang task: (nhãn nút, ghi chú/lý do không chạy được, mã RUN đang chạy trên task này).
+fn run_button(c: &Ctx, t: &TaskRow) -> (String, String, String) {
+    if let Some(r) = c.s.active_run() {
+        return if r.spec.target == t.id {
+            (String::new(), String::new(), r.spec.run_id.clone())
+        } else {
+            (String::new(), format!("Đang chạy {} cho {}. Mỗi lúc chỉ chạy 1 việc.", r.spec.run_id, r.spec.target), String::new())
+        };
+    }
+    let who = fmt::agent_label(&t.owner);
+    match t.status.as_str() {
+        "todo" => {
+            let open: Vec<&str> = t.depends_on.iter().filter(|d| c.task(d).is_none_or(|x| x.status != "done")).map(String::as_str).collect();
+            let active = c.projects.iter().any(|p| p.id == t.project_id && p.status == "active");
+            if !open.is_empty() {
+                (String::new(), format!("Chờ {} xong mới chạy được.", open.join(", ")), String::new())
+            } else if !active {
+                (String::new(), format!("Dự án {} chưa được duyệt.", t.project_id), String::new())
+            } else {
+                (format!("▶ Giao {who} làm"), format!("Chạy /work {} bằng Claude. Task chuyển sang Đang làm.", t.id), String::new())
+            }
+        }
+        "doing" => ("▶ Chạy lại".into(), "Task đang Đang làm nhưng không có lần chạy nào (máy tắt giữa chừng?).".into(), String::new()),
+        "review" => ("▶ Giao Reviewer kiểm duyệt".into(), format!("Chạy /review {} bằng Claude.", t.id), String::new()),
+        _ => (String::new(), String::new(), String::new()),
+    }
+}
+
+pub fn task(s: &AppState, id: &str, tab: &str) -> Result<Option<askama::Result<String>>> {
+    let c = Ctx::load(s)?;
+    let Some(t) = c.task(id) else { return Ok(None) };
+    let (sections, raw) = file_sections(&c, &t.path, &["Log"]);
+    let project_dir = t.path.split("/tasks/").next().unwrap_or("").to_string();
+    // Mục Output: mỗi dòng "- đường/dẫn" là 1 file đầu ra (tính từ office/ hoặc từ thư mục dự án)
+    let outputs = raw
+        .replace("\r\n", "\n")
+        .split("\n## Output")
+        .nth(1)
+        .map(|rest| rest.split("\n## ").next().unwrap_or("").to_string())
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("- "))
+        .map(|l| l.trim().trim_matches('`').split_whitespace().next().unwrap_or("").to_string())
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let full = if c.s.0.root.join(&p).exists() { p.clone() } else { format!("{project_dir}/{p}") };
+            let exists = c.s.0.root.join(&full).is_file();
+            FileLink { href: file_href(&full), path: full, exists }
+        })
+        .collect();
+    let (used, cache) = c.used_by(&[id]);
+    let run_btn = run_button(&c, t);
+    let (sl, sc) = fmt::status(&t.status);
+    let (pl, pc) = fmt::priority(&t.priority);
+    let (owner, _, owner_color) = fmt::agent(&t.owner);
+    let page = TaskPage {
+        id: t.id.clone(),
+        title: t.title.clone(),
+        project_title: c.projects.iter().find(|p| p.id == t.project_id).map(|p| p.title.clone()).unwrap_or_default(),
+        project_id: t.project_id.clone(),
+        status_label: sl,
+        status_class: sc,
+        pr_label: pl,
+        pr_class: pc,
+        owner,
+        owner_color,
+        dept: t.dept.clone(),
+        dept_label: fmt::dept_label(&t.dept),
+        attempts: t.attempts,
+        created: fmt::date_vn(&t.created),
+        deadline: if t.deadline.is_empty() { "Không đặt".into() } else { fmt::date_vn(&t.deadline) },
+        blocked_reason: t.blocked_reason.clone(),
+        criteria: format!("{}/{}", t.criteria_done, t.criteria_total),
+        path_href: file_href(&t.path),
+        path: t.path.clone(),
+        tab: if ["overview", "log", "raw"].contains(&tab) { tab.into() } else { "overview".into() },
+        sections,
+        outputs,
+        events: event_items(&c, data::events(&c.c, &[id], 500)?),
+        runs: run_items(&c, c.runs_all.iter().filter(|r| r.task_id == id)),
+        raw,
+        deps: t.depends_on.iter().map(|d| dep_item(&c, d)).collect(),
+        dependents: c.tasks.iter().filter(|x| x.depends_on.iter().any(|d| d == id)).map(|x| dep_item(&c, &x.id)).collect(),
+        used: fmt::tok(used),
+        cache: fmt::tok(cache),
+        budget: fmt::tok(t.budget_tokens),
+        used_pct: fmt::pct(used, t.budget_tokens),
+        over: used > t.budget_tokens && t.budget_tokens > 0,
+        status: t.status.clone(),
+        locked: t.status == "doing",
+        closed: matches!(t.status.as_str(), "done" | "cancelled"),
+        prio_opts: prio_opts(&t.priority),
+        deadline_raw: t.deadline.clone(),
+        criteria_open: t.criteria_total - t.criteria_done,
+        run_label: run_btn.0,
+        run_note: run_btn.1,
+        active_run: run_btn.2,
+        unblock: blocked_card(t, c.s.config().map(|c| c.dispatcher.max_attempts).unwrap_or(2), format!("/tasks/{id}")),
+        nav: c.nav("board"),
+    };
+    Ok(Some(page.render()))
+}
+
+// ---------- Dự án ----------
+
+pub struct MixSeg {
+    pub label: &'static str,
+    pub class: &'static str,
+    pub count: usize,
+    pub pct: i64,
+}
+
+pub struct TaskLine {
+    pub id: String,
+    pub title: String,
+    pub owner: String,
+    pub color: &'static str,
+    pub status_label: &'static str,
+    pub status_class: &'static str,
+    pub tok: String,
+}
+
+pub struct ProjectDetail {
+    pub p: ProjectProgress,
+    pub goal: String,
+    pub request_id: String,
+    pub request_href: String,
+    pub used: String,
+    pub budget: String,
+    pub used_pct: i64,
+    pub mix: Vec<MixSeg>,
+    pub tasks: Vec<TaskLine>,
+    pub sections: Vec<Section>,
+    pub events: Vec<EventItem>,
+    pub path_href: String,
+}
+
+#[derive(Template)]
+#[template(path = "projects.html")]
+struct ProjectsPage {
+    nav: Nav,
+    list: Vec<ProjectProgress>,
+    cur: Option<ProjectDetail>,
+}
+
+pub fn projects(s: &AppState, id: Option<&str>) -> R {
+    let c = Ctx::load(s)?;
+    let pick = id
+        .and_then(|id| c.projects.iter().find(|p| p.id == id))
+        .or_else(|| c.projects.iter().find(|p| p.status == "active"))
+        .or_else(|| c.projects.last());
+    let cur = pick.map(|p| {
+        let ts: Vec<&TaskRow> = c.tasks.iter().filter(|t| t.project_id == p.id).collect();
+        let mut ids: Vec<&str> = ts.iter().map(|t| t.id.as_str()).collect();
+        ids.push(&p.id);
+        ids.push(&p.request_id);
+        let (used, _) = c.used_by(&ids);
+        let total = ts.iter().filter(|t| t.status != "cancelled").count();
+        let mix = ["done", "review", "doing", "todo", "blocked"]
+            .iter()
+            .map(|st| {
+                let n = ts.iter().filter(|t| t.status == *st).count();
+                let (l, cl) = fmt::status(st);
+                MixSeg { label: l, class: cl, count: n, pct: fmt::pct(n as i64, total as i64) }
+            })
+            .filter(|m| m.count > 0)
+            .collect();
+        let (sections, _) = file_sections(&c, &p.path, &["Log"]);
+        ProjectDetail {
+            p: project_progress(&c, p),
+            goal: p.goal.clone(),
+            request_href: ref_href(&c, &p.request_id),
+            request_id: p.request_id.clone(),
+            used: fmt::tok(used),
+            budget: fmt::tok(p.budget_tokens),
+            used_pct: fmt::pct(used, p.budget_tokens),
+            mix,
+            tasks: ts
+                .iter()
+                .map(|t| {
+                    let (owner, _, color) = fmt::agent(&t.owner);
+                    let (l, cl) = fmt::status(&t.status);
+                    TaskLine { id: t.id.clone(), title: t.title.clone(), owner, color, status_label: l, status_class: cl, tok: fmt::tok(c.used_by(&[t.id.as_str()]).0) }
+                })
+                .collect(),
+            sections,
+            events: event_items(&c, data::events(&c.c, &[p.id.as_str(), p.request_id.as_str()], 50).unwrap_or_default()),
+            path_href: file_href(&p.path),
+        }
+    });
+    let list = c
+        .projects
+        .iter()
+        .rev()
+        .map(|p| ProjectProgress { selected: pick.is_some_and(|x| x.id == p.id), ..project_progress(&c, p) })
+        .collect();
+    Ok(ProjectsPage { list, cur, nav: c.nav("projects") }.render())
+}
+
+// ---------- Nhân viên AI ----------
+
+pub struct StatusCount {
+    pub label: &'static str,
+    pub class: &'static str,
+    pub count: usize,
+}
+
+pub struct AgentDetail {
+    pub a: AgentLine,
+    pub enabled: bool,
+    pub weekly: String,
+    pub week_used: String,
+    pub week_pct: i64,
+    pub tools: Vec<String>,
+    pub write: Vec<String>,
+    pub counts: Vec<StatusCount>,
+    pub owned: usize,
+    pub returned: usize,
+    pub runs_count: usize,
+    pub avg_tok: String,
+    pub avg_dur: String,
+    pub runs: Vec<RunItem>,
+    pub prompt_html: String,
+    pub prompt_path: String,
+    pub prompt_href: String,
+}
+
+#[derive(Template)]
+#[template(path = "agents.html")]
+struct AgentsPage {
+    nav: Nav,
+    list: Vec<AgentLine>,
+    cur: Option<AgentDetail>,
+}
+
+pub fn agents(s: &AppState, name: Option<&str>) -> R {
+    let c = Ctx::load(s)?;
+    let pick = name.filter(|n| c.agents.iter().any(|a| a == n)).or(c.agents.first().map(String::as_str)).map(String::from);
+    let cfg = s.config();
+    let cur = pick.as_deref().map(|name| {
+        let ac = cfg.as_ref().and_then(|c| c.agents.get(name));
+        let owned: Vec<&TaskRow> = c.tasks.iter().filter(|t| t.owner == name).collect();
+        let runs: Vec<&RunRow> = c.runs_all.iter().filter(|r| r.agent == name).collect();
+        let week = c.week_start();
+        let week_used: i64 = runs.iter().filter(|r| r.started.as_str() >= week.as_str()).map(|r| r.fresh_tokens()).sum();
+        let weekly = ac.map(|a| a.weekly_tokens as i64).unwrap_or(0);
+        let n = runs.len() as i64;
+        let prompt_path = crate::store::role_file(name);
+        let prompt = std::fs::read_to_string(c.s.0.root.join(&prompt_path)).unwrap_or_else(|_| format!("(không có file `{prompt_path}`)"));
+        AgentDetail {
+            a: agent_line(&c, name),
+            enabled: ac.is_some_and(|a| a.enabled),
+            weekly: fmt::tok(weekly),
+            week_used: fmt::tok(week_used),
+            week_pct: fmt::pct(week_used, weekly),
+            tools: ac.map(|a| a.allowed_tools.clone()).unwrap_or_default(),
+            write: ac.map(|a| a.write.clone()).unwrap_or_default(),
+            counts: ["todo", "doing", "review", "done", "blocked"]
+                .iter()
+                .map(|st| {
+                    let (l, cl) = fmt::status(st);
+                    StatusCount { label: l, class: cl, count: owned.iter().filter(|t| t.status == *st).count() }
+                })
+                .collect(),
+            owned: owned.len(),
+            returned: owned.iter().filter(|t| t.attempts > 0).count(),
+            runs_count: runs.len(),
+            avg_tok: if n > 0 { fmt::tok(runs.iter().map(|r| r.fresh_tokens()).sum::<i64>() / n) } else { "—".into() },
+            avg_dur: if n > 0 { fmt::dur(runs.iter().map(|r| r.duration_ms).sum::<i64>() / n) } else { "—".into() },
+            runs: run_items(&c, runs.into_iter().take(10)),
+            prompt_html: fmt::markdown(&frontmatter::normalize(&prompt)),
+            prompt_href: file_href(&prompt_path),
+            prompt_path,
+        }
+    });
+    let list = c.agents.iter().map(|a| AgentLine { selected: pick.as_deref() == Some(a.as_str()), ..agent_line(&c, a) }).collect();
+    Ok(AgentsPage { list, cur, nav: c.nav("agents") }.render())
+}
+
+// ---------- Runs & Token ----------
+
+pub struct Legend {
+    pub label: String,
+    pub color: &'static str,
+}
+
+pub struct Share {
+    pub label: String,
+    pub href: String,
+    pub tok: String,
+    pub pct: i64,
+}
+
+#[derive(Template)]
+#[template(path = "runs.html")]
+struct RunsPage {
+    nav: Nav,
+    ranges: Vec<Opt>,
+    days: i64,
+    n_runs: usize,
+    fresh: String,
+    cache: String,
+    cost: String,
+    avg_dur: String,
+    chart: String,
+    legend: Vec<Legend>,
+    shares: Vec<Share>,
+    runs: Vec<RunItem>,
+}
+
+pub fn runs(s: &AppState, days: i64) -> R {
+    let c = Ctx::load(s)?;
+    let start = c.today - Duration::days(days - 1);
+    let since = start.format("%Y-%m-%d").to_string();
+    let rs: Vec<&RunRow> = c.runs_since(&since).collect();
+    let n = rs.len() as i64;
+
+    // Biểu đồ: token mới mỗi ngày, xếp chồng theo agent
+    let mut agents: Vec<String> = rs.iter().map(|r| r.agent.clone()).collect();
+    agents.sort_by_key(|a| (c.agents.iter().position(|x| x == a).unwrap_or(99), a.clone()));
+    agents.dedup();
+    let mut per_day: BTreeMap<String, HashMap<String, i64>> = BTreeMap::new();
+    for i in 0..days {
+        per_day.insert((start + Duration::days(i)).format("%Y-%m-%d").to_string(), HashMap::new());
+    }
+    for r in &rs {
+        if let Some(d) = per_day.get_mut(r.day()) {
+            *d.entry(r.agent.clone()).or_default() += r.fresh_tokens();
+        }
+    }
+    let chart = bar_chart(&per_day, &agents);
+
+    // Phân bổ theo dự án
+    let total: i64 = rs.iter().map(|r| r.fresh_tokens()).sum();
+    let mut by: BTreeMap<String, i64> = BTreeMap::new();
+    for r in &rs {
+        let key = if let Some(t) = c.task(&r.task_id) {
+            t.project_id.clone()
+        } else if r.task_id.starts_with("P-") {
+            r.task_id.clone()
+        } else if let Some(q) = c.requests.iter().find(|q| q.id == r.task_id) {
+            q.project_id.clone()
+        } else {
+            String::new()
+        };
+        *by.entry(key).or_default() += r.fresh_tokens();
+    }
+    let mut shares: Vec<Share> = by
+        .into_iter()
+        .map(|(k, v)| Share {
+            label: if k.is_empty() {
+                "Khác (báo cáo, chạy không gắn task)".into()
+            } else {
+                format!("{k} · {}", c.projects.iter().find(|p| p.id == k).map(|p| p.title.as_str()).unwrap_or(""))
+            },
+            href: if k.is_empty() { String::new() } else { format!("/projects?id={k}") },
+            tok: fmt::tok(v),
+            pct: fmt::pct(v, total),
+        })
+        .collect();
+    shares.sort_by_key(|s| -s.pct);
+
+    let page = RunsPage {
+        ranges: [7, 30, 90].iter().map(|d| Opt { value: d.to_string(), label: format!("{d} ngày"), selected: *d == days }).collect(),
+        days,
+        n_runs: rs.len(),
+        fresh: fmt::tok(total),
+        cache: fmt::tok(rs.iter().map(|r| r.cache_read_tokens).sum()),
+        cost: fmt::usd(rs.iter().map(|r| r.cost_usd).sum()),
+        avg_dur: if n > 0 { fmt::dur(rs.iter().map(|r| r.duration_ms).sum::<i64>() / n) } else { "—".into() },
+        chart,
+        legend: agents
+            .iter()
+            .map(|a| {
+                let (label, _, color) = fmt::agent(a);
+                Legend { label: if a.is_empty() { "Không gắn agent".into() } else { label }, color }
+            })
+            .collect(),
+        shares,
+        runs: run_items(&c, rs.into_iter()),
+        nav: c.nav("runs"),
+    };
+    Ok(page.render())
+}
+
+/// Biểu đồ cột xếp chồng bằng SVG, dựng sẵn ở server.
+fn bar_chart(per_day: &BTreeMap<String, HashMap<String, i64>>, agents: &[String]) -> String {
+    let (w, h, left, bottom, top) = (720.0_f64, 220.0_f64, 48.0, 24.0, 8.0);
+    let max = per_day.values().map(|m| m.values().sum::<i64>()).max().unwrap_or(0).max(1);
+    let step = nice_step(max);
+    let ymax = (((max as f64) / step as f64).ceil() as i64).max(1) * step;
+    let ph = h - bottom - top;
+    let n = per_day.len().max(1) as f64;
+    let slot = (w - left) / n;
+    let bw = (slot * 0.6).min(36.0);
+    let mut svg = format!(r#"<svg viewBox="0 0 {w} {h}" role="img" aria-label="Token mỗi ngày theo nhân viên" class="chart">"#);
+    for i in 0..=4 {
+        let v = ymax * i / 4;
+        let y = top + ph - ph * (v as f64) / (ymax as f64);
+        svg += &format!(r##"<line x1="{left}" x2="{w}" y1="{y:.1}" y2="{y:.1}" stroke="#EAECF0"/><text x="{:.1}" y="{:.1}" text-anchor="end" class="ax">{}</text>"##, left - 6.0, y + 4.0, fmt::tok(v));
+    }
+    let every = if n > 31.0 { 10 } else if n > 8.0 { 5 } else { 1 };
+    for (i, (day, m)) in per_day.iter().enumerate() {
+        let x = left + slot * i as f64 + (slot - bw) / 2.0;
+        let mut y = top + ph;
+        for a in agents {
+            let v = m.get(a).copied().unwrap_or(0);
+            if v == 0 {
+                continue;
+            }
+            let bh = ph * v as f64 / ymax as f64;
+            y -= bh;
+            let (label, _, color) = fmt::agent(a);
+            svg += &format!(
+                r#"<rect x="{x:.1}" y="{y:.1}" width="{bw:.1}" height="{bh:.1}" fill="{color}"><title>{} · {}: {} token</title></rect>"#,
+                fmt::date_vn(day),
+                esc(&label),
+                fmt::tok(v)
+            );
+        }
+        if i % every == 0 || i + 1 == per_day.len() {
+            svg += &format!(r#"<text x="{:.1}" y="{:.1}" text-anchor="middle" class="ax">{}</text>"#, x + bw / 2.0, h - 6.0, fmt::date_vn(day).get(..5).unwrap_or(""));
+        }
+    }
+    svg + "</svg>"
+}
+
+fn nice_step(max: i64) -> i64 {
+    let raw = (max as f64 / 4.0).max(1.0);
+    let mag = 10f64.powf(raw.log10().floor());
+    let r = raw / mag;
+    let nice = if r <= 1.0 { 1.0 } else if r <= 2.0 { 2.0 } else if r <= 5.0 { 5.0 } else { 10.0 };
+    (nice * mag) as i64
+}
+
+// ---------- Yêu cầu, Cần duyệt ----------
+
+pub struct ReqItem {
+    pub id: String,
+    pub title: String,
+    pub status_label: &'static str,
+    pub status_class: &'static str,
+    pub pr_label: &'static str,
+    pub pr_class: &'static str,
+    pub created: String,
+    pub project: String,
+    pub href: String,
+    pub can_plan: bool,
+}
+
+#[derive(Template)]
+#[template(path = "inbox.html")]
+struct InboxPage {
+    nav: Nav,
+    reqs: Vec<ReqItem>,
+    /// Mã RUN đang chạy (rỗng = rảnh)
+    busy: String,
+}
+
+pub fn inbox(s: &AppState) -> R {
+    let c = Ctx::load(s)?;
+    let reqs = c
+        .requests
+        .iter()
+        .map(|r| {
+            let (sl, sc) = fmt::status(&r.status);
+            let (pl, pc) = fmt::priority(&r.priority);
+            ReqItem {
+                id: r.id.clone(),
+                title: r.title.clone(),
+                status_label: sl,
+                status_class: sc,
+                pr_label: pl,
+                pr_class: pc,
+                created: fmt::date_vn(&r.created),
+                project: r.project_id.clone(),
+                href: file_href(&r.path),
+                can_plan: matches!(r.status.as_str(), "new" | "planning"),
+            }
+        })
+        .collect();
+    let busy = s.active_run().map(|r| r.spec.run_id.clone()).unwrap_or_default();
+    Ok(InboxPage { reqs, busy, nav: c.nav("inbox") }.render())
+}
+
+pub struct IssueItem {
+    pub loc: String,
+    pub href: String,
+    pub error: bool,
+    pub msg: String,
+}
+
+pub struct PlanTask {
+    pub id: String,
+    pub title: String,
+    pub owner: String,
+    pub owner_color: &'static str,
+    pub deps: String,
+    pub budget: String,
+}
+
+/// Kế hoạch PM chờ CEO duyệt (REQ `awaiting_approval`).
+pub struct PlanCard {
+    pub req_id: String,
+    pub req_title: String,
+    pub req_href: String,
+    pub pr_label: &'static str,
+    pub pr_class: &'static str,
+    pub project_id: String,
+    pub project_title: String,
+    pub project_href: String,
+    pub goal: String,
+    pub budget: String,
+    pub deadline: String,
+    pub tasks: Vec<PlanTask>,
+}
+
+/// Task bị chặn chờ CEO gỡ.
+pub struct BlockedCard {
+    pub id: String,
+    pub title: String,
+    pub owner: String,
+    pub owner_color: &'static str,
+    pub reason: String,
+    pub attempts: i64,
+    pub max_attempts: u32,
+    pub project_id: String,
+    /// Trang quay về sau khi gỡ chặn.
+    pub back: String,
+}
+
+fn blocked_card(t: &TaskRow, max_attempts: u32, back: String) -> BlockedCard {
+    let (owner, _, color) = fmt::agent(&t.owner);
+    BlockedCard {
+        id: t.id.clone(),
+        title: t.title.clone(),
+        owner,
+        owner_color: color,
+        reason: t.blocked_reason.clone(),
+        attempts: t.attempts,
+        max_attempts,
+        project_id: t.project_id.clone(),
+        back,
+    }
+}
+
+#[derive(Template)]
+#[template(path = "decisions.html")]
+struct DecisionsPage {
+    nav: Nav,
+    plans: Vec<PlanCard>,
+    blocked: Vec<BlockedCard>,
+    issues: Vec<IssueItem>,
+}
+
+pub fn decisions(s: &AppState) -> R {
+    let c = Ctx::load(s)?;
+    let issues = s
+        .issues()
+        .into_iter()
+        .map(|i| IssueItem { loc: format!("{}:{}", i.path, i.line), href: file_href(&i.path), error: i.level == Level::Error, msg: i.message })
+        .collect();
+    let plans = c
+        .requests
+        .iter()
+        .filter(|r| r.status == "awaiting_approval")
+        .map(|r| {
+            let p = c.projects.iter().find(|p| p.id == r.project_id).or_else(|| c.projects.iter().find(|p| p.request_id == r.id));
+            let (pl, pc) = fmt::priority(&r.priority);
+            PlanCard {
+                req_id: r.id.clone(),
+                req_title: r.title.clone(),
+                req_href: file_href(&r.path),
+                pr_label: pl,
+                pr_class: pc,
+                project_id: p.map(|p| p.id.clone()).unwrap_or_default(),
+                project_title: p.map(|p| p.title.clone()).unwrap_or_default(),
+                project_href: p.map(|p| format!("/projects?id={}", p.id)).unwrap_or_default(),
+                goal: p.map(|p| p.goal.clone()).unwrap_or_default(),
+                budget: p.map(|p| fmt::tok(p.budget_tokens)).unwrap_or_default(),
+                deadline: p.map(|p| if p.deadline.is_empty() { "Không đặt".into() } else { fmt::date_vn(&p.deadline) }).unwrap_or_default(),
+                tasks: p
+                    .map(|p| {
+                        c.tasks
+                            .iter()
+                            .filter(|t| t.project_id == p.id)
+                            .map(|t| {
+                                let (owner, _, color) = fmt::agent(&t.owner);
+                                PlanTask {
+                                    id: t.id.clone(),
+                                    title: t.title.clone(),
+                                    owner,
+                                    owner_color: color,
+                                    deps: if t.depends_on.is_empty() { "—".into() } else { t.depends_on.join(", ") },
+                                    budget: fmt::tok(t.budget_tokens),
+                                }
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            }
+        })
+        .collect();
+    let max_attempts = s.config().map(|c| c.dispatcher.max_attempts).unwrap_or(2);
+    let blocked = c
+        .tasks
+        .iter()
+        .filter(|t| t.status == "blocked")
+        .map(|t| blocked_card(t, max_attempts, "/decisions".into()))
+        .collect();
+    Ok(DecisionsPage { plans, blocked, issues, nav: c.nav("decisions") }.render())
+}
+
+// ---------- Giao việc mới ----------
+
+#[derive(Template)]
+#[template(path = "inbox_new.html")]
+struct NewRequestPage {
+    nav: Nav,
+    f: crate::ops::NewRequest,
+    prio_opts: Vec<Opt>,
+    errors: Vec<String>,
+    preview: String,
+    preview_path: String,
+    today: String,
+}
+
+/// Form giao việc. `show_preview` = hiện nội dung file sẽ tạo.
+pub fn new_request(s: &AppState, f: &crate::ops::NewRequest, errors: Vec<String>, show_preview: bool) -> R {
+    let c = Ctx::load(s)?;
+    let ceo = crate::ops::Ceo::new(&s.0.root);
+    let id = ceo.next_request_id();
+    let (preview, preview_path) = if show_preview { (ceo.render_request(&id, f), format!("inbox/{id}.md")) } else { (String::new(), String::new()) };
+    Ok(NewRequestPage { prio_opts: prio_opts(&f.priority), f: f.clone(), errors, preview, preview_path, today: c.day(), nav: c.nav("inbox") }.render())
+}
+
+// ---------- Xem file ----------
+
+#[derive(Template)]
+#[template(path = "file.html")]
+struct FilePage {
+    nav: Nav,
+    path: String,
+    href: String,
+    raw_mode: bool,
+    is_md: bool,
+    fields: Vec<(String, String)>,
+    html: String,
+    text: String,
+}
+
+/// Xem 1 file trong office/ (chỉ đọc). Chặn đường dẫn ra ngoài office/ và thư mục `.vo`, `.git`.
+pub fn file(s: &AppState, rel: &str, raw_mode: bool) -> Result<Option<askama::Result<String>>> {
+    let rel = rel.replace('\\', "/");
+    if rel.is_empty() || rel.starts_with('/') || rel.contains(':') || rel.split('/').any(|p| p == ".." || p == ".vo" || p == ".git") {
+        return Ok(None);
+    }
+    let root = s.0.root.canonicalize()?;
+    let Ok(full) = root.join(&rel).canonicalize() else { return Ok(None) };
+    if !full.starts_with(&root) || !full.is_file() {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(&full)?;
+    let text = match String::from_utf8(bytes) {
+        Ok(t) if t.len() <= 2_000_000 => frontmatter::normalize(&t),
+        Ok(_) => "(file quá lớn để hiển thị)".into(),
+        Err(_) => "(file nhị phân, không hiển thị)".into(),
+    };
+    let c = Ctx::load(s)?;
+    let is_md = rel.ends_with(".md");
+    let (fields, html) = if is_md && !raw_mode {
+        match frontmatter::parse(&text) {
+            Ok(d) => (d.fields.iter().map(|(k, v)| (k.clone(), crate::model::value_str(v))).collect(), fmt::markdown(&d.body)),
+            Err(_) => (vec![], fmt::markdown(&text)),
+        }
+    } else {
+        (vec![], String::new())
+    };
+    let page = FilePage { href: file_href(&rel), path: rel, raw_mode: raw_mode || !is_md, is_md, fields, html, text, nav: c.nav("") };
+    Ok(Some(page.render()))
+}
+
+// ---------- Báo cáo (G7) ----------
+
+pub struct ReportLink {
+    pub path: String,
+    pub label: String,
+    pub on: bool,
+}
+
+#[derive(Template)]
+#[template(path = "reports.html")]
+struct ReportsPage {
+    nav: Nav,
+    daily: Vec<ReportLink>,
+    weekly: Vec<ReportLink>,
+    path: String,
+    html: String,
+    daily_at: String,
+    weekly_on: String,
+    backup_dir: String,
+    backups: Vec<String>,
+    chores: String,
+}
+
+fn report_links(s: &AppState, sub: &str, cur: &str) -> Vec<ReportLink> {
+    let mut v: Vec<ReportLink> = std::fs::read_dir(s.0.root.join("reports").join(sub))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().filter(|n| n.ends_with(".md")).map(String::from))
+        .map(|n| {
+            let path = format!("reports/{sub}/{n}");
+            ReportLink { on: path == cur, label: n.trim_end_matches(".md").to_string(), path }
+        })
+        .collect();
+    v.sort_by(|a, b| b.label.cmp(&a.label));
+    v
+}
+
+pub fn reports(s: &AppState, sel: Option<&str>) -> R {
+    let c = Ctx::load(s)?;
+    let all_d = report_links(s, "daily", "");
+    let all_w = report_links(s, "weekly", "");
+    let path = sel
+        .filter(|p| all_d.iter().chain(&all_w).any(|l| l.path == *p))
+        .map(String::from)
+        .or_else(|| all_d.first().map(|l| l.path.clone()))
+        .unwrap_or_default();
+    let html = if path.is_empty() {
+        String::new()
+    } else {
+        let t = frontmatter::normalize(&std::fs::read_to_string(s.0.root.join(&path)).unwrap_or_default());
+        fmt::markdown(&t)
+    };
+    let cfg = s.config();
+    let bdir = cfg.as_ref().map(|c| crate::backup::dir(&s.0.root, c)).unwrap_or_default();
+    let mut backups: Vec<String> = std::fs::read_dir(&bdir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().to_str()?.to_string();
+            let kb = e.metadata().ok()?.len() / 1024;
+            n.ends_with(".bundle").then(|| format!("{n} · {kb} KB"))
+        })
+        .collect();
+    backups.sort_by(|a, b| b.cmp(a));
+    let page = ReportsPage {
+        daily: report_links(s, "daily", &path),
+        weekly: report_links(s, "weekly", &path),
+        path,
+        html,
+        daily_at: cfg.as_ref().map(|c| c.reports.daily_at.clone()).unwrap_or_default(),
+        weekly_on: cfg.as_ref().map(|c| c.reports.weekly_on.clone()).unwrap_or_default(),
+        backup_dir: std::path::absolute(&bdir).unwrap_or(bdir).display().to_string(),
+        backups,
+        chores: s.auto().chores,
+        nav: c.nav("reports"),
+    };
+    Ok(page.render())
+}
+
+// ---------- Live run (G5) ----------
+
+#[derive(Template)]
+#[template(path = "run.html")]
+struct RunPage {
+    nav: Nav,
+    id: String,
+    target: String,
+    target_href: String,
+    cmd: String,
+    agent: String,
+    color: &'static str,
+    started: String,
+    running: bool,
+    stopping: bool,
+    exit_label: &'static str,
+    exit_class: &'static str,
+    note: String,
+    summary: String,
+    events: Vec<crate::live::LiveEvent>,
+    changed: Vec<String>,
+    reverted: Vec<String>,
+    violations: Vec<String>,
+    tokens: String,
+    cache: String,
+    dur: String,
+    turns: u64,
+    log_href: String,
+    json_href: String,
+}
+
+fn str_list(v: &serde_json::Value) -> Vec<String> {
+    v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
+}
+
+/// Màn 1 lần chạy: đang chạy thì log cập nhật từng giây (app.js hỏi /api/runs/{id}); xong thì đọc từ file RUN.
+pub fn run(s: &AppState, id: &str) -> Result<Option<askama::Result<String>>> {
+    if !id.starts_with("RUN-") || id.contains(['/', '\\', '.']) {
+        return Ok(None);
+    }
+    let c = Ctx::load(s)?;
+    let h = s.run_handle(id);
+    let row = c.runs_all.iter().find(|r| r.id == id);
+    let month = id.get(4..8).zip(id.get(8..10)).map(|(y, m)| format!("runs/{y}-{m}")).unwrap_or_default();
+    // Đường dẫn theo index nếu có (run cũ của G1 có thể nằm thư mục khác), không thì theo quy ước runs/YYYY-MM/
+    let log_rel = row.map(|r| r.path.trim_end_matches(".json").trim_end_matches(".log").to_string() + ".log").unwrap_or_else(|| format!("{month}/{id}.log"));
+    let json_rel = log_rel.trim_end_matches(".log").to_string() + ".json";
+    if h.is_none() && row.is_none() && !s.0.root.join(&log_rel).exists() {
+        return Ok(None);
+    }
+    let json: serde_json::Value = std::fs::read_to_string(s.0.root.join(&json_rel)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let running = h.as_ref().is_some_and(|h| !h.done());
+    let root = s.0.root.to_string_lossy().to_string();
+    let events = match &h {
+        Some(h) => h.events.lock().unwrap().clone(),
+        None => std::fs::read_to_string(s.0.root.join(&log_rel))
+            .unwrap_or_default()
+            .lines()
+            .flat_map(|l| crate::live::describe(l, 0, &root))
+            .collect(),
+    };
+    let (target, agent, cmd) = match &h {
+        Some(h) => (h.spec.target.clone(), h.spec.agent.clone(), h.spec.cmd.label().to_string()),
+        None => (
+            row.map(|r| r.task_id.clone()).unwrap_or_default(),
+            row.map(|r| r.agent.clone()).unwrap_or_default(),
+            match json["command"].as_str() {
+                Some("work") => "Làm task".into(),
+                Some("review") => "Kiểm duyệt".into(),
+                Some("plan") => "Lập kế hoạch".into(),
+                _ => String::new(),
+            },
+        ),
+    };
+    let note = match h.as_ref().and_then(|h| h.outcome.lock().unwrap().clone()) {
+        Some(Ok(o)) => o.note,
+        Some(Err(e)) => format!("Lỗi: {e}"),
+        None => String::new(),
+    };
+    let exit = if running { "doing".to_string() } else { row.map(|r| r.exit.clone()).or_else(|| json["exit"].as_str().map(String::from)).unwrap_or_default() };
+    let (el, ec) = if running { ("Đang chạy", "st-doing") } else { fmt::status(&exit) };
+    let (alabel, _, color) = fmt::agent(&agent);
+    let started = row.map(|r| r.started.clone()).unwrap_or_else(|| h.as_ref().map(|h| h.spec.started.format("%Y-%m-%dT%H:%M:%S").to_string()).unwrap_or_default());
+    let page = RunPage {
+        id: id.to_string(),
+        target_href: ref_href(&c, &target),
+        target,
+        cmd,
+        agent: alabel,
+        color,
+        started: if started.len() >= 16 { format!("{} {}", fmt::date_vn(&started), fmt::hhmm(&started)) } else { String::new() },
+        running,
+        stopping: running && h.as_ref().is_some_and(|h| *h.stop.borrow()),
+        exit_label: el,
+        exit_class: ec,
+        note,
+        summary: json["summary"].as_str().unwrap_or("").to_string(),
+        events,
+        changed: str_list(&json["changed"]),
+        reverted: str_list(&json["reverted"]),
+        violations: str_list(&json["violations"]),
+        tokens: row.map(|r| fmt::tok(r.fresh_tokens())).unwrap_or_default(),
+        cache: row.map(|r| fmt::tok(r.cache_read_tokens)).unwrap_or_default(),
+        dur: row.map(|r| fmt::dur(r.duration_ms)).unwrap_or_default(),
+        turns: row.map(|r| r.num_turns as u64).unwrap_or(0),
+        log_href: file_href(&log_rel),
+        json_href: if s.0.root.join(&json_rel).exists() { file_href(&json_rel) } else { String::new() },
+        nav: c.nav("runs"),
+    };
+    Ok(Some(page.render()))
+}

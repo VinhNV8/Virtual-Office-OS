@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Bảng công việc{% endblock %}
+{% block content %}
+<header class="page-h">
+  <div>
+    <h1>Bảng công việc</h1>
+    <span class="sub">Mỗi thẻ là 1 file <code>tasks/T-xxxx.md</code>. Đổi trạng thái bằng cách sửa file (G4 sẽ có nút).</span>
+  </div>
+  <form class="actions" method="get" action="/board">
+    <label class="sel"><span class="sr">Lọc theo dự án</span>
+      <select name="project" data-autosubmit>
+        <option value="">Tất cả dự án</option>
+        {% for o in projects %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="sel"><span class="sr">Lọc theo nhân viên</span>
+      <select name="owner" data-autosubmit>
+        <option value="">Mọi nhân viên</option>
+        {% for o in owners %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
+      </select>
+    </label>
+    {% if !depts.is_empty() %}
+    <label class="sel"><span class="sr">Lọc theo phòng ban</span>
+      <select name="dept" data-autosubmit>
+        <option value="">Mọi phòng ban</option>
+        {% for o in depts %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
+      </select>
+    </label>
+    {% endif %}
+    <noscript><button class="btn" type="submit">Lọc</button></noscript>
+    {% if filtered %}<a class="btn" href="/board">Bỏ lọc</a>{% endif %}
+  </form>
+</header>
+
+<div class="board">
+  {% for col in columns %}
+  <section class="col" aria-label="{{ col.label }}">
+    <h2><span class="tag {{ col.class }}">{{ col.label }}</span><span class="muted">{{ col.cards.len() }}</span></h2>
+    {% for k in col.cards %}
+    <a class="tcard" href="/tasks/{{ k.id }}">
+      <div class="row between"><code class="id">{{ k.id }}</code><span class="pr {{ k.pr_class }}">{{ k.pr_label }}</span></div>
+      <strong>{{ k.title }}</strong>
+      {% if !k.blocked_reason.is_empty() %}<span class="small red">{{ k.blocked_reason }}</span>{% endif %}
+      <div class="row between small muted">
+        <span><span class="av sm" style="background: {{ k.color }}"></span>{{ k.owner }}{% if !k.dept.is_empty() %} · <span class="dept">{{ k.dept }}</span>{% endif %} · {{ k.project }}</span>
+        <span>{% if !k.criteria.is_empty() %}✓ {{ k.criteria }}{% endif %}{% if k.attempts > 0 %} · trả lại {{ k.attempts }}{% endif %}</span>
+      </div>
+    </a>
+    {% else %}
+    <p class="empty">Không có task</p>
+    {% endfor %}
+  </section>
+  {% endfor %}
+</div>
+{% if shown == 0 && !filtered %}<p class="empty">Chưa có task nào. PM tạo task khi lập kế hoạch cho một yêu cầu.</p>{% endif %}
+{% endblock %}

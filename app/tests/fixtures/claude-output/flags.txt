@@ -1,0 +1,10 @@
+  OK    --print
+  OK    --output-format
+  OK    --verbose
+  OK    --append-system-prompt
+  OK    --allowedTools
+  OK    --disallowedTools
+  THIẾU --max-turns
+  OK    --permission-mode
+  OK    --model
+  OK    --resume
