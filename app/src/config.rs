@@ -160,7 +160,7 @@ mod tests {
         assert_eq!(c.budget.daily_tokens, 2_000_000);
         assert_eq!(c.dispatcher.max_attempts, 2);
         assert!(c.agents.contains_key("marketing"));
-        assert!(c.agents["reviewer"].write.iter().any(|w| w == "memory/lessons.md"));
+        assert_eq!(c.agents["reviewer"].write, ["<task>"], "Reviewer chỉ ghi file task");
         assert_eq!(c.dispatcher.workers, super::Workers::Fixed(1));
         assert_eq!(c.dispatcher.max_workers, 4, "mặc định");
         let w = |v: &str| super::Config::parse(&text.replacen("workers = 1 ", &format!("workers = {v} "), 1)).map(|c| c.dispatcher.workers);

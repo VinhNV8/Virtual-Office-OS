@@ -486,7 +486,7 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 
 **Kết quả 21/12/2026:**
 - **Mỗi task có thư mục kết quả riêng:** ký hiệu `<outputs>` trong `write` của `vo.toml` = `projects/<P>/outputs/<mã task>/**` + các file ghi trong mục `## Output` của task (task cũ khai báo `outputs/landing/index.html` vẫn chạy được). coder, writer, analyst dùng `["<outputs>", "<task>"]`. PM và Reviewer dùng `projects/*/...` thay cho `projects/**/...`. Hồ sơ vai trò, PM, mẫu task, `CLAUDE.md` theo quy ước mới. PM được dặn không nối `depends_on` cho task độc lập.
-- **Khoá theo vùng ghi:** tối đa `workers` lần chạy. 2 việc chỉ chạy cùng lúc khi các glob của chúng không thể khớp cùng 1 file (`guard::globs_overlap`; không chắc thì coi là trùng). Kết quả: task khác nhau chạy song song; Reviewer chạy cạnh người làm task khác; PM chạy một mình; 2 Reviewer (cùng ghi `memory/lessons.md`) chạy lần lượt. Việc phải chờ hiện lý do trên hàng đợi và trang task.
+- **Khoá theo vùng ghi:** tối đa `workers` lần chạy. 2 việc chỉ chạy cùng lúc khi các glob của chúng không thể khớp cùng 1 file (`guard::globs_overlap`; không chắc thì coi là trùng). Kết quả: task khác nhau chạy song song; Reviewer chạy cạnh người làm task khác; PM chạy một mình; 2 Reviewer (cùng ghi `memory/lessons.md`) chạy lần lượt (bỏ sau, xem "Reviewer chỉ ghi file task"). Việc phải chờ hiện lý do trên hàng đợi và trang task.
 - **Kiểm tra sau khi chạy (`runner::changes_of`):** bỏ qua file trong vùng của lần chạy diễn ra cùng lúc. File ngoài mọi vùng thì xem Write/Edit trong stream của từng lần chạy để chặn đúng lần đã ghi. Ghi lấn vào vùng của task khác là vi phạm, nhưng không hoàn tác file đó.
 - **Giữ trước token:** trần token còn lại của các lần đang chạy được trừ vào ngân sách ngày và tuần (cùng vai trò, cùng phòng ban) khi xét việc mới, nên tổng không vượt giới hạn.
 - **Giới hạn gói:** nhiều việc cùng bị giới hạn trong 1 đợt chỉ tính 1 lần; việc đang chạy được làm nốt.
@@ -501,6 +501,12 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
   - Mức đã học lưu ở `.vo/workers-auto`, mở lại vẫn giữ. Thanh bên hiện mức đang dùng và lần đổi gần nhất.
   - PM không quyết số chỗ: PM quyết task nào chạy song song được (qua `depends_on` và thư mục output); số chỗ liên quan tới quota và tiền nên do CEO đặt trần.
   - `office/vo.toml`: `workers = "auto"`, `max_workers = 4`. Test thêm: 1 unit test, 2 test tích hợp (tăng khi có việc chờ, giảm một nửa và nhớ sau khi mở lại).
+- **Reviewer chỉ ghi file task (thêm sau, cùng ngày):** chạy thử REQ-0005 (4 bài độc lập) cho thấy duyệt là điểm nghẽn. Mọi Reviewer cùng ghi `memory/lessons.md` (và `project.md`, REQ), nên 2 lần duyệt bất kỳ phải chạy lần lượt, dù đã mở 4 chỗ.
+  - Reviewer: `write = ["<task>"]`. Bài học viết vào mục `## Bài học` của file task (khối `### [vai trò] [phòng ban]`, không ghi số).
+  - Hệ thống (`wrapup`, lúc kết thúc lần duyệt, đã giữ khoá ghi): đánh số LES tiếp theo, chép sang cuối `memory/lessons.md`, đổi tiêu đề khối thành `### LES-xxxx · …`. Hết lỗi trùng số LES.
+  - Mọi task của dự án đã `done`/`cancelled` thì hệ thống đổi `project.md` và REQ sang `done` (Log `[system]`). CEO nghiệm thu hoặc huỷ task cuối cũng đóng dự án (trước đây dự án kẹt ở `active`).
+  - File hệ thống ghi được báo cho các lần chạy khác đang diễn ra như thay đổi từ ngoài, để không bị tính cho chúng.
+  - Test thêm: 3 unit test (`wrapup`), 3 test tích hợp (2 lần duyệt cùng dự án chạy cùng lúc rồi đóng dự án; vùng ghi Reviewer; CEO đóng task cuối).
 - **Còn biết:** file sửa ngoài web (VS Code) trong lúc agent chạy vẫn bị tính cho agent, như trước G8. Test `web_run_button_live_page_and_stop` có thể lỗi khi máy rất bận: test đọc `/runs` trước khi index được dựng lại (có từ trước G8).
 
 ---

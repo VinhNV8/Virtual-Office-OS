@@ -366,6 +366,16 @@ pub fn locked(t: &Task) -> bool {
 }
 
 impl Ceo {
+    /// Task `t` vừa đóng (nghiệm thu / huỷ): mọi task của dự án đã đóng thì đóng luôn dự án và REQ ([`crate::wrapup`]).
+    /// Trả câu thêm vào thông báo (rỗng nếu dự án chưa xong).
+    fn close_project(&self, p: &mut Pending, o: &Office, t: &Task, status: TaskStatus) -> Result<String> {
+        let edits = crate::wrapup::close_project(o, &t.project, Some((&t.id, status)));
+        for (rel, fields, msg) in &edits {
+            self.edit(p, rel, fields, msg)?;
+        }
+        Ok(if edits.is_empty() { String::new() } else { format!(" Dự án {} xong, đã đóng cả dự án và yêu cầu.", t.project) })
+    }
+
     pub fn task_action(&self, id: &str, a: &TaskAction, note: &str) -> Result<Change> {
         let o = self.load();
         let t = find_task(&o, id)?;
@@ -408,7 +418,8 @@ impl Ceo {
                     .map(|x| x.id.as_str())
                     .collect();
                 let warn = if waiting.is_empty() { String::new() } else { format!(" Lưu ý: {} đang chờ task này.", waiting.join(", ")) };
-                self.commit(p, format!("ceo: huỷ {id}"), format!("{dec}. {n}"), format!("Đã huỷ {id}. Ghi {dec}.{warn}"))
+                let closed = self.close_project(&mut p, &o, t, TaskStatus::Cancelled)?;
+                self.commit(p, format!("ceo: huỷ {id}"), format!("{dec}. {n}"), format!("Đã huỷ {id}. Ghi {dec}.{warn}{closed}"))
             }
             TaskAction::Accept => {
                 if t.status != TaskStatus::Review {
@@ -416,7 +427,8 @@ impl Ceo {
                 }
                 let dec = self.decide(&mut p, &format!("CEO nghiệm thu {id} · {} (đạt {}/{} tiêu chí), chuyển done.", t.title, t.criteria_done, t.criteria_total), note, &related)?;
                 self.edit(&mut p, &t.path, &[("status", "done".into())], &with_note(&format!("Nghiệm thu, chuyển done ({dec})")))?;
-                self.commit(p, format!("ceo: nghiệm thu {id}"), format!("{dec}. {n}"), format!("Đã nghiệm thu {id}. Ghi {dec}."))
+                let closed = self.close_project(&mut p, &o, t, TaskStatus::Done)?;
+                self.commit(p, format!("ceo: nghiệm thu {id}"), format!("{dec}. {n}"), format!("Đã nghiệm thu {id}. Ghi {dec}.{closed}"))
             }
             TaskAction::Update { priority, deadline } => {
                 if matches!(t.status, TaskStatus::Done | TaskStatus::Cancelled) {

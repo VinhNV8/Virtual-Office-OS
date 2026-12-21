@@ -10,6 +10,7 @@
 //!   ratelimit   trả kết quả bị giới hạn gói (429)
 //!   crash       in 1 dòng rồi thoát mã 1, không có dòng result
 //!   intrude T-x làm như ok nhưng ghi thêm vào thư mục output của task T-x
+//!   lesson      như ok; khi duyệt thì viết thêm 1 bài học vào mục `## Bài học` của file task (hệ thống chép sang lessons.md)
 //!   slow ...    chờ 1,5 giây rồi chạy kịch bản phía sau (mặc định ok)
 //!   ... late    làm xong (ok/outside/intrude) rồi chờ 3 giây mới trả kết quả
 //! Dòng đầu (system/init) có `args` để test kiểm tra tham số.
@@ -214,6 +215,11 @@ fn main() {
             } else if id.starts_with("REQ-") {
                 log(&set(&text, "status", "awaiting_approval"), &format!("- {ts} [pm] Lập kế hoạch, chờ CEO duyệt ({run})"))
             } else if status == "review" {
+                let text = if scenario == "lesson" {
+                    text.replacen("\n## Log", &format!("\n## Bài học\n### [{owner}] [tất cả]\n- Bối cảnh: {id} ({run})\n- Bài học: bài học giả lập của {id}\n\n## Log"), 1)
+                } else {
+                    text.clone()
+                };
                 log(&set(&text, "status", "done"), &format!("- {ts} [reviewer] Duyệt ({run})"))
             } else {
                 let out = path.parent().unwrap().parent().unwrap().join("outputs").join(format!("{id}.md"));

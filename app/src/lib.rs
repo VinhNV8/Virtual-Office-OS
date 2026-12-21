@@ -17,6 +17,7 @@ pub mod rules;
 pub mod runner;
 pub mod store;
 pub mod watch;
+pub mod wrapup;
 pub mod web;
 
 use std::path::{Path, PathBuf};

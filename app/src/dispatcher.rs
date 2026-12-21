@@ -6,7 +6,8 @@
 //!
 //! Chạy cùng lúc tối đa `workers` việc (vo.toml). 2 việc chỉ chạy cùng lúc khi vùng ghi của chúng không thể trùng nhau
 //! ([`runner::conflict`]): task khác nhau ghi vào `outputs/<mã task>/` riêng nên chạy song song được; PM (ghi được mọi task)
-//! chạy một mình; 2 Reviewer (cùng ghi `memory/lessons.md`) chạy lần lượt.
+//! chạy một mình; Reviewer chỉ ghi file task (bài học, đóng dự án do hệ thống ghi, [`crate::wrapup`]) nên duyệt
+//! nhiều task cùng lúc được, kể cả trong 1 dự án.
 //!
 //! Điều kiện chạy dùng chung với nút ▶ ([`runner::check`]). Thêm 1 luật chống lặp đốt token: lần chạy trước
 //! trên cùng mã không có tiến triển (dòng Log cuối là của `[dispatcher]`) thì **không tự chạy lại**, chờ CEO

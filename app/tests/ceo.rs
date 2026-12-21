@@ -294,3 +294,28 @@ fn own_write_does_not_bump_version_twice() {
     s.refresh().unwrap();
     assert_eq!(s.version(), v, "file không đổi thì trang không tự tải lại");
 }
+
+#[test]
+fn closing_the_last_task_closes_project_and_request() {
+    let (_t, root) = setup();
+    let edit = |rel: &str, from: &str, to: &str| {
+        let p = root.join(rel);
+        let t = fs::read_to_string(&p).unwrap();
+        assert!(t.contains(from), "{rel}: {from}");
+        fs::write(&p, t.replacen(from, to, 1)).unwrap();
+    };
+    edit(&format!("{P2}/project.md"), "status: proposed", "status: active");
+    edit("inbox/REQ-0002.md", "status: awaiting_approval", "status: approved");
+    edit(&format!("{P2}/tasks/T-0002.md"), "status: todo", "status: review");
+    let ch = ceo(&root).task_action("T-0002", &TaskAction::Accept, "").unwrap();
+    assert!(!read(&root, &format!("{P2}/project.md")).contains("status: done"), "T-0003 còn bị chặn: dự án chưa xong");
+    assert!(!ch.flash.contains("Dự án"));
+    let ch = ceo(&root).task_action("T-0003", &TaskAction::Cancel, "Bỏ bài này").unwrap();
+    let p = read(&root, &format!("{P2}/project.md"));
+    assert!(p.contains("\nstatus: done\n") && p.contains("[ceo] Dự án xong: 1/2 task done, còn lại đã huỷ"), "{p}");
+    let r = read(&root, "inbox/REQ-0002.md");
+    assert!(r.contains("\nstatus: done\n") && r.contains("[ceo] Xong: dự án P-002 đã xong"), "{r}");
+    assert!(ch.files.contains(&format!("{P2}/project.md")) && ch.files.contains(&"inbox/REQ-0002.md".to_string()), "{:?}", ch.files);
+    assert!(ch.flash.contains("Dự án P-002 xong"), "{}", ch.flash);
+    assert_eq!(errors(&root), Vec::<String>::new());
+}

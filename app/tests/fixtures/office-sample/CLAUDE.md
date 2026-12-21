@@ -23,7 +23,7 @@ Vai trò cụ thể của bạn nằm trong `agents/<vai-trò>.md`. **Đọc fil
 | `projects/P-xxx-slug/tasks/T-xxxx.md` | 1 task = 1 file | PM tạo. Người được giao và Reviewer cập nhật |
 | `projects/P-xxx-slug/outputs/T-xxxx/` | Sản phẩm của từng task (mỗi task 1 thư mục) | Người được giao task đó |
 | `memory/decisions.md` | Quyết định của CEO (chỉ ghi thêm) | Chỉ CEO |
-| `memory/lessons.md` | Bài học (chỉ ghi thêm) | Reviewer |
+| `memory/lessons.md` | Bài học (chỉ ghi thêm) | Hệ thống, chép từ mục `## Bài học` Reviewer viết trong file task |
 | `knowledge/` | Sản phẩm, quy trình, playbook | CEO (agent đề xuất qua task) |
 | `reports/` | Báo cáo ngày/tuần | Hệ thống hoặc lệnh `/report` |
 | `runs/` | Nhật ký từng lần chạy | Chỉ hệ thống (Rust) |

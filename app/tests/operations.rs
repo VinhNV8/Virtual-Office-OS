@@ -199,7 +199,7 @@ async fn daily_and_weekly_reports_from_files() {
     let d = report::daily(&o, &cfg, now.date(), now);
     assert!(d.contains("T-0002 · Viết T-0002 · marketing"), "{d}");
     assert!(d.contains("| marketing |") && d.contains("| reviewer |"), "{d}");
-    assert!(d.contains("| P-002 · Blog | active | 1/1 | 0 |"), "{d}");
+    assert!(!d.contains("| P-002 · Blog |"), "task cuối đã duyệt: hệ thống đóng dự án, không còn trong Dự án đang mở. {d}");
     assert!(d.contains("LES-0007 [marketing]: Đếm từ"), "{d}");
     let wk = report::weekly(&o, &cfg, now.date(), now);
     assert!(wk.contains("## So với tuần trước") && wk.contains("| Task xong |"), "{wk}");
