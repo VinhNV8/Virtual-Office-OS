@@ -430,3 +430,56 @@ async fn due_report_stops_new_work_until_written() {
     assert_eq!(targets, ["T-0002", "T-0003"], "viết xong thì giao tiếp: duyệt T-0002 và làm T-0003");
     wait_all(&s, &runs).await;
 }
+
+// ---------- workers = "auto" ----------
+
+fn auto_workers(s: &AppState, root: &Path, max: u32) {
+    set_cfg(s, root, "workers = 1 ", &format!("workers = \"auto\"\nmax_workers = {max} "));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_workers_grow_when_work_is_waiting() {
+    let tasks: Vec<String> = (2..=7).map(|n| format!("T-{n:04}")).collect();
+    let spec: Vec<T> = tasks.iter().map(|id| (id.as_str(), "todo", "medium", "[]", "ok")).collect();
+    let (_t, root, s) = setup(&spec, &[]);
+    auto_workers(&s, &root, 3);
+    assert_eq!(s.workers(), 2, "bắt đầu từ 2");
+    assert!(s.workers_label().contains("tự điều chỉnh, trần 3"), "{}", s.workers_label());
+    let mut seen_max = 0;
+    for _ in 0..20 {
+        let runs = s.tick_all();
+        if runs.is_empty() {
+            break;
+        }
+        seen_max = seen_max.max(runs.len());
+        assert!(runs.len() <= s.workers());
+        wait_all(&s, &runs).await;
+        s.refresh().unwrap();
+    }
+    assert_eq!(s.workers(), 3, "3 lần chạy ổn và còn việc chờ chỗ thì tăng lên 3 (trần)");
+    assert_eq!(seen_max, 3, "đã thật sự chạy 3 việc cùng lúc");
+    assert!(read(&root, ".vo/workers-auto").starts_with("3\n"), "lưu mức đã học");
+    assert!(s.workers_label().contains("2 → 3"), "{}", s.workers_label());
+    for id in &tasks {
+        assert_eq!(status(&root, &tf(id)), "done", "{id}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_workers_halve_on_rate_limit_and_remember() {
+    let (_t, root, s) = setup(
+        &[("T-0002", "todo", "medium", "[]", "slow ratelimit"), ("T-0003", "todo", "medium", "[]", "slow ratelimit"), ("T-0004", "todo", "medium", "[]", "slow ratelimit"), ("T-0005", "todo", "medium", "[]", "slow ratelimit")],
+        &[],
+    );
+    auto_workers(&s, &root, 4);
+    s.0.auto.lock().unwrap().adapt.limit = 4;
+    assert_eq!(s.workers(), 4);
+    let runs = s.tick_all();
+    assert_eq!(runs.len(), 4);
+    wait_all(&s, &runs).await;
+    assert_eq!(s.workers(), 2, "4 việc cùng bị giới hạn trong 1 đợt: chỉ giảm 1 lần, 4 → 2");
+    assert!(s.auto().last.contains("tối đa 2 việc"), "{}", s.auto().last);
+    let s2 = AppState::new(root.clone());
+    s2.refresh().unwrap();
+    assert_eq!(s2.workers(), 2, "mở lại vẫn giữ mức đã học");
+}

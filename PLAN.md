@@ -53,7 +53,7 @@ Tôi đã đề xuất sẵn. Bạn chỉ cần **đồng ý hoặc sửa**.
 | D1 | Code app và dữ liệu công ty để chung hay riêng? | **Riêng:** `app/` (code Rust) và `office/` (dữ liệu công ty, git riêng) | Agent chạy trong `office/` không bao giờ sửa được code app. Lịch sử git của công ty sạch |
 | D2 | Định dạng file | **Markdown + YAML frontmatter** | Người đọc được, Claude viết chuẩn, VS Code hiển thị đẹp |
 | D3 | Nguồn sự thật | **File**. SQLite chỉ là index, xoá được | Đúng nguyên tắc "mọi thứ phải ghi file" |
-| D4 | Số worker chạy song song | **2** (đổi từ 1 ở G8) | Task độc lập chạy cùng lúc. Không ghi đè nhau nhờ khoá theo vùng ghi; không vượt quota nhờ giữ trước token (xem G8) |
+| D4 | Số worker chạy song song | **`"auto"`, trần 4** (đổi từ 1 ở G8) | Task độc lập chạy cùng lúc. Không ghi đè nhau nhờ khoá theo vùng ghi; không vượt quota nhờ giữ trước token. Số chỗ tự học theo giới hạn gói thật của CEO, CEO chỉ đặt trần (xem G8) |
 | D5 | Giao diện web | **HTML render từ server (askama) + htmx**, không Node/React | 1 file `.exe`, không có bước build frontend |
 | D6 | Ai được đổi `status` thành `done`? | **Chỉ Reviewer** (agent) hoặc **CEO** (UI) | Nguyên tắc "không tự duyệt" |
 | D7 | Trả lại tối đa bao nhiêu lần? | **2 lần** rồi chuyển `blocked` → CEO | Tránh vòng lặp đốt token |
@@ -494,6 +494,13 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 - **Sửa lỗi:** 2 lần chạy bắt đầu cùng giây có thể trùng mã RUN.
 - **Test:** 95 test (thêm 8 test chạy song song bằng fake-claude với kịch bản `slow`, `late`, `intrude`; 4 unit test cho guard).
 - **Đổi D4:** `workers = 2` trong `office/vo.toml`.
+- **`workers = "auto"` (thêm sau, cùng ngày):** số 2 chỉ là đoán, chưa có số liệu gói Claude chịu được bao nhiêu việc cùng lúc. Chế độ `auto` tự học:
+  - CEO chỉ đặt trần `max_workers` (mặc định 4). Vẫn ghi được số cố định như cũ.
+  - Bắt đầu từ 2. Sau 3 lần chạy ổn liên tiếp, nếu trong lúc đó có việc sẵn sàng phải chờ vì hết chỗ, thì tăng 1. Không có ai chờ thì không tăng.
+  - Mỗi đợt bị giới hạn gói thì giảm một nửa (ít nhất 1). Nhiều việc cùng bị giới hạn trong 1 đợt chỉ tính 1 lần.
+  - Mức đã học lưu ở `.vo/workers-auto`, mở lại vẫn giữ. Thanh bên hiện mức đang dùng và lần đổi gần nhất.
+  - PM không quyết số chỗ: PM quyết task nào chạy song song được (qua `depends_on` và thư mục output); số chỗ liên quan tới quota và tiền nên do CEO đặt trần.
+  - `office/vo.toml`: `workers = "auto"`, `max_workers = 4`. Test thêm: 1 unit test, 2 test tích hợp (tăng khi có việc chờ, giảm một nửa và nhớ sau khi mở lại).
 - **Còn biết:** file sửa ngoài web (VS Code) trong lúc agent chạy vẫn bị tính cho agent, như trước G8. Test `web_run_button_live_page_and_stop` có thể lỗi khi máy rất bận: test đọc `/runs` trước khi index được dựng lại (có từ trước G8).
 
 ---

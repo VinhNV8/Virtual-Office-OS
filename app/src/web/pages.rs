@@ -37,6 +37,8 @@ pub struct Nav {
     /// Việc Dispatcher sẽ giao tiếp theo
     pub disp_next: String,
     pub disp_next_href: String,
+    /// Số việc chạy cùng lúc (cố định hoặc tự điều chỉnh)
+    pub disp_workers: String,
 }
 
 impl Nav {
@@ -52,6 +54,7 @@ impl Nav {
             "on"
         };
         self.disp_note = a.last;
+        self.disp_workers = s.workers_label();
         if let Some(i) = crate::dispatcher::next(&s.queue()) {
             self.disp_next = format!("{} {} · {}", i.cmd.label(), i.target, fmt::agent_label(&i.agent));
             self.disp_next_href = i.href();
@@ -163,6 +166,7 @@ impl Ctx {
             disp_note: String::new(),
             disp_next: String::new(),
             disp_next_href: String::new(),
+            disp_workers: String::new(),
         }
         .with_dispatcher(&self.s)
         .with_flash(self.s.take_flash())

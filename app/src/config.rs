@@ -76,9 +76,43 @@ pub struct BudgetCfg {
     pub count_cache_reads: bool,
 }
 
+/// Số việc chạy cùng lúc: số cố định, hoặc `"auto"` (tự điều chỉnh từ 1 tới `max_workers` theo giới hạn gói).
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(try_from = "WorkersRaw")]
+pub enum Workers {
+    Fixed(u32),
+    Auto,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum WorkersRaw {
+    N(i64),
+    S(String),
+}
+
+impl TryFrom<WorkersRaw> for Workers {
+    type Error = String;
+    fn try_from(r: WorkersRaw) -> Result<Self, String> {
+        match r {
+            WorkersRaw::N(n) if (1..=64).contains(&n) => Ok(Workers::Fixed(n as u32)),
+            WorkersRaw::S(s) if s.trim().eq_ignore_ascii_case("auto") => Ok(Workers::Auto),
+            WorkersRaw::N(n) => Err(format!("workers = {n}: cần từ 1 tới 64, hoặc \"auto\"")),
+            WorkersRaw::S(s) => Err(format!("workers = \"{s}\": cần 1 số (vd 2) hoặc \"auto\"")),
+        }
+    }
+}
+
+fn default_max_workers() -> u32 {
+    4
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct DispatcherCfg {
-    pub workers: u32,
+    pub workers: Workers,
+    /// Trần khi `workers = "auto"`. Mặc định 4.
+    #[serde(default = "default_max_workers")]
+    pub max_workers: u32,
     pub poll_seconds: u64,
     pub max_attempts: u32,
     pub rate_limit_pause_minutes: u64,
@@ -127,5 +161,12 @@ mod tests {
         assert_eq!(c.dispatcher.max_attempts, 2);
         assert!(c.agents.contains_key("marketing"));
         assert!(c.agents["reviewer"].write.iter().any(|w| w == "memory/lessons.md"));
+        assert_eq!(c.dispatcher.workers, super::Workers::Fixed(1));
+        assert_eq!(c.dispatcher.max_workers, 4, "mặc định");
+        let w = |v: &str| super::Config::parse(&text.replacen("workers = 1 ", &format!("workers = {v} "), 1)).map(|c| c.dispatcher.workers);
+        assert_eq!(w("\"auto\""), Ok(super::Workers::Auto));
+        assert_eq!(w("3"), Ok(super::Workers::Fixed(3)));
+        assert!(w("0").unwrap_err().contains("từ 1 tới 64"));
+        assert!(w("\"nhiều\"").unwrap_err().contains("\"auto\""));
     }
 }

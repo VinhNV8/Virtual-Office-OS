@@ -6,7 +6,7 @@ mod data;
 pub mod fmt;
 mod pages;
 
-use crate::config::Config;
+use crate::config::{Config, Workers};
 use crate::dispatcher;
 use crate::model::RunExit;
 use crate::model::{Issue, Level};
@@ -67,6 +67,8 @@ pub struct Auto {
     pub strikes: u32,
     /// Lúc đặt đợt tạm dừng hiện tại (việc bắt đầu trước lúc này bị giới hạn thì cùng 1 đợt)
     pub limited_at: Option<chrono::NaiveDateTime>,
+    /// `workers = "auto"`: mức đã học. Lưu ở `.vo/workers-auto` nên mở lại vẫn giữ
+    pub adapt: dispatcher::Adapt,
     /// Việc Dispatcher làm gần nhất, hoặc lý do không chạy được
     pub last: String,
     /// Báo cáo / sao lưu tự động gần nhất (G7)
@@ -134,8 +136,26 @@ impl AppState {
         self.0.root.join(".vo").join("dispatcher-paused")
     }
 
+    fn adapt_file(&self) -> PathBuf {
+        self.0.root.join(".vo").join("workers-auto")
+    }
+
+    fn save_adapt(&self, a: &dispatcher::Adapt) {
+        let f = self.adapt_file();
+        let _ = std::fs::create_dir_all(f.parent().unwrap());
+        let _ = std::fs::write(&f, format!("{}\n{}\n", a.limit, a.note));
+    }
+
     fn load_paused(self) -> Self {
-        self.0.auto.lock().unwrap().paused = self.paused_file().is_file();
+        let mut a = self.0.auto.lock().unwrap();
+        a.paused = self.paused_file().is_file();
+        // `.vo/workers-auto`: dòng 1 = mức đã học, dòng 2 = lần đổi gần nhất
+        if let Ok(t) = std::fs::read_to_string(self.adapt_file()) {
+            let mut l = t.lines();
+            a.adapt.limit = l.next().and_then(|x| x.trim().parse().ok()).unwrap_or(0);
+            a.adapt.note = l.next().unwrap_or("").to_string();
+        }
+        drop(a);
         self
     }
 
@@ -199,9 +219,31 @@ impl AppState {
         self.active_runs().iter().map(|r| r.spec.peer()).collect()
     }
 
-    /// Số việc được chạy cùng lúc: `[dispatcher] workers` trong vo.toml (ít nhất 1).
+    /// Số việc được chạy cùng lúc lúc này: `[dispatcher] workers` trong vo.toml (ít nhất 1),
+    /// hoặc mức tự điều chỉnh nếu `workers = "auto"` ([`dispatcher::Adapt`]).
     pub fn workers(&self) -> usize {
-        self.config().map(|c| c.dispatcher.workers).unwrap_or(1).max(1) as usize
+        match self.config().map(|c| (c.dispatcher.workers, c.dispatcher.max_workers)) {
+            Some((Workers::Fixed(n), _)) => n.max(1) as usize,
+            Some((Workers::Auto, max)) => self.0.auto.lock().unwrap().adapt.cap(max) as usize,
+            None => 1,
+        }
+    }
+
+    /// Dòng mô tả số việc chạy cùng lúc (thanh bên).
+    pub fn workers_label(&self) -> String {
+        match self.config().map(|c| (c.dispatcher.workers, c.dispatcher.max_workers)) {
+            Some((Workers::Auto, max)) => {
+                let a = self.0.auto.lock().unwrap().adapt.clone();
+                let last = if a.note.is_empty() { String::new() } else { format!(" Lần đổi gần nhất: {}", a.note) };
+                format!("Tối đa {} việc cùng lúc (tự điều chỉnh, trần {max}).{last}", a.cap(max))
+            }
+            Some((Workers::Fixed(n), _)) => format!("Tối đa {n} việc cùng lúc."),
+            None => String::new(),
+        }
+    }
+
+    fn auto_max(&self) -> Option<u32> {
+        self.config().and_then(|c| (c.dispatcher.workers == Workers::Auto).then_some(c.dispatcher.max_workers))
     }
 
     pub fn run_handle(&self, id: &str) -> Option<Arc<RunHandle>> {
@@ -294,7 +336,20 @@ impl AppState {
     /// Việc đang chạy dở vẫn được làm nốt.
     fn after_run(&self, exit: RunExit, started: chrono::NaiveDateTime) {
         let base = self.config().map(|c| c.dispatcher.rate_limit_pause_minutes).unwrap_or(30).max(1);
+        let auto_max = self.auto_max();
+        let others = self.active_runs().iter().filter(|r| !r.done()).count();
+        let at = runner::now().format("%H:%M").to_string();
         let mut a = self.0.auto.lock().unwrap();
+        // `workers = "auto"`: chạy ổn thì có thể tăng, mỗi đợt giới hạn gói thì giảm một nửa
+        let changed = match (auto_max, exit) {
+            (Some(_), RunExit::RateLimited) if a.until.is_some() && a.limited_at.is_some_and(|t| started <= t) => false,
+            (Some(max), RunExit::RateLimited) => a.adapt.on_limited(max, &at),
+            (Some(max), RunExit::Ok) if a.until.is_none() => a.adapt.on_ok(max, &at),
+            _ => false,
+        };
+        if changed {
+            self.save_adapt(&a.adapt);
+        }
         match exit {
             RunExit::RateLimited if a.until.is_some() && a.limited_at.is_some_and(|t| started <= t) => {}
             RunExit::RateLimited => {
@@ -304,8 +359,10 @@ impl AppState {
                 let until = now + chrono::Duration::minutes(mins as i64);
                 a.until = Some(until);
                 a.limited_at = Some(now);
-                let others = self.active_runs().iter().filter(|r| !r.done()).count();
-                let rest = if others > 0 { format!(" {others} việc đang chạy được làm nốt.") } else { String::new() };
+                let mut rest = if others > 0 { format!(" {others} việc đang chạy được làm nốt.") } else { String::new() };
+                if let Some(max) = auto_max {
+                    rest.push_str(&format!(" Từ giờ chạy tối đa {} việc cùng lúc.", a.adapt.cap(max)));
+                }
                 a.last = format!("Bị giới hạn gói Claude: tạm dừng {mins} phút, tự chạy lại lúc {}.{rest}", until.format("%H:%M"));
             }
             // Đang tạm dừng vì giới hạn gói thì 1 việc chạy dở xong ổn chưa phải là gói đã hồi
@@ -449,6 +506,10 @@ impl AppState {
         let running = self.active_runs().len();
         let mut free = self.workers().saturating_sub(running);
         if free == 0 {
+            // Hết chỗ mà vẫn có việc sẵn sàng (hàng đợi đã tính cả vùng ghi và ngân sách): `auto` được phép tăng
+            if self.queue().iter().any(|i| i.ready()) {
+                self.0.auto.lock().unwrap().adapt.wanted = true;
+            }
             return vec![];
         }
         let o = Office::load(&self.0.root);
@@ -477,6 +538,14 @@ impl AppState {
                 }
                 Err(e) => errs.push(format!("{}: {e:#}", it.target)),
             }
+        }
+        // Giao hết chỗ mà còn việc sẵn sàng, không trùng vùng ghi với việc vừa giao: `auto` được phép tăng
+        if free == 0
+            && items.iter().filter(|i| i.ready()).any(|i| {
+                !started.iter().any(|(_, s)| s.target == i.target || crate::guard::scopes_overlap(&s.lock, &i.lock).is_some())
+            })
+        {
+            self.0.auto.lock().unwrap().adapt.wanted = true;
         }
         if !started.is_empty() {
             let what: Vec<String> = started.iter().map(|(id, it)| format!("{} {} ({id})", it.cmd.label(), it.target)).collect();

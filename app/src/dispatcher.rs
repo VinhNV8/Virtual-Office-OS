@@ -141,6 +141,65 @@ pub fn queue(o: &Office, cfg: &Config, now: NaiveDateTime, busy: &[runner::Peer]
     items.into_iter().map(|(_, i)| i).collect()
 }
 
+// ---------- `workers = "auto"`: tự điều chỉnh số việc chạy cùng lúc ----------
+
+/// Mức bắt đầu khi chưa học được gì.
+pub const AUTO_START: u32 = 2;
+/// Số lần chạy ổn liên tiếp (và có việc phải chờ chỗ) thì tăng thêm 1.
+pub const AUTO_GROW_AFTER: u32 = 3;
+
+/// Trạng thái tự điều chỉnh: tăng dần khi chạy ổn và còn việc phải chờ chỗ, giảm một nửa khi bị giới hạn gói.
+/// Chỉ quyết định số chỗ; việc nào chạy song song được vẫn do vùng ghi và ngân sách quyết định.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Adapt {
+    /// Mức hiện tại. 0 = chưa có (dùng [`AUTO_START`])
+    pub limit: u32,
+    /// Số lần chạy ổn liên tiếp từ lần đổi mức gần nhất
+    pub ok: u32,
+    /// Từ lần đổi mức gần nhất, đã có lúc việc sẵn sàng phải chờ vì hết chỗ
+    pub wanted: bool,
+    /// Lần đổi mức gần nhất và lý do
+    pub note: String,
+}
+
+impl Adapt {
+    /// Số chỗ đang dùng, trong khoảng 1..=`max`.
+    pub fn cap(&self, max: u32) -> u32 {
+        let max = max.max(1);
+        if self.limit == 0 { AUTO_START.min(max) } else { self.limit.clamp(1, max) }
+    }
+
+    /// 1 lần chạy xong ổn. Trả `true` nếu tăng mức.
+    pub fn on_ok(&mut self, max: u32, at: &str) -> bool {
+        let cur = self.cap(max);
+        self.limit = cur;
+        self.ok += 1;
+        if self.ok >= AUTO_GROW_AFTER && self.wanted && cur < max.max(1) {
+            self.limit = cur + 1;
+            self.ok = 0;
+            self.wanted = false;
+            self.note = format!("{at} tăng {cur} → {}: {AUTO_GROW_AFTER} lần chạy ổn liên tiếp, còn việc phải chờ chỗ.", cur + 1);
+            return true;
+        }
+        false
+    }
+
+    /// Bị giới hạn gói (1 lần cho cả đợt). Giảm một nửa, ít nhất 1. Trả `true` nếu giảm.
+    pub fn on_limited(&mut self, max: u32, at: &str) -> bool {
+        let cur = self.cap(max);
+        let new = (cur / 2).max(1);
+        self.limit = new;
+        self.ok = 0;
+        self.wanted = false;
+        if new == cur {
+            self.note = format!("{at} giữ {cur}: bị giới hạn gói Claude (đã ở mức thấp nhất).");
+            return false;
+        }
+        self.note = format!("{at} giảm {cur} → {new}: bị giới hạn gói Claude.");
+        true
+    }
+}
+
 /// Việc đầu tiên sẵn sàng chạy.
 pub fn next(items: &[Item]) -> Option<&Item> {
     items.iter().find(|i| i.ready())
@@ -152,6 +211,39 @@ mod tests {
 
     fn e(actor: &str, msg: &str) -> LogEntry {
         LogEntry { ts: "2026-12-03 10:00".into(), actor: actor.into(), message: msg.into(), line: 1 }
+    }
+
+    #[test]
+    fn auto_workers() {
+        let mut a = Adapt::default();
+        assert_eq!(a.cap(4), 2, "bắt đầu từ 2");
+        assert_eq!(a.cap(1), 1, "không vượt trần");
+        // Chạy ổn nhưng không ai phải chờ chỗ: không tăng
+        for _ in 0..5 {
+            assert!(!a.on_ok(4, "t"));
+        }
+        assert_eq!(a.cap(4), 2);
+        a.wanted = true;
+        assert!(a.on_ok(4, "10:00"), "đã đủ 3 lần ổn và có việc chờ chỗ");
+        assert_eq!(a.cap(4), 3);
+        assert!(a.note.contains("2 → 3"), "{}", a.note);
+        a.wanted = true;
+        assert!(!a.on_ok(4, "t") && !a.on_ok(4, "t"));
+        assert!(a.on_ok(4, "t"));
+        assert_eq!(a.cap(4), 4);
+        a.wanted = true;
+        for _ in 0..5 {
+            assert!(!a.on_ok(4, "t"), "đã chạm trần");
+        }
+        assert!(a.on_limited(4, "14:20"));
+        assert_eq!(a.cap(4), 2);
+        assert!(a.note.contains("4 → 2") && a.note.contains("giới hạn gói"), "{}", a.note);
+        assert!(a.on_limited(4, "t"));
+        assert_eq!(a.cap(4), 1);
+        assert!(!a.on_limited(4, "t"), "thấp nhất là 1");
+        assert_eq!(a.cap(4), 1);
+        a.limit = 9;
+        assert_eq!(a.cap(4), 4, "CEO hạ trần thì theo trần");
     }
 
     #[test]

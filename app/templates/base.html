@@ -48,6 +48,7 @@
     <div class="disp-t">Hàng đợi trống.</div>
     {% endif %}
     {% if !nav.disp_note.is_empty() %}<div class="disp-t{% if nav.disp_state == "limited" %} disp-warn{% endif %}">{{ nav.disp_note }}</div>{% endif %}
+    {% if !nav.disp_workers.is_empty() %}<div class="disp-t">{{ nav.disp_workers }}</div>{% endif %}
     {% if nav.disp_state == "on" || nav.disp_state == "limited" %}
     <form method="post" action="/dispatcher/pause" class="disp-f"><button class="btn sm disp-btn" type="submit">⏸ Tạm dừng</button></form>
     {% else if nav.disp_state == "paused" %}
