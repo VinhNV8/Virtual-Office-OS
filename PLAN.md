@@ -53,7 +53,7 @@ Tôi đã đề xuất sẵn. Bạn chỉ cần **đồng ý hoặc sửa**.
 | D1 | Code app và dữ liệu công ty để chung hay riêng? | **Riêng:** `app/` (code Rust) và `office/` (dữ liệu công ty, git riêng) | Agent chạy trong `office/` không bao giờ sửa được code app. Lịch sử git của công ty sạch |
 | D2 | Định dạng file | **Markdown + YAML frontmatter** | Người đọc được, Claude viết chuẩn, VS Code hiển thị đẹp |
 | D3 | Nguồn sự thật | **File**. SQLite chỉ là index, xoá được | Đúng nguyên tắc "mọi thứ phải ghi file" |
-| D4 | Số worker chạy song song | **1** | Tránh vượt quota gói, tránh 2 agent ghi đè nhau |
+| D4 | Số worker chạy song song | **2** (đổi từ 1 ở G8) | Task độc lập chạy cùng lúc. Không ghi đè nhau nhờ khoá theo vùng ghi; không vượt quota nhờ giữ trước token (xem G8) |
 | D5 | Giao diện web | **HTML render từ server (askama) + htmx**, không Node/React | 1 file `.exe`, không có bước build frontend |
 | D6 | Ai được đổi `status` thành `done`? | **Chỉ Reviewer** (agent) hoặc **CEO** (UI) | Nguyên tắc "không tự duyệt" |
 | D7 | Trả lại tối đa bao nhiêu lần? | **2 lần** rồi chuyển `blocked` → CEO | Tránh vòng lặp đốt token |
@@ -372,7 +372,7 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 - [x] Test runner chạy hoàn toàn bằng fake-claude
 
 **Kết quả 03/12/2026:**
-- **Nút chạy:** trang task có nút **▶ Giao <nhân viên> làm** (task `todo`), **▶ Giao Reviewer kiểm duyệt** (`review`) và **▶ Chạy lại** (task kẹt ở `doing`). Trang Yêu cầu có nút **▶ PM lập kế hoạch** (REQ `new`/`planning`). Mỗi lúc chỉ chạy 1 việc (`workers = 1`).
+- **Nút chạy:** trang task có nút **▶ Giao <nhân viên> làm** (task `todo`), **▶ Giao Reviewer kiểm duyệt** (`review`) và **▶ Chạy lại** (task kẹt ở `doing`). Trang Yêu cầu có nút **▶ PM lập kế hoạch** (REQ `new`/`planning`). Mỗi lúc chỉ chạy 1 việc (`workers = 1`). Từ G8: tối đa `workers` việc có vùng ghi không trùng nhau.
 - **Runner làm Dispatcher (`runner::prepare`):** trước khi gọi claude, kiểm tra phụ thuộc đã `done`, dự án `active`, chưa quá `max_attempts`, agent đang bật, còn ngân sách (task, ngày, tuần của agent). Đạt thì chuyển `todo → doing` và ghi Log `[dispatcher] Giao cho <owner> (RUN-…)`. Không đạt thì không ghi gì và báo lý do.
 - **5.1 Gọi claude:** đúng bộ tham số DEC-0015. Prompt lấy từ `.claude/commands/*.md` (DEC-0013) và **truyền qua stdin**, nên không có vấn đề prompt nhiều dòng trên Windows. Tìm `claude.exe` trong PATH và `~/.local/bin`. `VO_CLAUDE_BIN` ghi đè đường dẫn.
 - **5.2 Live:** trang `/runs/RUN-…` hiện từng bước (tool, file đọc/ghi, lệnh Bash, tin nhắn, kết quả), cập nhật mỗi giây. Dùng hỏi định kỳ thay cho SSE, cho gọn. Sidebar báo đang chạy.
@@ -418,7 +418,7 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 **Kết quả 03/12/2026:**
 - **`dispatcher.rs`:** dựng hàng đợi theo đúng thứ tự 6.1 và 6.3: REQ `new`/`planning` → task `review` → task `todo`. Trong mỗi nhóm xếp theo ưu tiên → hạn gần (không có hạn xếp sau) → ngày tạo → mã. Điều kiện chạy (6.2) dùng chung với nút ▶: `runner::check` kiểm tra phụ thuộc, dự án `active`, `max_attempts`, agent bật, ngân sách task/ngày/tuần. Việc chưa chạy được vẫn hiện trong hàng đợi kèm lý do.
 - **Chống lặp đốt token:** nếu lần chạy trước trên cùng mã không có tiến triển (dòng Log cuối là của `[dispatcher]`, ví dụ Reviewer chạy xong mà không đổi gì, hoặc lần chạy bị dừng/lỗi), Dispatcher **không tự chạy lại**, chờ CEO xem. CEO vẫn bấm ▶ tay được. Riêng bị giới hạn gói thì chạy lại sau.
-- **Vòng lặp (6.1):** chỉ chạy khi mở `vo serve`, mỗi `poll_seconds` (30 giây) và **ngay lập tức** khi 1 lần chạy xong, CEO thao tác, hoặc bấm Tiếp tục. Mỗi lúc chỉ 1 lần chạy, dùng chung khoá với nút ▶.
+- **Vòng lặp (6.1):** chỉ chạy khi mở `vo serve`, mỗi `poll_seconds` (30 giây) và **ngay lập tức** khi 1 lần chạy xong, CEO thao tác, hoặc bấm Tiếp tục. Mỗi lúc chỉ 1 lần chạy, dùng chung khoá với nút ▶. Từ G8: mỗi vòng giao đủ số chỗ trống.
 - **6.4–6.5:** Reviewer và cổng duyệt kế hoạch giữ như G1/G5. REQ có `needs_plan_approval` thì dừng ở Chờ duyệt.
 - **6.6 Ngân sách trong lúc chạy:** Runner cộng token của từng tin nhắn trong stream (cùng cách tính với ngân sách). Vượt mức còn lại (nhỏ nhất của task, ngày, tuần agent) thì kill, RUN ghi `killed`, task `blocked` với lý do "Hết ngân sách: lần chạy dùng X token, chỉ còn Y".
 - **6.7 Giới hạn gói:** RUN `rate_limited` thì Dispatcher tạm dừng 30 phút, các lần liên tiếp sau đó tăng lên 60, 120 rồi 240 phút (tối đa). Hết giờ thì tự chạy lại. Lần chạy ổn thì đặt lại bộ đếm. Sidebar báo vàng "Giới hạn gói" kèm giờ chạy lại.
@@ -480,6 +480,22 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 - **Test:** 81 test (thêm 10 test trong `tests/operations.rs`, 1 test `report.rs`, 1 trang web). `cargo clippy` sạch.
 - **Chưa làm:** chưa có khoá chống mở 2 `vo serve` trên cùng `office/`. Nếu mở 2 server ở 2 cổng khác nhau, server sau sẽ coi task đang chạy của server trước là bị kẹt. Hiện chỉ dặn: mỗi `office/` chỉ mở 1 server.
 
+### G8 · Chạy nhiều việc cùng lúc
+
+**Vì sao:** task không phụ thuộc nhau vẫn phải xếp hàng vì chỉ có 1 worker (D4). Không tăng số worker ngay được: Runner so ảnh chụp toàn bộ `office/` trước và sau khi chạy, nên 2 agent chạy cùng lúc sẽ bị tính file của nhau là "ghi ngoài phạm vi" và bị hoàn tác.
+
+**Kết quả 21/12/2026:**
+- **Mỗi task có thư mục kết quả riêng:** ký hiệu `<outputs>` trong `write` của `vo.toml` = `projects/<P>/outputs/<mã task>/**` + các file ghi trong mục `## Output` của task (task cũ khai báo `outputs/landing/index.html` vẫn chạy được). coder, writer, analyst dùng `["<outputs>", "<task>"]`. PM và Reviewer dùng `projects/*/...` thay cho `projects/**/...`. Hồ sơ vai trò, PM, mẫu task, `CLAUDE.md` theo quy ước mới. PM được dặn không nối `depends_on` cho task độc lập.
+- **Khoá theo vùng ghi:** tối đa `workers` lần chạy. 2 việc chỉ chạy cùng lúc khi các glob của chúng không thể khớp cùng 1 file (`guard::globs_overlap`; không chắc thì coi là trùng). Kết quả: task khác nhau chạy song song; Reviewer chạy cạnh người làm task khác; PM chạy một mình; 2 Reviewer (cùng ghi `memory/lessons.md`) chạy lần lượt. Việc phải chờ hiện lý do trên hàng đợi và trang task.
+- **Kiểm tra sau khi chạy (`runner::changes_of`):** bỏ qua file trong vùng của lần chạy diễn ra cùng lúc. File ngoài mọi vùng thì xem Write/Edit trong stream của từng lần chạy để chặn đúng lần đã ghi. Ghi lấn vào vùng của task khác là vi phạm, nhưng không hoàn tác file đó.
+- **Giữ trước token:** trần token còn lại của các lần đang chạy được trừ vào ngân sách ngày và tuần (cùng vai trò, cùng phòng ban) khi xét việc mới, nên tổng không vượt giới hạn.
+- **Giới hạn gói:** nhiều việc cùng bị giới hạn trong 1 đợt chỉ tính 1 lần; việc đang chạy được làm nốt.
+- **Báo cáo:** đến hạn mà đang có việc chạy thì ngừng giao việc mới, chờ các việc xong, viết báo cáo rồi chạy tiếp.
+- **Sửa lỗi:** 2 lần chạy bắt đầu cùng giây có thể trùng mã RUN.
+- **Test:** 95 test (thêm 8 test chạy song song bằng fake-claude với kịch bản `slow`, `late`, `intrude`; 4 unit test cho guard).
+- **Đổi D4:** `workers = 2` trong `office/vo.toml`.
+- **Còn biết:** file sửa ngoài web (VS Code) trong lúc agent chạy vẫn bị tính cho agent, như trước G8. Test `web_run_button_live_page_and_stop` có thể lỗi khi máy rất bận: test đọc `/runs` trước khi index được dựng lại (có từ trước G8).
+
 ---
 
 ## 6. Thư viện Rust dự kiến
@@ -532,7 +548,6 @@ Không cần: ORM, framework frontend, Docker, message queue, Redis.
 ## 9. Việc ngoài phạm vi (KHÔNG làm ở phiên bản đầu)
 
 - Nhiều người dùng, đăng nhập, phân quyền
-- Chạy nhiều worker song song
 - Kéo thả thẻ trên Kanban (dùng nút đổi trạng thái là đủ)
 - Sửa prompt trực tiếp trên UI (sửa bằng VS Code)
 - Gọi API trả phí, MCP server riêng, tích hợp Slack/Email
