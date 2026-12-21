@@ -119,9 +119,128 @@ pub fn glob_match(pattern: &str, path: &str) -> bool {
     parts(&p, &s)
 }
 
-/// Phạm vi ghi của agent trong 1 lần chạy: các glob trong vo.toml, `<task>` thay bằng file task đang giao.
-pub fn allowed(patterns: &[String], task_path: &str, path: &str) -> bool {
-    patterns.iter().any(|p| if p == "<task>" { !task_path.is_empty() && path == task_path } else { glob_match(p, path) })
+/// Phạm vi ghi cụ thể của 1 lần chạy, từ các mục `write` trong vo.toml:
+/// `<task>` → file task đang giao, `<outputs>` → vùng output của task ([`output_scope`]).
+/// Không có task (PM lập kế hoạch) thì bỏ 2 ký hiệu này.
+pub fn expand(patterns: &[String], task_path: &str, outputs: &[String]) -> Vec<String> {
+    let mut v: Vec<String> = vec![];
+    for p in patterns {
+        let add: Vec<String> = match p.as_str() {
+            "<task>" if task_path.is_empty() => vec![],
+            "<task>" => vec![task_path.to_string()],
+            "<outputs>" if task_path.is_empty() => vec![],
+            "<outputs>" => outputs.to_vec(),
+            _ => vec![p.clone()],
+        };
+        for a in add {
+            if !v.contains(&a) {
+                v.push(a);
+            }
+        }
+    }
+    v
+}
+
+/// Vùng output của task `task_id` (file task ở `projects/<P>/tasks/`): thư mục riêng `projects/<P>/outputs/<task_id>/**`
+/// cộng các đường dẫn khai báo ở mục `## Output`. Đường dẫn khai báo phải nằm trong `projects/<P>/outputs/`
+/// (viết tắt `outputs/...` tính từ thư mục dự án; kết thúc bằng `/` = cả thư mục). Đường dẫn khác bị bỏ qua.
+pub fn output_scope(task_path: &str, task_id: &str, declared: &[String]) -> Vec<String> {
+    let Some((pdir, _)) = task_path.rsplit_once("/tasks/") else {
+        return vec![];
+    };
+    let base = format!("{pdir}/outputs/");
+    let mut v = vec![format!("{base}{task_id}/**")];
+    for d in declared {
+        let d = d.replace('\\', "/");
+        let d = d.trim_start_matches("./");
+        let mut full = if d.starts_with("projects/") {
+            d.to_string()
+        } else if d.starts_with("outputs/") {
+            format!("{pdir}/{d}")
+        } else {
+            continue;
+        };
+        if full.ends_with('/') {
+            full.push_str("**");
+        }
+        if full.len() > base.len() && full.starts_with(&base) && !full.split('/').any(|s| s.is_empty() || s == "." || s == "..") && !v.contains(&full) {
+            v.push(full);
+        }
+    }
+    v
+}
+
+/// `path` nằm trong phạm vi ghi (các glob đã [`expand`]).
+pub fn allowed(scope: &[String], path: &str) -> bool {
+    scope.iter().any(|p| glob_match(p, path))
+}
+
+/// 2 glob có thể cùng khớp 1 đường dẫn nào đó không. Không chắc thì trả `true` (an toàn: 2 lần chạy chờ nhau).
+pub fn globs_overlap(a: &str, b: &str) -> bool {
+    fn wild(s: &str) -> bool {
+        s.contains(['*', '?'])
+    }
+    fn seg(x: &str, y: &str) -> bool {
+        match (wild(x), wild(y)) {
+            (false, false) => x == y,
+            (true, false) => glob_match(x, y),
+            (false, true) => glob_match(y, x),
+            (true, true) => true,
+        }
+    }
+    fn go(p: &[&str], q: &[&str]) -> bool {
+        match (p.first(), q.first()) {
+            (None, None) => true,
+            (Some(&"**"), _) => go(&p[1..], q) || (!q.is_empty() && go(p, &q[1..])),
+            (_, Some(&"**")) => go(p, &q[1..]) || (!p.is_empty() && go(&p[1..], q)),
+            (Some(x), Some(y)) => seg(x, y) && go(&p[1..], &q[1..]),
+            _ => false,
+        }
+    }
+    let p: Vec<&str> = a.split('/').collect();
+    let q: Vec<&str> = b.split('/').collect();
+    go(&p, &q)
+}
+
+/// Cặp glob đầu tiên của 2 phạm vi có thể trùng nhau (`None` = 2 lần chạy ghi ở 2 vùng tách biệt).
+pub fn scopes_overlap<'a>(a: &'a [String], b: &'a [String]) -> Option<(&'a str, &'a str)> {
+    a.iter().find_map(|x| b.iter().find(|y| globs_overlap(x, y)).map(|y| (x.as_str(), y.as_str())))
+}
+
+/// File agent đã ghi theo stream-json của claude (tool Write, Edit, MultiEdit, NotebookEdit), tương đối từ office/.
+/// Dùng để biết file nằm ngoài mọi phạm vi là do lần chạy nào ghi, khi nhiều lần chạy diễn ra cùng lúc.
+pub fn written(stream: &str, root: &Path) -> BTreeSet<String> {
+    // Bỏ tiền tố không phân biệt hoa thường (ổ đĩa Windows `D:` / `d:`), so từng ký tự để không lệch byte với chữ có dấu
+    fn strip_ci<'a>(p: &'a str, prefix: &str) -> Option<&'a str> {
+        let mut pc = p.chars();
+        let mut n = 0;
+        for c in prefix.chars() {
+            let x = pc.next()?;
+            if !x.to_lowercase().eq(c.to_lowercase()) {
+                return None;
+            }
+            n += x.len_utf8();
+        }
+        Some(&p[n..])
+    }
+    let r = format!("{}/", root.to_string_lossy().replace('\\', "/").trim_end_matches('/'));
+    let mut out = BTreeSet::new();
+    for l in stream.lines() {
+        if !l.contains("\"tool_use\"") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(l.trim()) else { continue };
+        for c in v["message"]["content"].as_array().into_iter().flatten() {
+            if c["type"] != "tool_use" || !matches!(c["name"].as_str(), Some("Write" | "Edit" | "MultiEdit" | "NotebookEdit")) {
+                continue;
+            }
+            let Some(p) = c["input"]["file_path"].as_str().or_else(|| c["input"]["notebook_path"].as_str()) else { continue };
+            let p = p.replace('\\', "/");
+            let rel = strip_ci(&p, &r).unwrap_or(&p);
+            out.insert(rel.trim_start_matches("./").to_string());
+        }
+    }
+    out
 }
 
 /// Đưa file về như trong `before` (xoá file mới tạo). Lưu bản của agent vào `keep_dir` để CEO xem lại.
@@ -157,9 +276,70 @@ mod tests {
         assert!(glob_match("inbox/REQ-*.md", "inbox/REQ-0002.md"));
         assert!(!glob_match("inbox/REQ-*.md", "inbox/sub/REQ-0002.md"));
         assert!(!glob_match("memory/lessons.md", "memory/decisions.md"));
-        let w = vec!["projects/**/outputs/**".to_string(), "<task>".into()];
-        assert!(allowed(&w, "projects/P/tasks/T-0001.md", "projects/P/tasks/T-0001.md"));
-        assert!(!allowed(&w, "projects/P/tasks/T-0001.md", "projects/P/tasks/T-0002.md"));
+        let w = expand(&["projects/**/outputs/**".to_string(), "<task>".into()], "projects/P/tasks/T-0001.md", &[]);
+        assert!(allowed(&w, "projects/P/tasks/T-0001.md"));
+        assert!(!allowed(&w, "projects/P/tasks/T-0002.md"));
+        assert_eq!(expand(&["<task>".to_string(), "<outputs>".into(), "inbox/REQ-*.md".into()], "", &["x".into()]), ["inbox/REQ-*.md"]);
+    }
+
+    #[test]
+    fn output_scopes() {
+        let t = "projects/P-002-blog/tasks/T-0003.md";
+        let decl: Vec<String> = ["outputs/landing/index.html", "projects/P-002-blog/outputs/a.md", "outputs/site/", "projects/P-009-khac/outputs/x.md", "company/charter.md", "outputs/../tasks/T-0004.md", "./outputs/b.md"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(
+            output_scope(t, "T-0003", &decl),
+            [
+                "projects/P-002-blog/outputs/T-0003/**",
+                "projects/P-002-blog/outputs/landing/index.html",
+                "projects/P-002-blog/outputs/a.md",
+                "projects/P-002-blog/outputs/site/**",
+                "projects/P-002-blog/outputs/b.md",
+            ]
+        );
+        let w = expand(&["<outputs>".to_string(), "<task>".into()], t, &output_scope(t, "T-0003", &decl));
+        assert!(allowed(&w, "projects/P-002-blog/outputs/T-0003/css/a.css"));
+        assert!(allowed(&w, "projects/P-002-blog/outputs/site/index.html"));
+        assert!(!allowed(&w, "projects/P-002-blog/outputs/T-0004/a.md"), "thư mục của task khác");
+        assert!(!allowed(&w, "projects/P-002-blog/outputs/c.md"), "file không khai báo");
+        assert!(allowed(&w, t));
+    }
+
+    #[test]
+    fn overlaps() {
+        let o = globs_overlap;
+        assert!(o("projects/P-2/outputs/T-1/**", "projects/P-2/outputs/T-1/a.md"));
+        assert!(!o("projects/P-2/outputs/T-1/**", "projects/P-2/outputs/T-2/**"));
+        assert!(!o("projects/P-2/outputs/T-1/**", "projects/P-2/outputs/a.md"));
+        assert!(o("projects/P-2/outputs/**", "projects/P-2/outputs/T-2/**"), "glob cũ chồng mọi thư mục output");
+        assert!(o("projects/**/tasks/T-*.md", "projects/P-2/tasks/T-0001.md"));
+        assert!(!o("projects/*/project.md", "projects/P-2/outputs/T-1/**"));
+        assert!(o("projects/**/project.md", "projects/P-2/outputs/T-1/**"), "outputs/T-1/project.md cũng khớp");
+        assert!(!o("projects/*/project.md", "projects/P-2/tasks/T-0001.md"));
+        assert!(o("memory/lessons.md", "memory/lessons.md"));
+        assert!(!o("memory/lessons.md", "memory/decisions.md"));
+        assert!(o("inbox/REQ-*.md", "inbox/REQ-0003.md"));
+        assert!(o("**", "a/b/c"));
+        assert!(!o("a/b", "a/b/c"));
+        let a = ["projects/P-2/outputs/T-1/**".to_string(), "projects/P-2/tasks/T-1.md".into()];
+        let b = ["memory/lessons.md".to_string(), "projects/*/project.md".into(), "projects/P-2/tasks/T-9.md".into()];
+        assert_eq!(scopes_overlap(&a, &b), None);
+        let c = ["projects/*/tasks/T-*.md".to_string()];
+        assert_eq!(scopes_overlap(&a, &c), Some(("projects/P-2/tasks/T-1.md", "projects/*/tasks/T-*.md")));
+    }
+
+    #[test]
+    fn written_paths() {
+        let root = Path::new(r"D:\Văn phòng\office");
+        let s = [
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"d:\\Văn phòng\\office\\projects\\P\\outputs\\a.md"}}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"projects/P/tasks/T-1.md"}}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"company/charter.md"}}]}}"#,
+            "không phải json",
+        ]
+        .join("\n");
+        assert_eq!(written(&s, root).into_iter().collect::<Vec<_>>(), ["projects/P/outputs/a.md", "projects/P/tasks/T-1.md"]);
     }
 
     #[test]

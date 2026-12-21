@@ -73,7 +73,7 @@ pub struct Spec {
     pub bin: PathBuf,
     pub args: Vec<String>,
     pub timeout: Duration,
-    /// Phạm vi ghi của agent (vo.toml `write`)
+    /// Phạm vi ghi cụ thể của lần chạy (vo.toml `write`, đã thay `<task>`, `<outputs>`: [`guard::expand`])
     pub write: Vec<String>,
     pub started: NaiveDateTime,
     pub needs_plan_approval: bool,
@@ -108,6 +108,52 @@ impl Spec {
     fn runner_owned(&self, rel: &str) -> bool {
         rel.starts_with(&format!("{}/{}.", self.dir(), self.run_id))
     }
+    /// Lần chạy này nhìn từ lần chạy khác diễn ra cùng lúc.
+    pub fn peer(&self) -> Peer {
+        Peer { run_id: self.run_id.clone(), target: self.target.clone(), dir: self.dir(), lock: lock(&self.write, &self.target_path) }
+    }
+}
+
+/// Vùng bị khoá khi chạy: phạm vi ghi + file của việc được giao (Runner ghi vào đó trước và sau khi chạy).
+pub fn lock(write: &[String], target_path: &str) -> Vec<String> {
+    let mut v = write.to_vec();
+    if !v.iter().any(|w| w == target_path) {
+        v.push(target_path.to_string());
+    }
+    v
+}
+
+/// 1 lần chạy khác diễn ra cùng lúc (dù chỉ 1 đoạn) với lần chạy đang xét.
+/// File trong vùng của nó, và file nhật ký `runs/.../<run_id>.*` của nó, không tính cho lần chạy đang xét.
+#[derive(Debug, Clone)]
+pub struct Peer {
+    pub run_id: String,
+    pub target: String,
+    /// `runs/YYYY-MM`
+    pub dir: String,
+    pub lock: Vec<String>,
+}
+
+impl Peer {
+    pub fn owns(&self, rel: &str) -> bool {
+        rel.starts_with(&format!("{}/{}.", self.dir, self.run_id)) || guard::allowed(&self.lock, rel)
+    }
+    pub fn log_rel(&self) -> String {
+        format!("{}/{}.log", self.dir, self.run_id)
+    }
+}
+
+/// Lý do `lock` phải chờ 1 lần chạy đang diễn ra (`None` = chạy cùng lúc được).
+pub fn conflict(target: &str, lock: &[String], busy: &[Peer]) -> Option<String> {
+    busy.iter().find_map(|p| {
+        if p.target == target {
+            return Some(format!("Đang chạy ({}).", p.run_id));
+        }
+        guard::scopes_overlap(lock, &p.lock).map(|(a, b)| {
+            let same = if a == b { format!("`{a}`") } else { format!("`{a}` và `{b}`") };
+            format!("Chờ {} ({}) xong: cùng vùng ghi {same}.", p.run_id, p.target)
+        })
+    })
 }
 
 // ---------- 1. Chuẩn bị ----------
@@ -185,6 +231,15 @@ pub struct Checked {
     pub dispatch: bool,
     /// Token còn được dùng trong lần chạy này (nhỏ nhất của task, ngày, tuần). `None` = không giới hạn.
     pub budget_left: Option<u64>,
+    /// Phạm vi ghi cụ thể ([`guard::expand`])
+    pub write: Vec<String>,
+}
+
+impl Checked {
+    /// Vùng bị khoá nếu chạy ([`lock`]).
+    pub fn lock(&self) -> Vec<String> {
+        lock(&self.write, &self.target_path)
+    }
 }
 
 /// Kiểm tra điều kiện chạy `target` (không ghi gì): trạng thái, phụ thuộc, dự án đã duyệt, agent bật, ngân sách.
@@ -195,10 +250,12 @@ pub fn check(o: &Office, cfg: &Config, target: &str, now: NaiveDateTime) -> Resu
 
     let mut dept = String::new();
     let mut doer = None;
+    let mut outputs = vec![];
     let (cmd, target_path, agent, needs_plan_approval, dispatch) = if target.starts_with("T-") {
         let t = o.tasks.iter().find(|t| t.id == target).with_context(|| format!("không tìm thấy {target} (hoặc file lỗi)"))?;
         dept = t.dept.clone();
         doer = Some(t.owner.clone());
+        outputs = guard::output_scope(&t.path, &t.id, &t.outputs);
         match t.status {
             TaskStatus::Todo => {
                 let open: Vec<String> = t
@@ -283,14 +340,21 @@ pub fn check(o: &Office, cfg: &Config, target: &str, now: NaiveDateTime) -> Resu
         }
         cap(d.weekly_tokens, u);
     }
-    Ok(Checked { cmd, target_path, agent, dept, doer, needs_plan_approval, dispatch, budget_left: left })
+    let task_file = if cmd == Cmd::Plan { "" } else { target_path.as_str() };
+    let write = guard::expand(&a.write, task_file, &outputs);
+    Ok(Checked { cmd, target_path, agent, dept, doer, needs_plan_approval, dispatch, budget_left: left, write })
 }
 
 /// Kiểm tra điều kiện, chọn lệnh, giao việc (todo → doing). Lỗi = không ghi gì.
-pub fn prepare(root: &Path, opts: &Options, target: &str, now: NaiveDateTime) -> Result<Spec> {
+/// `busy`: các lần chạy đang diễn ra. Vùng ghi trùng với 1 trong số đó thì không chạy ([`conflict`]).
+pub fn prepare(root: &Path, opts: &Options, target: &str, now: NaiveDateTime, busy: &[Peer]) -> Result<Spec> {
     let o = Office::load(root);
     let cfg: &Config = o.config.as_ref().context("vo.toml lỗi, xem trang Cần duyệt")?;
-    let Checked { cmd, target_path, agent, dept, doer, needs_plan_approval, dispatch, budget_left } = check(&o, cfg, target, now)?;
+    let checked = check(&o, cfg, target, now)?;
+    if let Some(why) = conflict(target, &checked.lock(), busy) {
+        bail!("{target}: {why}");
+    }
+    let Checked { cmd, target_path, agent, dept, doer, needs_plan_approval, dispatch, budget_left, write } = checked;
     let a = &cfg.agents[&agent];
     let profile_text = profile(root, &agent, &dept, doer.as_deref().filter(|_| cmd == Cmd::Review))?;
 
@@ -299,7 +363,8 @@ pub fn prepare(root: &Path, opts: &Options, target: &str, now: NaiveDateTime) ->
     let dir = root.join(format!("runs/{}", now.format("%Y-%m")));
     let mut run_id = base.clone();
     let mut n = 2;
-    while dir.join(format!("{run_id}.log")).exists() || dir.join(format!("{run_id}.json")).exists() {
+    // Có .profile.md = lần chạy khác bắt đầu cùng giây (chưa kịp có .log)
+    while ["log", "json", "profile.md"].iter().any(|e| dir.join(format!("{run_id}.{e}")).exists()) {
         run_id = format!("{base}-{n}");
         n += 1;
     }
@@ -358,7 +423,7 @@ pub fn prepare(root: &Path, opts: &Options, target: &str, now: NaiveDateTime) ->
         bin,
         args,
         timeout: opts.timeout.unwrap_or(Duration::from_secs(cfg.claude.timeout_minutes as u64 * 60)),
-        write: a.write.clone(),
+        write,
         started: now,
         needs_plan_approval,
         pre_files: vec![target_path],
@@ -530,10 +595,9 @@ fn is_doc(p: &str) -> bool {
 /// Các lỗi quy trình của agent trong lần chạy (rỗng = đạt).
 pub fn violations(root: &Path, spec: &Spec, before: &Snapshot, after: &Snapshot, changes: &[Changed]) -> Vec<String> {
     let mut v = vec![];
-    let task_file = if spec.cmd == Cmd::Plan { "" } else { spec.target_path.as_str() };
     for c in changes {
         let p = c.path.as_str();
-        if !guard::allowed(&spec.write, task_file, p) {
+        if !guard::allowed(&spec.write, p) {
             v.push(format!("ghi ngoài phạm vi: {}", c.label()));
             continue;
         }
@@ -610,9 +674,43 @@ fn budget_msg(ex: &Exec) -> String {
     format!("Hết ngân sách: lần chạy dùng {u} token, chỉ còn {l}")
 }
 
+/// Thay đổi tính cho lần chạy `spec` trong số file đã đổi từ lúc bắt đầu, và các lỗi ghi lấn vùng của lần chạy khác.
+///
+/// Bỏ qua: nhật ký của Runner, file CEO sửa qua web (`external`), file trong vùng của lần chạy khác diễn ra cùng lúc (`peers`).
+/// File nằm ngoài mọi vùng thì xem stream của các lần chạy (tool Write/Edit): lần chạy khác ghi mà lần này không ghi thì bỏ qua,
+/// để nó tự chịu khi kết thúc. Không ai nhận thì tính cho lần này (như khi chỉ chạy 1 việc).
+/// Lần này ghi vào vùng của lần chạy khác: là lỗi, nhưng không hoàn tác file đó (có thể đã chứa việc của lần chạy kia).
+pub fn changes_of(root: &Path, spec: &Spec, stream: &str, diff: Vec<Changed>, external: &BTreeSet<String>, peers: &[Peer]) -> (Vec<Changed>, Vec<String>) {
+    let mine = guard::written(stream, root);
+    let mut theirs: Option<BTreeSet<String>> = None;
+    let mut intrusions = vec![];
+    let changes = diff
+        .into_iter()
+        .filter(|c| {
+            let p = c.path.as_str();
+            if spec.runner_owned(p) || external.contains(p) {
+                return false;
+            }
+            if let Some(peer) = peers.iter().find(|x| x.owns(p)) {
+                if mine.contains(p) && !guard::allowed(&spec.write, p) {
+                    intrusions.push(format!("ghi vào vùng của lần chạy {} ({}): {}", peer.run_id, peer.target, c.label()));
+                }
+                return false;
+            }
+            if peers.is_empty() || guard::allowed(&spec.write, p) || mine.contains(p) {
+                return true;
+            }
+            let theirs = theirs.get_or_insert_with(|| peers.iter().flat_map(|x| guard::written(&fs::read_to_string(root.join(x.log_rel())).unwrap_or_default(), root)).collect());
+            !theirs.contains(p)
+        })
+        .collect();
+    (changes, intrusions)
+}
+
 /// Kiểm tra, hoàn tác nếu sai, cập nhật trạng thái theo kết quả, ghi `RUN-*.json`.
 /// `external`: file CEO sửa qua web trong lúc chạy (không tính là của agent).
-pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external: &BTreeSet<String>, now: NaiveDateTime) -> Result<Outcome> {
+/// `peers`: các lần chạy khác diễn ra cùng lúc ([`changes_of`]).
+pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external: &BTreeSet<String>, peers: &[Peer], now: NaiveDateTime) -> Result<Outcome> {
     let has_result = ex.stream.lines().any(|l| l.contains("\"type\":\"result\""));
     let res = with_partial_usage(parse_stream(&ex.stream), &ex.stream, has_result);
     let exit = match ex.stopped {
@@ -634,8 +732,9 @@ pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external
     };
 
     let after = Snapshot::take(root);
-    let changes: Vec<Changed> = Snapshot::diff(before, &after).into_iter().filter(|c| !spec.runner_owned(&c.path) && !external.contains(&c.path)).collect();
-    let viol = violations(root, spec, before, &after, &changes);
+    let (changes, intrusions) = changes_of(root, spec, &ex.stream, Snapshot::diff(before, &after), external, peers);
+    let mut viol = violations(root, spec, before, &after, &changes);
+    viol.extend(intrusions);
     let mut out = Outcome { exit, changed: changes.iter().map(Changed::label).collect(), result: res.clone(), ..Default::default() };
     let mut files: Vec<String> = spec.pre_files.clone();
     files.extend(changes.iter().map(|c| c.path.clone()));

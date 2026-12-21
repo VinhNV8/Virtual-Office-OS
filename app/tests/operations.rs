@@ -82,7 +82,7 @@ fn json_rel(run: &str) -> String {
 
 async fn wait(s: &AppState, run: &str) {
     for _ in 0..600 {
-        if s.run_handle(run).unwrap().done() && s.active_run().is_none() {
+        if s.run_handle(run).unwrap().done() && s.active_runs().is_empty() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -93,7 +93,7 @@ async fn wait(s: &AppState, run: &str) {
 /// Giả lập app tắt đột ngột: Runner đã giao việc + đã ghi 1 phần stream, nhưng chưa có `RUN-*.json`.
 fn crash_mid_run(root: &Path, target: &str) -> String {
     let opts = Options { bin: Some(PathBuf::from(FAKE)), timeout: None };
-    let spec = runner::prepare(root, &opts, target, at("2026-12-03 10:00")).unwrap();
+    let spec = runner::prepare(root, &opts, target, at("2026-12-03 10:00"), &[]).unwrap();
     let msg = r#"{"type":"assistant","message":{"id":"msg_1","content":[{"type":"text","text":"Đang viết"}],"usage":{"input_tokens":10,"cache_creation_input_tokens":2000,"cache_read_input_tokens":5000,"output_tokens":300}}}"#;
     w(root, &spec.log_rel(), &format!("{msg}\n"));
     spec.run_id
@@ -339,6 +339,6 @@ fn dept_rules() {
     w(&root, "vo.toml", &(read(&root, "vo.toml") + "\n[depts.sales]\nenabled = false\n"));
     assert_eq!(errors(&root), Vec::<String>::new());
     let opts = Options { bin: Some(PathBuf::from(FAKE)), timeout: None };
-    let e = runner::prepare(&root, &opts, "T-0002", at("2026-12-03 10:00")).unwrap_err();
+    let e = runner::prepare(&root, &opts, "T-0002", at("2026-12-03 10:00"), &[]).unwrap_err();
     assert!(e.to_string().contains("Phòng ban sales đang tắt"), "{e}");
 }

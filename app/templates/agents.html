@@ -36,7 +36,8 @@
       <dl class="kv">
         <dt>Trạng thái</dt><dd>{% if cur.enabled %}Đang bật{% else %}Đã tắt{% endif %}</dd>
         <dt>Công cụ được dùng</dt><dd>{% for t in cur.tools %}<code class="chip">{{ t }}</code>{% endfor %}</dd>
-        <dt>Được ghi vào</dt><dd>{% for w in cur.write %}<code class="chip">{{ w }}</code>{% endfor %}</dd>
+        <dt>Được ghi vào</dt><dd>{% for w in cur.write %}<code class="chip">{{ w }}</code>{% endfor %}
+          <div class="small muted"><code>&lt;task&gt;</code> = file task được giao. <code>&lt;outputs&gt;</code> = thư mục <code>outputs/&lt;mã task&gt;/</code> của dự án và các file ghi trong mục Output của task.</div></dd>
       </dl>
     </section>
 

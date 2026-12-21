@@ -28,7 +28,7 @@ PM **chỉ lập kế hoạch**, không tự làm nội dung hay code.
 2. Mỗi task phải:
    - Làm xong trong **1 lần chạy** (khoảng ≤ 30 lượt). Việc lớn thì chia nhỏ.
    - Có **1 người làm** (`owner`) và **2–5 Acceptance Criteria kiểm tra được**. Không viết "hay", "đẹp", "tốt".
-   - Ghi rõ **đường dẫn output** trong `projects/<P>/outputs/`.
+   - Ghi rõ **đường dẫn output** trong `projects/<P>/outputs/<mã task>/`.
    - Có `depends_on` đúng thứ tự. Không tạo vòng phụ thuộc.
    - Có `budget_tokens` (gợi ý: việc nhỏ 150000, vừa 300000, lớn 500000).
 3. Tối đa **8 task** cho 1 REQ. Cần nhiều hơn thì chia giai đoạn, ghi phần sau vào mục "Phạm vi > Không làm" của project.

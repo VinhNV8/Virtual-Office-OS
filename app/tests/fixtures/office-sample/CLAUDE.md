@@ -21,7 +21,7 @@ Vai trò cụ thể của bạn nằm trong `agents/<vai-trò>.md`. **Đọc fil
 | `inbox/REQ-xxxx.md` | Yêu cầu CEO giao | CEO tạo. PM đổi `status` |
 | `projects/P-xxx-slug/project.md` | Mục tiêu, phạm vi dự án | PM |
 | `projects/P-xxx-slug/tasks/T-xxxx.md` | 1 task = 1 file | PM tạo. Người được giao và Reviewer cập nhật |
-| `projects/P-xxx-slug/outputs/` | Sản phẩm làm ra | Người được giao task |
+| `projects/P-xxx-slug/outputs/T-xxxx/` | Sản phẩm của từng task (mỗi task 1 thư mục) | Người được giao task đó |
 | `memory/decisions.md` | Quyết định của CEO (chỉ ghi thêm) | Chỉ CEO |
 | `memory/lessons.md` | Bài học (chỉ ghi thêm) | Reviewer |
 | `knowledge/` | Sản phẩm, quy trình, playbook | CEO (agent đề xuất qua task) |

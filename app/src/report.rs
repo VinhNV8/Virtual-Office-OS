@@ -239,7 +239,7 @@ pub fn daily(o: &Office, cfg: &Config, d: NaiveDate, now: NaiveDateTime) -> Stri
     out.push_str("\n## Hàng đợi\n");
     let doing: Vec<String> = o.tasks.iter().filter(|t| t.status == TaskStatus::Doing).map(|t| format!("{} ({})", t.id, t.owner)).collect();
     let _ = writeln!(out, "- Đang làm: {}", if doing.is_empty() { "Không có".into() } else { doing.join(", ") });
-    let q = dispatcher::queue(o, cfg, now);
+    let q = dispatcher::queue(o, cfg, now, &[]);
     let ready: Vec<String> = q.iter().filter(|i| i.ready()).take(5).map(|i| format!("{} {} ({})", i.cmd.label(), i.target, i.agent)).collect();
     let _ = writeln!(out, "- Sắp chạy: {}", if ready.is_empty() { "Không có".into() } else { ready.join(" → ") });
     let waiting: Vec<&dispatcher::Item> = q.iter().filter(|i| !i.ready()).collect();

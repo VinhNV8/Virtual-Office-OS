@@ -120,6 +120,8 @@ pub struct Task {
     pub blocked_reason: String,
     pub criteria_done: usize,
     pub criteria_total: usize,
+    /// Các đường dẫn ghi trong mục `## Output` (nguyên văn, bỏ `- ` và dấu `` ` ``).
+    pub outputs: Vec<String>,
     pub sections: Vec<String>,
     pub log: Vec<LogEntry>,
     pub path: String,
@@ -344,6 +346,16 @@ pub fn criteria(doc: &Doc) -> (usize, usize) {
         }
     }
     (done, total)
+}
+
+/// Đường dẫn trong mục `## Output`: mỗi dòng `- <đường dẫn>` (bỏ dấu `` ` ``, lấy phần trước khoảng trắng đầu tiên).
+pub fn outputs(doc: &Doc) -> Vec<String> {
+    section_lines(doc, "Output")
+        .into_iter()
+        .filter_map(|(_, l)| l.trim_start().strip_prefix("- "))
+        .filter_map(|l| l.trim().trim_start_matches('`').split(['`', ' ', '\t']).next().map(str::to_string))
+        .filter(|p| !p.is_empty())
+        .collect()
 }
 
 /// Các dòng (kèm số dòng) thuộc mục `## name`.

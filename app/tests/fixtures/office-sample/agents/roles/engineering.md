@@ -12,7 +12,7 @@ Tiêu chuẩn: **đơn giản trước**, chạy được, có hướng dẫn d�
 5. 10 mục cuối của `memory/lessons.md`, ưu tiên bài học gắn `[engineering]`
 
 ## Được phép ghi
-- `projects/<P>/outputs/**` của dự án chứa task
+- Thư mục riêng của task `projects/<P>/outputs/<mã task>/` và các file ghi trong mục `## Output` của task
 - File task được giao: trường `status`, `blocked_reason`, đánh dấu `[x]` ở Acceptance Criteria, thêm dòng mới vào `## Log`
 
 ## KHÔNG được

@@ -136,6 +136,7 @@ impl Ctx {
 
     fn nav(&self, active: &'static str) -> Nav {
         let today = self.today_tokens();
+        let runs = self.s.active_runs();
         Nav {
             active,
             office: self.s.config().map(|c| c.office.name).unwrap_or_else(|| "Virtual Office".into()),
@@ -150,11 +151,13 @@ impl Ctx {
             errors: self.s.error_count(),
             flash_msg: String::new(),
             flash_err: false,
-            running: self.s.active_run().map(|r| r.spec.run_id.clone()).unwrap_or_default(),
-            running_label: self
-                .s
-                .active_run()
-                .map(|r| format!("{} {} · {}", r.spec.cmd.label(), r.spec.target, fmt::agent_label(&r.spec.agent)))
+            running: runs.first().map(|r| r.spec.run_id.clone()).unwrap_or_default(),
+            running_label: runs
+                .first()
+                .map(|r| {
+                    let more = if runs.len() > 1 { format!(" (+{} việc khác)", runs.len() - 1) } else { String::new() };
+                    format!("{} {} · {}{more}", r.spec.cmd.label(), r.spec.target, fmt::agent_label(&r.spec.agent))
+                })
                 .unwrap_or_default(),
             disp_state: "",
             disp_note: String::new(),
@@ -733,12 +736,18 @@ fn dep_item(c: &Ctx, id: &str) -> DepItem {
 
 /// Nút chạy agent trên trang task: (nhãn nút, ghi chú/lý do không chạy được, mã RUN đang chạy trên task này).
 fn run_button(c: &Ctx, t: &TaskRow) -> (String, String, String) {
-    if let Some(r) = c.s.active_run() {
-        return if r.spec.target == t.id {
-            (String::new(), String::new(), r.spec.run_id.clone())
-        } else {
-            (String::new(), format!("Đang chạy {} cho {}. Mỗi lúc chỉ chạy 1 việc.", r.spec.run_id, r.spec.target), String::new())
-        };
+    let runs = c.s.active_runs();
+    if let Some(r) = runs.iter().find(|r| r.spec.target == t.id) {
+        return (String::new(), String::new(), r.spec.run_id.clone());
+    }
+    let workers = c.s.workers();
+    if runs.len() >= workers && matches!(t.status.as_str(), "todo" | "doing" | "review") {
+        let ids: Vec<String> = runs.iter().map(|r| format!("{} ({})", r.spec.run_id, r.spec.target)).collect();
+        return (String::new(), format!("Đang chạy đủ {workers} việc: {}. Chờ 1 việc xong.", ids.join(", ")), String::new());
+    }
+    // Trùng vùng ghi với 1 việc đang chạy
+    if let Some(w) = c.s.queue().into_iter().find(|i| i.target == t.id && i.held).and_then(|i| i.wait) {
+        return (String::new(), w, String::new());
     }
     let who = fmt::agent_label(&t.owner);
     match t.status.as_str() {
@@ -1212,7 +1221,8 @@ pub fn inbox(s: &AppState) -> R {
             }
         })
         .collect();
-    let busy = s.active_run().map(|r| r.spec.run_id.clone()).unwrap_or_default();
+    // PM ghi được mọi task và REQ nên phải chạy một mình: có việc đang chạy thì khoá nút
+    let busy = s.active_runs().iter().map(|r| r.spec.run_id.clone()).collect::<Vec<_>>().join(", ");
     Ok(InboxPage { reqs, busy, nav: c.nav("inbox") }.render())
 }
 

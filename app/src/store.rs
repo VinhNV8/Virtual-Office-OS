@@ -215,8 +215,9 @@ impl Office {
         };
         let (criteria_done, criteria_total) = criteria(d);
         let sections = sections(d);
+        let outputs = outputs(d);
         let log = log(d, &path, &self.log_names, &mut self.issues);
-        Task { criteria_done, criteria_total, sections, log, path, ..t }
+        Task { criteria_done, criteria_total, outputs, sections, log, path, ..t }
     }
 
     fn load_run(&mut self, p: &Path) {

@@ -75,7 +75,7 @@ fn errors(root: &Path) -> Vec<String> {
 
 async fn wait(s: &AppState, run: &str) {
     for _ in 0..600 {
-        if s.run_handle(run).unwrap().done() && s.active_run().is_none() {
+        if s.run_handle(run).unwrap().done() && s.active_runs().is_empty() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -118,7 +118,7 @@ fn queue_order_and_waiting_reasons() {
         &[("REQ-0003", true)],
     );
     let o = Office::load(&root);
-    let q = dispatcher::queue(&o, o.config.as_ref().unwrap(), runner::now());
+    let q = dispatcher::queue(&o, o.config.as_ref().unwrap(), runner::now(), &[]);
     let ids: Vec<&str> = q.iter().map(|i| i.target.as_str()).collect();
     assert_eq!(ids, ["REQ-0003", "T-0003", "T-0004", "T-0005", "T-0002"], "REQ → review → todo; trong nhóm theo ưu tiên");
     assert_eq!((q[0].cmd, q[1].cmd, q[2].cmd), (Cmd::Plan, Cmd::Review, Cmd::Work));
@@ -226,4 +226,141 @@ async fn pause_is_kept_across_restart() {
     let run = s2.tick().expect("tiếp tục thì chạy");
     wait(&s2, &run).await;
     assert_eq!(status(&root, &format!("{P2}/tasks/T-0002.md")), "review");
+}
+
+// ---------- Nhiều việc cùng lúc (workers > 1) ----------
+
+/// Cho chạy `n` việc cùng lúc.
+fn workers(s: &AppState, root: &Path, n: u32) {
+    let f = "vo.toml";
+    let t = read(root, f);
+    assert!(t.contains("workers = 1 "));
+    w(root, f, &t.replacen("workers = 1 ", &format!("workers = {n} "), 1));
+    let g = |a: &[&str]| assert!(Command::new("git").arg("-C").arg(root).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(a).output().unwrap().status.success());
+    g(&["commit", "-q", "-m", "workers", "--", f]);
+    s.refresh().unwrap();
+    assert_eq!(s.workers(), n as usize);
+}
+
+async fn wait_all(s: &AppState, runs: &[String]) {
+    for _ in 0..600 {
+        if runs.iter().all(|r| s.run_handle(r).unwrap().done()) && s.active_runs().is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{runs:?} không kết thúc");
+}
+
+fn run_json(root: &Path, run: &str) -> serde_json::Value {
+    serde_json::from_str(&read(root, &format!("runs/{}-{}/{run}.json", &run[4..8], &run[8..10]))).unwrap()
+}
+
+fn tf(id: &str) -> String {
+    format!("{P2}/tasks/{id}.md")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn independent_tasks_run_at_the_same_time() {
+    let (_t, root, s) = setup(&[("T-0002", "todo", "medium", "[]", "slow"), ("T-0003", "todo", "medium", "[]", "slow"), ("T-0004", "todo", "low", "[]", "ok")], &[]);
+    workers(&s, &root, 2);
+    let runs = s.tick_all();
+    assert_eq!(runs.len(), 2, "2 chỗ trống, 2 task độc lập: giao cả 2");
+    assert_ne!(runs[0], runs[1], "mã lần chạy không trùng dù bắt đầu cùng giây");
+    assert_eq!(doing_count(&root), 2);
+    assert!(s.tick_all().is_empty(), "đủ 2 việc thì không giao thêm");
+    let e = s.start_run("T-0004").unwrap_err().to_string();
+    assert!(e.contains("Đang chạy đủ 2 việc"), "{e}");
+    s.refresh().unwrap();
+    let q = s.queue();
+    let running: Vec<&str> = q.iter().filter(|i| i.held).map(|i| i.target.as_str()).collect();
+    assert_eq!(running, ["T-0002", "T-0003"], "hàng đợi hiện việc đang chạy");
+    wait_all(&s, &runs).await;
+    for (id, run) in [("T-0002", &runs[0]), ("T-0003", &runs[1])] {
+        assert_eq!(status(&root, &tf(id)), "review", "{id}: {}", read(&root, &tf(id)));
+        assert!(root.join(format!("{P2}/outputs/{id}.md")).exists());
+        let j = run_json(&root, run);
+        assert_eq!(j["violations"], serde_json::json!([]), "{id}: {j}");
+        let changed: Vec<String> = j["changed"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+        assert!(changed.iter().all(|c| c.contains(id)), "{id} chỉ tính file của mình: {changed:?}");
+    }
+    let st = Command::new("git").arg("-C").arg(&root).args(["status", "--porcelain"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&st.stdout), "", "mỗi lần chạy đã commit phần của mình");
+    assert_eq!(errors(&root), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn same_output_file_runs_one_after_another() {
+    let (_t, root, s) = setup(&[("T-0002", "todo", "high", "[]", "slow"), ("T-0003", "todo", "medium", "[]", "ok")], &[]);
+    // Cả 2 task cùng ghi 1 file
+    for id in ["T-0002", "T-0003"] {
+        w(&root, &tf(id), &read(&root, &tf(id)).replace(&format!("- outputs/{id}.md"), &format!("- outputs/{id}.md\n- outputs/chung.md")));
+    }
+    workers(&s, &root, 2);
+    let runs = s.tick_all();
+    assert_eq!(runs.len(), 1, "trùng vùng ghi: chỉ giao 1 việc");
+    assert_eq!(s.run_handle(&runs[0]).unwrap().spec.target, "T-0002");
+    s.refresh().unwrap();
+    let it = s.queue().into_iter().find(|i| i.target == "T-0003").unwrap();
+    assert!(it.held && it.wait.as_deref().unwrap().contains("cùng vùng ghi"), "{:?}", it.wait);
+    assert!(it.wait.as_deref().unwrap().contains("outputs/chung.md"), "{:?}", it.wait);
+    let e = s.start_run("T-0003").unwrap_err().to_string();
+    assert!(e.contains("cùng vùng ghi"), "{e}");
+    wait_all(&s, &runs).await;
+    let runs = s.tick_all();
+    let targets: Vec<String> = runs.iter().map(|r| s.run_handle(r).unwrap().spec.target.clone()).collect();
+    assert_eq!(targets, ["T-0002", "T-0003"], "việc trước xong thì việc sau chạy được, cùng lúc với Reviewer duyệt việc trước");
+    wait_all(&s, &runs).await;
+    assert_eq!(status(&root, &tf("T-0002")), "done");
+    assert_eq!(status(&root, &tf("T-0003")), "review");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn planning_runs_alone_but_review_runs_beside_work() {
+    let (_t, root, s) = setup(&[("T-0002", "review", "medium", "[]", "slow"), ("T-0003", "todo", "medium", "[]", "slow")], &[("REQ-0003", true)]);
+    workers(&s, &root, 3);
+    let runs = s.tick_all();
+    let targets: Vec<String> = runs.iter().map(|r| s.run_handle(r).unwrap().spec.target.clone()).collect();
+    assert_eq!(targets, ["REQ-0003"], "PM ghi được mọi task và REQ: chạy một mình");
+    wait_all(&s, &runs).await;
+    let runs = s.tick_all();
+    let targets: Vec<String> = runs.iter().map(|r| s.run_handle(r).unwrap().spec.target.clone()).collect();
+    assert_eq!(targets, ["T-0002", "T-0003"], "Reviewer và người làm task khác chạy cùng lúc");
+    wait_all(&s, &runs).await;
+    assert_eq!(status(&root, &tf("T-0002")), "done");
+    assert_eq!(status(&root, &tf("T-0003")), "review");
+    for r in &runs {
+        assert_eq!(run_json(&root, r)["violations"], serde_json::json!([]));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn out_of_scope_write_is_blamed_on_the_run_that_made_it() {
+    // T-0003 sửa company/charter.md rồi chạy tiếp; T-0002 kết thúc trước, lúc file đó đang bị sửa
+    let (_t, root, s) = setup(&[("T-0002", "todo", "high", "[]", "slow"), ("T-0003", "todo", "medium", "[]", "outside late")], &[]);
+    let charter = read(&root, "company/charter.md");
+    workers(&s, &root, 2);
+    let runs = s.tick_all();
+    assert_eq!(runs.len(), 2);
+    wait_all(&s, &runs).await;
+    assert_eq!(status(&root, &tf("T-0002")), "review", "T-0002 không bị tính lỗi của T-0003: {}", read(&root, &tf("T-0002")));
+    assert_eq!(run_json(&root, &runs[0])["violations"], serde_json::json!([]));
+    assert_eq!(status(&root, &tf("T-0003")), "blocked");
+    let v = run_json(&root, &runs[1])["violations"].to_string();
+    assert!(v.contains("company/charter.md"), "{v}");
+    assert_eq!(read(&root, "company/charter.md"), charter, "đã hoàn tác");
+    assert!(root.join(format!("{P2}/outputs/T-0002.md")).exists(), "việc của T-0002 còn nguyên");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn writing_into_another_running_task_is_a_violation() {
+    let (_t, root, s) = setup(&[("T-0002", "todo", "high", "[]", "slow"), ("T-0003", "todo", "medium", "[]", "intrude T-0002")], &[]);
+    workers(&s, &root, 2);
+    let runs = s.tick_all();
+    assert_eq!(runs.len(), 2);
+    wait_all(&s, &runs).await;
+    assert_eq!(status(&root, &tf("T-0002")), "review");
+    assert_eq!(status(&root, &tf("T-0003")), "blocked");
+    let v = run_json(&root, &runs[1])["violations"].to_string();
+    assert!(v.contains("ghi vào vùng của lần chạy") && v.contains("T-0002"), "{v}");
 }

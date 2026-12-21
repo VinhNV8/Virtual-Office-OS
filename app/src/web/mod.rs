@@ -39,8 +39,8 @@ pub struct Inner {
     write_lock: Mutex<()>,
     fingerprint: Mutex<Option<u64>>,
     flash: Mutex<Option<Flash>>,
-    /// Lần chạy đang diễn ra (chỉ 1 lúc 1 lần: workers = 1)
-    active: Mutex<Option<Arc<RunHandle>>>,
+    /// Các lần chạy đang diễn ra: tối đa `workers` (vo.toml), vùng ghi không trùng nhau
+    active: Mutex<Vec<Arc<RunHandle>>>,
     /// Mọi lần chạy từ khi mở server (cho màn Live)
     runs: Mutex<HashMap<String, Arc<RunHandle>>>,
     pub run_opts: Mutex<runner::Options>,
@@ -78,6 +78,8 @@ pub struct RunHandle {
     stop: tokio::sync::watch::Sender<bool>,
     /// File CEO sửa qua web trong lúc chạy: không tính là của agent
     external: Mutex<BTreeSet<String>>,
+    /// Các lần chạy khác diễn ra cùng lúc (dù chỉ 1 đoạn): file trong vùng của chúng không tính là của agent này
+    peers: Mutex<Vec<runner::Peer>>,
     pub outcome: Mutex<Option<Result<Outcome, String>>>,
 }
 
@@ -115,7 +117,7 @@ impl AppState {
             write_lock: Mutex::new(()),
             fingerprint: Mutex::new(None),
             flash: Mutex::new(None),
-            active: Mutex::new(None),
+            active: Mutex::new(vec![]),
             runs: Mutex::new(HashMap::new()),
             run_opts: Mutex::new(runner::Options::default()),
             auto: Mutex::new(Auto::default()),
@@ -143,7 +145,8 @@ impl AppState {
         let issues = rules::validate(&o);
         let mut c = index::open(&self.0.db)?;
         let n = index::reindex(&mut c, &o)?;
-        *self.0.queue.lock().unwrap() = o.config.as_ref().map(|cfg| dispatcher::queue(&o, cfg, runner::now())).unwrap_or_default();
+        let busy = self.busy();
+        *self.0.queue.lock().unwrap() = o.config.as_ref().map(|cfg| dispatcher::queue(&o, cfg, runner::now(), &busy)).unwrap_or_default();
         *self.0.issues.lock().unwrap() = issues;
         *self.0.config.lock().unwrap() = o.config;
         let fp = fingerprint(&self.0.root);
@@ -160,15 +163,12 @@ impl AppState {
     /// `target`: mã REQ/task bị thao tác (rỗng nếu tạo mới). Agent đang chạy trên đúng mã đó thì từ chối.
     pub fn apply(&self, target: &str, op: impl FnOnce(&Ceo) -> Result<Change>) -> Result<Change> {
         let _g = self.0.write_lock.lock().unwrap();
-        let active = self.active_run();
-        if let Some(r) = &active
-            && !target.is_empty()
-            && r.spec.target == target
-        {
+        let active = self.active_runs();
+        if let Some(r) = active.iter().find(|r| !target.is_empty() && r.spec.target == target) {
             anyhow::bail!("Agent đang chạy trên {target} ({}). Chờ xong hoặc bấm Dừng rồi thao tác.", r.spec.run_id);
         }
         let ch = op(&Ceo::new(&self.0.root))?;
-        if let Some(r) = active {
+        for r in &active {
             r.external.lock().unwrap().extend(ch.files.iter().cloned());
         }
         let mut flash = ch.flash.clone();
@@ -187,8 +187,19 @@ impl AppState {
         Ok(Change { flash, ..ch })
     }
 
-    pub fn active_run(&self) -> Option<Arc<RunHandle>> {
+    /// Các lần chạy đang diễn ra, theo thứ tự bắt đầu.
+    pub fn active_runs(&self) -> Vec<Arc<RunHandle>> {
         self.0.active.lock().unwrap().clone()
+    }
+
+    /// Các lần chạy đang diễn ra, nhìn từ việc sắp chạy (để kiểm tra trùng vùng ghi).
+    pub fn busy(&self) -> Vec<runner::Peer> {
+        self.active_runs().iter().map(|r| r.spec.peer()).collect()
+    }
+
+    /// Số việc được chạy cùng lúc: `[dispatcher] workers` trong vo.toml (ít nhất 1).
+    pub fn workers(&self) -> usize {
+        self.config().map(|c| c.dispatcher.workers).unwrap_or(1).max(1) as usize
     }
 
     pub fn run_handle(&self, id: &str) -> Option<Arc<RunHandle>> {
@@ -196,13 +207,18 @@ impl AppState {
     }
 
     /// Bắt đầu 1 lần chạy cho task/REQ `target` (G5). Trả mã RUN. Cần đang ở trong tokio runtime.
+    /// Từ chối khi đã chạy đủ `workers` việc, hoặc vùng ghi trùng với 1 lần chạy đang diễn ra.
     pub fn start_run(&self, target: &str) -> Result<String> {
         let _g = self.0.write_lock.lock().unwrap();
-        if let Some(r) = self.active_run() {
-            anyhow::bail!("Đang chạy {} ({}). Mỗi lúc chỉ chạy 1 việc.", r.spec.run_id, r.spec.target);
+        let active = self.active_runs();
+        let workers = self.workers();
+        if active.len() >= workers {
+            let ids: Vec<String> = active.iter().map(|r| format!("{} ({})", r.spec.run_id, r.spec.target)).collect();
+            anyhow::bail!("Đang chạy đủ {workers} việc: {}. Chờ 1 việc xong (số việc chạy cùng lúc: `workers` trong vo.toml).", ids.join(", "));
         }
         let opts = self.0.run_opts.lock().unwrap().clone();
-        let spec = runner::prepare(&self.0.root, &opts, target, runner::now())?;
+        let busy: Vec<runner::Peer> = active.iter().map(|r| r.spec.peer()).collect();
+        let spec = runner::prepare(&self.0.root, &opts, target, runner::now(), &busy)?;
         let before = Snapshot::take(&self.0.root);
         let (tx, rx) = tokio::sync::watch::channel(false);
         let h = Arc::new(RunHandle {
@@ -210,10 +226,15 @@ impl AppState {
             events: Events::default(),
             stop: tx,
             external: Mutex::new(BTreeSet::new()),
+            peers: Mutex::new(busy),
             outcome: Mutex::new(None),
         });
         let id = h.spec.run_id.clone();
-        *self.0.active.lock().unwrap() = Some(h.clone());
+        let me = h.spec.peer();
+        for r in &active {
+            r.peers.lock().unwrap().push(me.clone());
+        }
+        self.0.active.lock().unwrap().push(h.clone());
         self.0.runs.lock().unwrap().insert(id.clone(), h.clone());
         drop(_g);
         let _ = self.refresh();
@@ -239,7 +260,7 @@ impl AppState {
             }
             let exit = res.as_ref().ok().map(|o| o.exit);
             *h.outcome.lock().unwrap() = Some(res);
-            *s.0.active.lock().unwrap() = None;
+            s.0.active.lock().unwrap().retain(|r| !Arc::ptr_eq(r, &h));
             if let Some(e) = exit {
                 s.after_run(e);
             }
@@ -253,7 +274,8 @@ impl AppState {
     fn finish_run(&self, h: &RunHandle, before: &Snapshot, ex: &runner::Exec) -> Result<Outcome> {
         let _g = self.0.write_lock.lock().unwrap();
         let external = h.external.lock().unwrap().clone();
-        let mut o = runner::finalize(&self.0.root, &h.spec, before, ex, &external, runner::now())?;
+        let peers = h.peers.lock().unwrap().clone();
+        let mut o = runner::finalize(&self.0.root, &h.spec, before, ex, &external, &peers, runner::now())?;
         if git::is_repo(&self.0.root) {
             let g = self.config().map(|c| c.git).unwrap_or_default();
             let msg = format!("{}\n\n{}", o.commit_subject, o.note);
@@ -286,7 +308,7 @@ impl AppState {
     /// Task kẹt ở `doing` → `todo`, lần chạy dở → ghi RUN json, rồi commit. Trả các dòng mô tả.
     pub fn recover(&self) -> Result<Vec<String>> {
         let _g = self.0.write_lock.lock().unwrap();
-        if self.active_run().is_some() {
+        if !self.active_runs().is_empty() {
             return Ok(vec![]);
         }
         let mut r = runner::recover(&self.0.root, runner::now())?;
@@ -323,7 +345,7 @@ impl AppState {
     /// Việc định kỳ (G7.1, 7.2, 7.6): viết báo cáo ngày/tuần đến hạn, sau báo cáo ngày thì sao lưu (1 lần/ngày).
     /// Chạy cả khi Dispatcher tạm dừng. Không viết lúc agent đang chạy để số liệu trọn vẹn.
     pub fn chores(&self, now: chrono::NaiveDateTime) -> Vec<String> {
-        if self.active_run().is_some() {
+        if !self.active_runs().is_empty() {
             return vec![];
         }
         let _g = self.0.write_lock.lock().unwrap();
@@ -390,17 +412,23 @@ impl AppState {
         Ok(m)
     }
 
-    /// 1 vòng Dispatcher: rảnh thì giao việc đầu tiên sẵn sàng trong hàng đợi. Trả mã RUN nếu có giao.
+    /// 1 vòng Dispatcher: còn chỗ (`workers`) thì giao lần lượt các việc sẵn sàng trong hàng đợi,
+    /// bỏ qua việc trùng vùng ghi với việc đang chạy hoặc vừa giao. Trả mã RUN của việc đầu tiên được giao ([`Self::tick_all`]).
     /// Cần đang ở trong tokio runtime.
     pub fn tick(&self) -> Option<String> {
+        self.tick_all().into_iter().next()
+    }
+
+    /// Như [`Self::tick`], trả mọi mã RUN đã giao trong vòng này.
+    pub fn tick_all(&self) -> Vec<String> {
         let now = runner::now();
         {
             let mut a = self.0.auto.lock().unwrap();
             if a.paused {
-                return None;
+                return vec![];
             }
             match a.until {
-                Some(u) if now < u => return None,
+                Some(u) if now < u => return vec![],
                 Some(_) => {
                     a.until = None;
                     a.last = "Hết thời gian chờ giới hạn gói, chạy tiếp.".into();
@@ -408,26 +436,38 @@ impl AppState {
                 None => {}
             }
         }
-        if self.active_run().is_some() {
-            return None;
+        let mut free = self.workers().saturating_sub(self.active_runs().len());
+        if free == 0 {
+            return vec![];
         }
         let o = Office::load(&self.0.root);
-        let cfg = o.config.as_ref()?;
-        let items = dispatcher::queue(&o, cfg, now);
+        let Some(cfg) = o.config.as_ref() else { return vec![] };
+        let items = dispatcher::queue(&o, cfg, now, &self.busy());
+        let mut started: Vec<(String, &dispatcher::Item)> = vec![];
         let mut errs = vec![];
         for it in items.iter().filter(|i| i.ready()) {
+            if free == 0 {
+                break;
+            }
+            // Trùng vùng ghi với việc vừa giao trong vòng này: để vòng sau
+            if started.iter().any(|(_, s)| crate::guard::scopes_overlap(&s.lock, &it.lock).is_some()) {
+                continue;
+            }
             match self.start_run(&it.target) {
                 Ok(id) => {
-                    self.0.auto.lock().unwrap().last = format!("{} {}: tự giao {} ({id}).", now.format("%H:%M"), it.cmd.label(), it.target);
-                    return Some(id);
+                    free -= 1;
+                    started.push((id, it));
                 }
                 Err(e) => errs.push(format!("{}: {e:#}", it.target)),
             }
         }
-        if !errs.is_empty() {
+        if !started.is_empty() {
+            let what: Vec<String> = started.iter().map(|(id, it)| format!("{} {} ({id})", it.cmd.label(), it.target)).collect();
+            self.0.auto.lock().unwrap().last = format!("{} tự giao: {}.", now.format("%H:%M"), what.join(" · "));
+        } else if !errs.is_empty() {
             self.0.auto.lock().unwrap().last = format!("Không giao được: {}", errs.join(" · "));
         }
-        None
+        started.into_iter().map(|(id, _)| id).collect()
     }
 
     /// Vòng Dispatcher chạy nền (chỉ `vo serve`): mỗi `poll_seconds` giây, hoặc ngay khi có việc đổi.

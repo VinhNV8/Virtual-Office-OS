@@ -9,6 +9,9 @@
 //!   hang        sinh 1 tiến trình con rồi treo (test Dừng / timeout, kill cả cây)
 //!   ratelimit   trả kết quả bị giới hạn gói (429)
 //!   crash       in 1 dòng rồi thoát mã 1, không có dòng result
+//!   intrude T-x làm như ok nhưng ghi thêm vào thư mục output của task T-x
+//!   slow ...    chờ 1,5 giây rồi chạy kịch bản phía sau (mặc định ok)
+//!   ... late    làm xong (ok/outside/intrude) rồi chờ 3 giây mới trả kết quả
 //! Dòng đầu (system/init) có `args` để test kiểm tra tham số.
 
 use std::fs;
@@ -157,6 +160,22 @@ fn main() {
     };
     let text = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
     let scenario = text.lines().find_map(|l| l.trim().strip_prefix("fake:")).map(|s| s.trim().to_string()).unwrap_or("ok".into());
+    // `slow <kịch bản>`: chờ 1,5 giây trước khi làm (test nhiều lần chạy cùng lúc)
+    let scenario = match scenario.strip_prefix("slow") {
+        Some(rest) => {
+            std::thread::sleep(Duration::from_millis(1500));
+            match rest.trim() {
+                "" => "ok".to_string(),
+                r => r.to_string(),
+            }
+        }
+        None => scenario,
+    };
+    // `<kịch bản> late`: làm xong rồi chờ 3 giây mới trả kết quả
+    let (scenario, late) = match scenario.strip_suffix(" late") {
+        Some(s) => (s.to_string(), true),
+        None => (scenario, false),
+    };
     let status = text.lines().find_map(|l| l.strip_prefix("status:")).unwrap_or("").trim().to_string();
     let owner = text.lines().find_map(|l| l.strip_prefix("owner:")).unwrap_or("pm").trim().to_string();
     // Giờ thật của máy, như Claude thật (lấy bằng `date`). Báo cáo ngày/tuần dựa vào giờ này
@@ -206,11 +225,21 @@ fn main() {
             };
             fs::write(&path, new).unwrap();
             tool("Edit", serde_json::json!({"file_path": path.to_string_lossy()}));
+            if let Some(other) = scenario.strip_prefix("intrude ") {
+                // Ghi vào thư mục output của task khác (đang chạy cùng lúc)
+                let p = path.parent().unwrap().parent().unwrap().join("outputs").join(other.trim()).join("chen-ngang.md");
+                fs::create_dir_all(p.parent().unwrap()).unwrap();
+                fs::write(&p, "Agent ghi lấn.\n").unwrap();
+                tool("Write", serde_json::json!({"file_path": p.to_string_lossy()}));
+            }
             if scenario == "outside" {
                 let p = Path::new("company/charter.md");
                 let t = fs::read_to_string(p).unwrap_or_default();
                 fs::write(p, format!("{t}\nAgent sửa bậy.\n")).unwrap();
                 tool("Edit", serde_json::json!({"file_path": "company/charter.md"}));
+            }
+            if late {
+                std::thread::sleep(Duration::from_secs(3));
             }
             result(&format!("Đã xong {id}."));
         }

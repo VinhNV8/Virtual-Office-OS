@@ -120,7 +120,7 @@ async fn work_ok_moves_task_to_review_and_commits() {
     let st = Command::new("git").arg("-C").arg(&root).args(["status", "--porcelain"]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&st.stdout), "", "mọi file của lần chạy đã được commit");
     assert_eq!(errors(&root), Vec::<String>::new());
-    assert!(s.active_run().is_none());
+    assert!(s.active_runs().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

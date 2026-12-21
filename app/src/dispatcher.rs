@@ -4,6 +4,10 @@
 //! **(3)** task `todo` → agent phụ trách. Trong mỗi nhóm: ưu tiên `urgent > high > medium > low` → hạn gần hơn
 //! → tạo trước → mã nhỏ hơn.
 //!
+//! Chạy cùng lúc tối đa `workers` việc (vo.toml). 2 việc chỉ chạy cùng lúc khi vùng ghi của chúng không thể trùng nhau
+//! ([`runner::conflict`]): task khác nhau ghi vào `outputs/<mã task>/` riêng nên chạy song song được; PM (ghi được mọi task)
+//! chạy một mình; 2 Reviewer (cùng ghi `memory/lessons.md`) chạy lần lượt.
+//!
 //! Điều kiện chạy dùng chung với nút ▶ ([`runner::check`]). Thêm 1 luật chống lặp đốt token: lần chạy trước
 //! trên cùng mã không có tiến triển (dòng Log cuối là của `[dispatcher]`) thì **không tự chạy lại**, chờ CEO
 //! xem (bấm ▶ tay, gỡ chặn, hoặc yêu cầu PM sửa). Ngoại lệ: bị giới hạn gói, hoặc khôi phục sau khi app tắt đột ngột, thì chạy lại.
@@ -26,6 +30,10 @@ pub struct Item {
     pub created: String,
     /// `None` = sẵn sàng chạy. `Some(lý do)` = đang chờ.
     pub wait: Option<String>,
+    /// Chờ vì 1 lần chạy đang diễn ra (cùng việc hoặc cùng vùng ghi), không phải vì điều kiện của việc
+    pub held: bool,
+    /// Vùng bị khoá nếu chạy ([`runner::lock`]). Rỗng khi việc chưa chạy được vì lý do khác
+    pub lock: Vec<String>,
 }
 
 impl Item {
@@ -54,16 +62,30 @@ pub fn stalled(log: &[LogEntry]) -> Option<String> {
 }
 
 /// Hàng đợi theo đúng thứ tự Dispatcher sẽ chạy. Gồm cả việc đang chờ (kèm lý do), để hiện trên UI.
-pub fn queue(o: &Office, cfg: &Config, now: NaiveDateTime) -> Vec<Item> {
-    let wait = |target: &str, log: &[LogEntry]| -> Option<String> {
-        if let Err(e) = runner::check(o, cfg, target, now) {
-            return Some(format!("{e:#}"));
+/// `busy`: các lần chạy đang diễn ra. Việc trùng vùng ghi với 1 trong số đó thì chờ ([`runner::conflict`]).
+pub fn queue(o: &Office, cfg: &Config, now: NaiveDateTime, busy: &[runner::Peer]) -> Vec<Item> {
+    // (lý do chờ, chờ vì lần chạy khác, vùng khoá)
+    let wait = |target: &str, log: &[LogEntry]| -> (Option<String>, bool, Vec<String>) {
+        let c = match runner::check(o, cfg, target, now) {
+            Ok(c) => c,
+            Err(e) => {
+                // Đang chạy thì lỗi trạng thái (vd đang `doing`) không phải lý do thật
+                return match busy.iter().find(|p| p.target == target) {
+                    Some(p) => (Some(format!("Đang chạy ({}).", p.run_id)), true, vec![]),
+                    None => (Some(format!("{e:#}")), false, vec![]),
+                };
+            }
+        };
+        let lock = c.lock();
+        if let Some(why) = runner::conflict(target, &lock, busy) {
+            return (Some(why), true, lock);
         }
-        stalled(log)
+        (stalled(log), false, lock)
     };
     let mut items: Vec<(u8, Item)> = vec![];
     for r in &o.requests {
         if matches!(r.status, RequestStatus::New | RequestStatus::Planning) {
+            let (wait, held, lock) = wait(&r.id, &r.log);
             items.push((
                 0,
                 Item {
@@ -74,7 +96,9 @@ pub fn queue(o: &Office, cfg: &Config, now: NaiveDateTime) -> Vec<Item> {
                     priority: r.priority,
                     deadline: r.deadline.clone(),
                     created: r.created.clone(),
-                    wait: wait(&r.id, &r.log),
+                    wait,
+                    held,
+                    lock,
                 },
             ));
         }
@@ -83,8 +107,11 @@ pub fn queue(o: &Office, cfg: &Config, now: NaiveDateTime) -> Vec<Item> {
         let (g, cmd, agent) = match t.status {
             TaskStatus::Review => (1, Cmd::Review, "reviewer".to_string()),
             TaskStatus::Todo => (2, Cmd::Work, t.owner.clone()),
+            // Đang làm mà có lần chạy: hiện trong hàng đợi là đang chạy
+            TaskStatus::Doing if busy.iter().any(|p| p.target == t.id) => (2, Cmd::Work, t.owner.clone()),
             _ => continue,
         };
+        let (wait, held, lock) = wait(&t.id, &t.log);
         items.push((
             g,
             Item {
@@ -95,7 +122,9 @@ pub fn queue(o: &Office, cfg: &Config, now: NaiveDateTime) -> Vec<Item> {
                 priority: t.priority,
                 deadline: t.deadline.clone(),
                 created: t.created.clone(),
-                wait: wait(&t.id, &t.log),
+                wait,
+                held,
+                lock,
             },
         ));
     }

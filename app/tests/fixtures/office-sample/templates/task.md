@@ -20,7 +20,7 @@ Cần làm gì, vì sao. Đủ để người làm không phải đoán.
 - [ ] Tiêu chí 2
 
 ## Output
-- projects/P-000-slug/outputs/ten-file.md
+- projects/P-000-slug/outputs/T-0000/ten-file.md
 
 ## Log
 - 2026-01-01 09:00 [pm] Tạo task
