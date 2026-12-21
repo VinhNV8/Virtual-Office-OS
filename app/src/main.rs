@@ -41,6 +41,18 @@ enum Cmd {
     },
     /// Sao lưu toàn bộ lịch sử office/ thành 1 file git bundle (xem [backup] trong vo.toml)
     Backup,
+    /// MCP server phòng dự án cho 1 lần chạy agent (claude tự chạy theo `--mcp-config` của Runner, G9.2)
+    #[command(hide = true)]
+    Mcp {
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        task: String,
+        #[arg(long)]
+        cmd: String,
+    },
     /// Liệt kê từ index (tự dựng lại index trước)
     List {
         what: What,
@@ -103,6 +115,10 @@ fn run() -> Result<ExitCode> {
             Ok(if errors > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
         }
         Cmd::Serve { port } => serve(root, port),
+        Cmd::Mcp { run, agent, task, cmd } => {
+            vo::mcp::serve(&root, &vo::mcp::Ident { run, agent, task, cmd })?;
+            Ok(ExitCode::SUCCESS)
+        }
         Cmd::Report { kind, date } => {
             let o = Office::load(&root);
             let cfg = o.config.clone().context("vo.toml lỗi")?;
@@ -129,12 +145,13 @@ fn run() -> Result<ExitCode> {
             let t = Instant::now();
             let n = reindex(&root)?;
             println!(
-                "Đã dựng lại index: {} yêu cầu, {} dự án, {} task, {} lần chạy, {} sự kiện ({} ms).",
+                "Đã dựng lại index: {} yêu cầu, {} dự án, {} task, {} lần chạy, {} sự kiện, {} tin nhắn ({} ms).",
                 n.requests,
                 n.projects,
                 n.tasks,
                 n.runs,
                 n.events,
+                n.messages,
                 t.elapsed().as_millis()
             );
             Ok(ExitCode::SUCCESS)

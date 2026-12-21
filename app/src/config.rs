@@ -16,6 +16,9 @@ pub struct Config {
     /// Phòng ban (bối cảnh): `[depts.<dept>]`, prompt ở `agents/depts/<dept>.md`.
     #[serde(default)]
     pub depts: BTreeMap<String, DeptCfg>,
+    /// Phòng dự án (G9): `[room]`. Thiếu = tắt, app như trước G9.
+    #[serde(default)]
+    pub room: RoomCfg,
     #[serde(default)]
     pub git: GitCfg,
     #[serde(default)]
@@ -143,6 +146,40 @@ pub struct DeptCfg {
     /// Ngân sách tuần cho mọi lần chạy làm cho phòng này. 0 = không giới hạn (chỉ để thống kê).
     #[serde(default)]
     pub weekly_tokens: u64,
+}
+
+/// Phòng dự án (G9, spec mục 9): nhân viên nhắn nhau qua công cụ `room_read`, `room_post` (MCP server `vo mcp`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct RoomCfg {
+    /// `false` = không gắn MCP server vào lần chạy, agent làm như trước G9.
+    pub enabled: bool,
+    /// Chủ đề mới mỗi task.
+    pub threads_per_task: u32,
+    /// Tin của agent mỗi chủ đề. Đủ thì chủ đề chuyển CEO chốt.
+    pub messages_per_thread: u32,
+    /// Tin mỗi lần chạy.
+    pub messages_per_run: u32,
+    /// Lượt trả lời của 1 người trong 1 chủ đề (Dispatcher, G9.3).
+    pub replies_per_agent: u32,
+    /// Task phát sinh PM tự duyệt mỗi chủ đề (G9.4).
+    pub spawn_tasks_per_thread: u32,
+    /// Giờ họp đứng tự động (G9.6). Rỗng = tắt.
+    pub standup_at: String,
+}
+
+impl Default for RoomCfg {
+    fn default() -> Self {
+        RoomCfg {
+            enabled: false,
+            threads_per_task: 2,
+            messages_per_thread: 6,
+            messages_per_run: 3,
+            replies_per_agent: 2,
+            spawn_tasks_per_thread: 2,
+            standup_at: "08:30".into(),
+        }
+    }
 }
 
 impl Config {

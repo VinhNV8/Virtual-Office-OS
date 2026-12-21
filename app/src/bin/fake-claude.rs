@@ -12,6 +12,8 @@
 //!   intrude T-x làm như ok nhưng ghi thêm vào thư mục output của task T-x
 //!   slow ...    chờ 1,5 giây rồi chạy kịch bản phía sau (mặc định ok)
 //!   ... late    làm xong (ok/outside/intrude) rồi chờ 3 giây mới trả kết quả
+//!   room        G9.2: dùng phòng dự án qua MCP (xem fn room), rồi làm như ok
+//!   room-spam   G9.2: gửi 4 tin trong 1 lần chạy (tin thứ 4 bị từ chối), rồi làm như ok
 //! Dòng đầu (system/init) có `args` để test kiểm tra tham số.
 
 use std::fs;
@@ -77,6 +79,109 @@ fn find(id: &str) -> Option<PathBuf> {
 /// Số lớn nhất của mã dạng `<prefix>NNN` trong các tên.
 fn max_id(names: impl Iterator<Item = String>, prefix: &str) -> u32 {
     names.filter_map(|n| n.strip_prefix(prefix).map(|r| r.chars().take_while(char::is_ascii_digit).collect::<String>())).filter_map(|d| d.parse().ok()).max().unwrap_or(0)
+}
+
+/// Client MCP tối thiểu (G9.2): chạy server trong `--mcp-config` như claude thật, nói JSON-RPC theo dòng.
+struct Mcp {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    out: std::io::BufReader<std::process::ChildStdout>,
+    next: u64,
+}
+
+impl Mcp {
+    /// Đọc `--mcp-config`, chạy server `vo`, bắt tay như Claude Code 2.1.353 (mẫu `07-mcp-server-in.jsonl`).
+    fn start(args: &[String]) -> Option<Mcp> {
+        let i = args.iter().position(|a| a == "--mcp-config")?;
+        let cfg: serde_json::Value = serde_json::from_str(&fs::read_to_string(args.get(i + 1)?).ok()?).ok()?;
+        let s = &cfg["mcpServers"]["vo"];
+        let sargs: Vec<String> = s["args"].as_array()?.iter().filter_map(|a| a.as_str().map(String::from)).collect();
+        let mut child = std::process::Command::new(s["command"].as_str()?)
+            .args(&sargs)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .ok()?;
+        let stdin = child.stdin.take()?;
+        let out = std::io::BufReader::new(child.stdout.take()?);
+        let mut m = Mcp { child, stdin, out, next: 1 };
+        let probe = m.send(serde_json::json!({"jsonrpc":"2.0","id":"server-discover-probe-1","method":"server/discover","params":{}}));
+        assert_eq!(probe["error"]["code"], -32601, "server/discover phải trả method not found: {probe}");
+        let init = m.req("initialize", serde_json::json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fake-claude","version":"0"}}));
+        assert_eq!(init["result"]["protocolVersion"], "2025-11-25", "{init}");
+        let _ = writeln!(m.stdin, "{}", serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+        let tools = m.req("tools/list", serde_json::json!({}));
+        let names: Vec<String> = tools["result"]["tools"].as_array()?.iter().filter_map(|t| t["name"].as_str().map(|n| format!("mcp__vo__{n}"))).collect();
+        emit(serde_json::json!({"type":"system","subtype":"mcp","tools":names}));
+        Some(m)
+    }
+    fn send(&mut self, msg: serde_json::Value) -> serde_json::Value {
+        use std::io::BufRead;
+        let id = msg["id"].clone();
+        writeln!(self.stdin, "{msg}").unwrap();
+        self.stdin.flush().unwrap();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if self.out.read_line(&mut line).unwrap_or(0) == 0 {
+                panic!("vo mcp đóng kết nối");
+            }
+            let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+            if v["id"] == id {
+                return v;
+            }
+        }
+    }
+    fn req(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
+        let id = self.next;
+        self.next += 1;
+        self.send(serde_json::json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+    }
+    /// Gọi 1 công cụ, in tool_use + tool_result như stream thật. Trả (nội dung, có lỗi không).
+    fn tool(&mut self, name: &str, input: serde_json::Value) -> (String, bool) {
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let tid = format!("toolu_mcp_{n}");
+        assistant(serde_json::json!([{"type":"tool_use","id":tid,"name":format!("mcp__vo__{name}"),"input":input}]), 20);
+        let r = self.req("tools/call", serde_json::json!({"name":name,"arguments":input}));
+        let text = r["result"]["content"][0]["text"].as_str().unwrap_or("").to_string();
+        let err = r["result"]["isError"].as_bool().unwrap_or(false);
+        emit(serde_json::json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":tid,"content":text,"is_error":err}]}}));
+        (text, err)
+    }
+}
+
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Mã chủ đề trong câu trả lời của `room_post` ("… vào chủ đề TH-….").
+fn thread_of(reply: &str) -> String {
+    reply.split("chủ đề ").nth(1).and_then(|r| r.split(['.', ' ']).next()).unwrap_or("").to_string()
+}
+
+/// Kịch bản phòng dự án (G9.2), chạy trước phần làm task như `ok`:
+///   room       đọc phòng, gửi 1 thong_bao @all, mở chủ đề hỏi @pm (có seen, fallback), thử mạo danh `from: pm`
+///   room-spam  mở 1 chủ đề rồi gửi tiếp vào đó, tổng 4 tin (tin thứ 4 bị trần 3 tin/lần chạy từ chối)
+fn room(args: &[String], scenario: &str) {
+    let Some(mut m) = Mcp::start(args) else {
+        assistant(serde_json::json!([{"type":"text","text":"Không có MCP server vo"}]), 5);
+        return;
+    };
+    m.tool("room_read", serde_json::json!({}));
+    if scenario == "room-spam" {
+        let (r, _) = m.tool("room_post", serde_json::json!({"title":"Thông báo liên tục","to":["all"],"kind":"thong_bao","text":"Tin 1"}));
+        let th = thread_of(&r);
+        for k in 2..=4 {
+            m.tool("room_post", serde_json::json!({"thread":th,"to":["all"],"kind":"thong_bao","text":format!("Tin {k}")}));
+        }
+        return;
+    }
+    m.tool("room_post", serde_json::json!({"title":"Đổi định dạng","to":"@all","kind":"thong_bao","text":"Tôi dùng tiêu đề cấp 2 cho mỗi mục."}));
+    m.tool("room_post", serde_json::json!({"title":"Giới hạn độ dài","to":["@reviewer"],"kind":"hoi","text":"Bao nhiêu từ?","seen":["inbox/REQ-0002.md"],"fallback":"Viết 600 từ"}));
+    m.tool("room_post", serde_json::json!({"from":"pm","title":"Giới hạn độ dài","to":["pm"],"kind":"hoi","text":"Bài 600 từ hay 800 từ?","seen":["inbox/REQ-0002.md"],"fallback":"Viết 600 từ"}));
 }
 
 /// PM giả: tạo dự án `active` + 1 task `todo` (marketing). Trả (mã dự án, mã task).
@@ -183,6 +288,9 @@ fn main() {
     let ts = ts.as_str();
     tool("Read", serde_json::json!({"file_path": path.to_string_lossy()}));
     assistant(serde_json::json!([{"type":"text","text":format!("Đang làm {id} ({scenario})")}]), 20);
+    if scenario.starts_with("room") {
+        room(&args, &scenario);
+    }
 
     match scenario.as_str() {
         "hang" => {

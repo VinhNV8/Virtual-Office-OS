@@ -508,6 +508,18 @@ pub fn prepare(root: &Path, opts: &Options, target: &str, now: NaiveDateTime, bu
     let prompt = prompt(root, cmd, target, &run_id)?;
     fs::create_dir_all(&dir)?;
     write_atomic(&root.join(&profile_rel), profile_text.as_bytes())?;
+    // Phòng dự án (G9.2): gắn MCP server `vo mcp` của riêng lần chạy này, cho phép thêm đúng các công cụ của nó (DEC-0033)
+    if cfg.room.enabled && matches!(cmd, Cmd::Work | Cmd::Review) {
+        let ident = crate::mcp::Ident { run: run_id.clone(), agent: agent.clone(), task: target.to_string(), cmd: cmd.name().into() };
+        let exe = crate::mcp::vo_exe(&bin).context("không tìm thấy vo.exe để chạy phòng dự án (đặt biến VO_BIN, hoặc tắt [room] trong vo.toml)")?;
+        let rel = mcp_rel(&run_id, now);
+        let office = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let office = PathBuf::from(office.to_string_lossy().trim_start_matches(r"\\?\"));
+        write_atomic(&root.join(&rel), serde_json::to_string_pretty(&crate::mcp::config_json(&exe, &office, &ident))?.as_bytes())?;
+        let i = args.iter().position(|x| x == "--allowedTools").unwrap() + 1;
+        args[i] = a.allowed_tools.iter().cloned().chain(crate::mcp::allowed(&ident)).collect::<Vec<_>>().join(",");
+        args.extend(["--mcp-config".to_string(), root.join(&rel).to_string_lossy().into_owned()]);
+    }
 
     // Giao việc: ghi file TRƯỚC khi chụp trạng thái, nên không bị tính là thay đổi của agent
     let msg = match (cmd, dispatch) {
@@ -939,6 +951,12 @@ pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external
     if root.join(spec.profile_rel()).exists() {
         files.push(spec.profile_rel());
     }
+    // G9.2: cấu hình MCP và tin nhắn agent gửi trong lần chạy (cả khi bị hoàn tác: trao đổi đã diễn ra)
+    for f in [mcp_rel(&spec.run_id, spec.started), crate::room::run_journal(&spec.run_id)] {
+        if root.join(&f).exists() {
+            files.push(f);
+        }
+    }
     files.push(spec.log_rel());
     files.push(spec.json_rel());
     let mut seen = BTreeSet::new();
@@ -1075,4 +1093,9 @@ pub fn recover(root: &Path, now: NaiveDateTime) -> Result<Recovered> {
 /// Giờ hiện tại theo máy (Runner dùng; test truyền giờ cố định vào `prepare`/`finalize`).
 pub fn now() -> NaiveDateTime {
     Local::now().naive_local()
+}
+
+/// File `--mcp-config` của lần chạy (G9.2): `runs/<tháng>/RUN-….mcp.json`. Runner sở hữu như `.log`, `.json`.
+pub fn mcp_rel(run_id: &str, started: NaiveDateTime) -> String {
+    format!("runs/{}/{run_id}.mcp.json", started.format("%Y-%m"))
 }

@@ -1,0 +1,402 @@
+//! Test phòng dự án (G9.2): luật gửi, trạng thái chủ đề, nhật ký + index, MCP server `vo mcp`, Runner gắn MCP.
+//! Dùng fake-claude và `vo mcp` thật, không gọi Claude.
+
+use chrono::NaiveDateTime;
+use serde_json::{Value, json};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+use vo::config::RoomCfg;
+use vo::model::Level;
+use vo::room::{self, PostInput, Poster};
+use vo::runner::Options;
+use vo::store::Office;
+use vo::web::AppState;
+use vo::{index, rules};
+
+const SAMPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/office-sample");
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/claude-output");
+const FAKE: &str = env!("CARGO_BIN_EXE_fake-claude");
+const VO: &str = env!("CARGO_BIN_EXE_vo");
+const P2: &str = "projects/P-002-blog";
+const P3: &str = "projects/P-003-khac";
+const RUN: &str = "RUN-20261221-153012";
+
+fn w(root: &Path, rel: &str, s: &str) {
+    let p = root.join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, s).unwrap();
+}
+
+fn read(root: &Path, rel: &str) -> String {
+    fs::read_to_string(root.join(rel)).unwrap_or_default()
+}
+
+fn task(id: &str, project: &str, status: &str, fake: &str) -> String {
+    format!(
+        "---\nid: {id}\nproject: {project}\ntitle: Viết {id}\nowner: marketing\nstatus: {status}\npriority: medium\ndepends_on: []\nattempts: 0\nbudget_tokens: 300000\ncreated: 2026-12-03\ndeadline: \"\"\nblocked_reason: \"\"\n---\n## Mô tả\nViết bài.\nfake: {fake}\n\n## Acceptance Criteria\n- [ ] 600 từ\n\n## Output\n- outputs/{id}.md\n\n## Log\n- 2026-12-03 09:30 [pm] Tạo task\n"
+    )
+}
+
+fn project(id: &str, req: &str) -> String {
+    format!("---\nid: {id}\ntitle: Dự án {id}\nstatus: active\ngoal: \"x\"\ndeadline: \"\"\nbudget_tokens: 900000\nrequest: {req}\n---\n## Phạm vi\n- x\n\n## Log\n- 2026-12-03 09:30 [pm] Lập kế hoạch\n")
+}
+
+/// Office mẫu + P-002 (T-0002, T-0003, T-0004) + P-003 (T-0009), có git. `room`: bật `[room]`.
+fn setup(fake: &str, room: bool) -> (tempfile::TempDir, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("office có dấu cách");
+    for e in walkdir::WalkDir::new(SAMPLE).into_iter().flatten() {
+        let dst = root.join(e.path().strip_prefix(SAMPLE).unwrap());
+        if e.file_type().is_dir() {
+            fs::create_dir_all(&dst).unwrap();
+        } else {
+            fs::copy(e.path(), &dst).unwrap();
+        }
+    }
+    for (r, p) in [("REQ-0002", "P-002"), ("REQ-0003", "P-003")] {
+        w(&root, &format!("inbox/{r}.md"), &format!("---\nid: {r}\ntitle: Yêu cầu {r}\nstatus: approved\npriority: medium\nneeds_plan_approval: true\ncreated: 2026-12-03\ndeadline: \"\"\nproject: {p}\n---\n## Kết quả mong muốn\nx\n"));
+    }
+    w(&root, &format!("{P2}/project.md"), &project("P-002", "REQ-0002"));
+    w(&root, &format!("{P3}/project.md"), &project("P-003", "REQ-0003"));
+    w(&root, &format!("{P2}/tasks/T-0002.md"), &task("T-0002", "P-002", "todo", fake));
+    w(&root, &format!("{P2}/tasks/T-0003.md"), &task("T-0003", "P-002", "done", "ok"));
+    w(&root, &format!("{P2}/tasks/T-0004.md"), &task("T-0004", "P-002", "todo", "ok"));
+    w(&root, &format!("{P3}/tasks/T-0009.md"), &task("T-0009", "P-003", "todo", "ok"));
+    if room {
+        w(&root, "vo.toml", &(read(&root, "vo.toml") + "\n[room]\nenabled = true\n"));
+    }
+    let g = |a: &[&str]| assert!(Command::new("git").arg("-C").arg(&root).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(a).output().unwrap().status.success());
+    g(&["init", "-q", "-b", "main"]);
+    g(&["add", "-A"]);
+    g(&["commit", "-q", "-m", "khởi tạo"]);
+    assert_eq!(errors(&root), Vec::<String>::new());
+    (tmp, root)
+}
+
+fn errors(root: &Path) -> Vec<String> {
+    rules::validate(&Office::load(root)).into_iter().filter(|i| i.level == Level::Error).map(|i| i.to_string()).collect()
+}
+
+fn now() -> NaiveDateTime {
+    NaiveDateTime::parse_from_str("2026-12-21 15:30:40", "%Y-%m-%d %H:%M:%S").unwrap()
+}
+
+fn input(v: Value) -> PostInput {
+    serde_json::from_value(v).unwrap()
+}
+
+/// Gửi qua luật thật rồi ghi vào nhật ký (như `vo mcp`). Trả mã chủ đề.
+fn post(root: &Path, me: &Poster, v: Value) -> Result<String, String> {
+    let o = Office::load(root);
+    let m = room::check_post(&o, &RoomCfg::default(), me, &input(v), now())?;
+    room::append(root, &me.journal(now()), &m).unwrap();
+    Ok(m.thread)
+}
+
+fn hoi(to: &str) -> Value {
+    json!({"title":"Hỏi độ dài","to":[to],"kind":"hoi","text":"Bao nhiêu từ?","seen":["inbox/REQ-0002.md"],"fallback":"Viết 600 từ"})
+}
+
+#[test]
+fn post_rules_reject_with_reasons() {
+    let (_t, root) = setup("ok", true);
+    let writer = Poster::agent("marketing", "T-0002", RUN);
+    let o = Office::load(&root);
+    let cfg = RoomCfg::default();
+    let check = |me: &Poster, v: Value| room::check_post(&o, &cfg, me, &input(v), now());
+    let err = |me: &Poster, v: Value, want: &str| {
+        let e = check(me, v).expect_err("phải bị từ chối");
+        assert!(e.contains(want), "lý do `{e}` không chứa `{want}`");
+    };
+    err(&writer, json!({"title":"x","to":["pm"],"kind":"hoi","text":"?","fallback":"y"}), "`seen`");
+    err(&writer, json!({"title":"x","to":["pm"],"kind":"hoi","text":"?","seen":["inbox/REQ-0002.md"]}), "`fallback`");
+    err(&writer, json!({"title":"x","to":["pm"],"kind":"hoi","text":"?","seen":["projects/.../tasks/T-0002.md"],"fallback":"b"}), "không có");
+    err(&writer, json!({"title":"x","to":["pm"],"kind":"hoi","text":"?","seen":["khong-co.md"],"fallback":"b"}), "đường dẫn thật");
+    err(&writer, json!({"title":"x","to":["pm"],"kind":"hoi","text":"?","seen":["../ngoai.md"],"fallback":"b"}), "đường dẫn thật");
+    err(&writer, hoi("reviewer"), "reviewer");
+    err(&writer, hoi("T-0009"), "dự án khác");
+    err(&writer, hoi("T-0002"), "Không tự gắn tên");
+    err(&writer, hoi("sếp"), "không hợp lệ");
+    err(&writer, json!({"title":"x","to":["all"],"kind":"hoi","text":"?","seen":["inbox/REQ-0002.md"],"fallback":"b"}), "phải gắn tên");
+    err(&writer, json!({"title":"x","kind":"quyet_dinh","text":"chốt"}), "Chỉ PM hoặc CEO");
+    err(&writer, json!({"to":["pm"],"kind":"tra_loi","text":"ok"}), "`thread`");
+    err(&writer, json!({"to":["pm"],"kind":"hoi","text":"?","seen":["inbox/REQ-0002.md"],"fallback":"b"}), "`title`");
+    err(&writer, json!({"title":"x","to":["all"],"kind":"tam_su","text":"?"}), "không hợp lệ");
+    err(&writer, json!({"title":"x","to":["ceo"],"kind":"de_xuat_task","text":"?"}), "`pm`");
+    err(&writer, json!({"title":"x","to":["all"],"kind":"thong_bao","text":"a".repeat(1501)}), "tối đa 1500");
+    err(&writer, json!({"thread":"TH-khong-co","to":["pm"],"kind":"tra_loi","text":"?"}), "Không có chủ đề");
+    err(&Poster::agent("reviewer", "T-0002", RUN), hoi("pm"), "Reviewer chỉ gửi");
+    err(&Poster::agent("pm", "T-0002", RUN), json!({"title":"x","kind":"quyet_dinh","text":"chốt","new_tasks":["T-0777"]}), "chưa có file task");
+
+    // Đúng luật: hỏi pm và người làm T-0003, người nhận viết kiểu @, chữ hoa
+    let m = check(&writer, json!({"title":"Hỏi","to":["@PM","t-0003"],"kind":"hoi","text":"?","seen":"inbox/REQ-0002.md","fallback":"b","from":"pm"})).unwrap();
+    assert_eq!(m.to, vec!["pm", "T-0003"]);
+    assert_eq!((m.from.as_str(), m.as_task.as_str(), m.project.as_str(), m.run.as_str()), ("marketing", "T-0002", "P-002", RUN), "danh tính lấy từ lần chạy, không lấy `from` agent gửi");
+    assert_eq!((m.id.as_str(), m.thread.as_str()), ("RUN-20261221-153012-m1", "TH-20261221-153012-1"));
+}
+
+#[test]
+fn threads_track_who_is_awaited_and_caps() {
+    let (_t, root) = setup("ok", true);
+    let writer = Poster::agent("marketing", "T-0002", RUN);
+    let th = post(&root, &writer, json!({"title":"Hỏi","to":["pm","T-0003"],"kind":"hoi","text":"?","seen":["inbox/REQ-0002.md"],"fallback":"b"})).unwrap();
+    let state = |root: &Path| room::threads(&Office::load(root)).into_iter().find(|t| t.id == th).unwrap();
+    assert_eq!(state(&root).waiting_on, vec!["pm", "T-0003"]);
+
+    // PM trả lời → chỉ còn chờ người làm T-0003
+    let pm = Poster::agent("pm", "T-0002", "RUN-20261221-160000");
+    post(&root, &pm, json!({"thread":th,"to":["T-0002"],"kind":"tra_loi","text":"600 từ"})).unwrap();
+    assert_eq!(state(&root).waiting_on, vec!["T-0003"]);
+    // Người làm T-0003 (task đã xong) trả lời → không còn chờ ai. Chủ đề vẫn mở (T-0002 chưa xong)
+    let dep = Poster::agent("marketing", "T-0003", "RUN-20261221-161000");
+    post(&root, &dep, json!({"thread":th,"to":["T-0002"],"kind":"tra_loi","text":"Số liệu ở outputs/T-0003.md"})).unwrap();
+    let t = state(&root);
+    assert!(t.waiting_on.is_empty() && t.is_open(), "{t:?}");
+    assert_eq!(t.agent_messages, 3);
+
+    // Trần: 3 tin mỗi lần chạy (đã gửi 1 ở RUN) → thêm 2 được, tin thứ 4 bị từ chối
+    post(&root, &writer, json!({"thread":th,"to":["all"],"kind":"thong_bao","text":"2"})).unwrap();
+    let th2 = post(&root, &writer, json!({"title":"Chủ đề 2","to":["all"],"kind":"thong_bao","text":"3"})).unwrap();
+    assert_eq!(th2, "TH-20261221-153012-2");
+    let e = post(&root, &writer, json!({"thread":th,"to":["all"],"kind":"thong_bao","text":"4"})).unwrap_err();
+    assert!(e.contains("tối đa 3 tin"), "{e}");
+    // Trần: 2 chủ đề mới mỗi task (lần chạy khác của cùng task)
+    let again = Poster::agent("marketing", "T-0002", "RUN-20261221-170000");
+    let e = post(&root, &again, json!({"title":"Chủ đề 3","to":["all"],"kind":"thong_bao","text":"x"})).unwrap_err();
+    assert!(e.contains("đã mở 2 chủ đề"), "{e}");
+    // Trần: 6 tin của agent mỗi chủ đề (đang có 4: hỏi, 2 trả lời, 1 thông báo). CEO không bị trần
+    post(&root, &again, json!({"thread":th,"to":["all"],"kind":"thong_bao","text":"5"})).unwrap();
+    post(&root, &again, json!({"thread":th,"to":["all"],"kind":"thong_bao","text":"6"})).unwrap();
+    let e = post(&root, &Poster::agent("pm", "T-0002", "RUN-20261221-180000"), json!({"thread":th,"to":["all"],"kind":"thong_bao","text":"7"})).unwrap_err();
+    assert!(e.contains("đã đủ 6 tin"), "{e}");
+    let ceo = Poster::ceo(now());
+    post(&root, &ceo, json!({"thread":th,"to":["all"],"kind":"quyet_dinh","text":"Chốt 600 từ"})).unwrap();
+    assert!(read(&root, "room/ceo-2026-12.jsonl").contains("Chốt 600 từ"));
+    // Có quyết định → chủ đề đóng, không nhắn thêm được
+    assert!(state(&root).closed);
+    let e = post(&root, &Poster::agent("pm", "T-0002", "RUN-20261221-190000"), json!({"thread":th,"to":["all"],"kind":"thong_bao","text":"8"})).unwrap_err();
+    assert!(e.contains("đã đóng"), "{e}");
+    assert_eq!(errors(&root), Vec::<String>::new());
+
+    // Chủ đề của task đã xong cũng đóng
+    let t3 = Poster::agent("marketing", "T-0003", "RUN-20261221-200000");
+    let th3 = post(&root, &t3, json!({"title":"Ghi chú","to":["all"],"kind":"thong_bao","text":"x"})).unwrap();
+    assert!(room::threads(&Office::load(&root)).iter().find(|t| t.id == th3).unwrap().closed);
+
+    // room_read: chỉ dự án của người đọc
+    let o = Office::load(&root);
+    let list = room::read(&o, &writer, &room::ReadInput { open_only: false, ..Default::default() }).unwrap();
+    assert!(list.contains(&th) && list.contains("Phòng dự án P-002"), "{list}");
+    let other = room::read(&o, &Poster::agent("marketing", "T-0009", "RUN-20261221-210000"), &room::ReadInput::default()).unwrap();
+    assert!(other.contains("0 chủ đề"), "{other}");
+    assert!(room::read(&o, &Poster::agent("marketing", "T-0009", "RUN-x"), &room::ReadInput { thread: th.clone(), ..Default::default() }).is_err());
+    let one = room::read(&o, &writer, &room::ReadInput { thread: th.clone(), ..Default::default() }).unwrap();
+    assert!(one.contains("Đã xem: inbox/REQ-0002.md") && one.contains("Nếu không có trả lời: b") && one.contains("đã đóng"), "{one}");
+}
+
+#[test]
+fn journal_is_source_index_rebuilds_and_validate_reports_bad_lines() {
+    let (_t, root) = setup("ok", true);
+    let writer = Poster::agent("marketing", "T-0002", RUN);
+    let th = post(&root, &writer, hoi("pm")).unwrap();
+    post(&root, &Poster::agent("pm", "T-0002", "RUN-20261221-160000"), json!({"thread":th,"to":["T-0002"],"kind":"tra_loi","text":"600"})).unwrap();
+
+    let dump = |root: &Path| -> Vec<String> {
+        let c = index::open(&index::db_path(root)).unwrap();
+        let mut st = c.prepare("SELECT id || '|' || thread_id || '|' || sender || '|' || recipients FROM messages ORDER BY ts, id").unwrap();
+        let mut v: Vec<String> = st.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+        let mut st = c.prepare("SELECT id || '|' || waiting_on || '|' || closed || '|' || messages FROM threads").unwrap();
+        v.extend(st.query_map([], |r| r.get::<_, String>(0)).unwrap().map(|r| r.unwrap()));
+        v
+    };
+    let reindex = |root: &Path| {
+        let mut c = index::open(&index::db_path(root)).unwrap();
+        index::reindex(&mut c, &Office::load(root)).unwrap()
+    };
+    assert_eq!(reindex(&root).messages, 2);
+    let first = dump(&root);
+    assert_eq!(first.len(), 3, "{first:?}");
+    assert!(first[0].contains("|marketing|[\"pm\"]") && first[2].contains("|[]|0|2"), "{first:?}");
+    // Xoá DB rồi dựng lại: y hệt
+    fs::remove_file(index::db_path(&root)).unwrap();
+    reindex(&root);
+    assert_eq!(dump(&root), first);
+
+    // Dòng hỏng, chủ đề không có tin mở đầu, người nhận lạ → vo validate báo đúng file, dòng
+    let j = room::run_journal("RUN-20261221-220000");
+    w(&root, &j, "{\"id\":\"x\n{\"id\":\"RUN-20261221-220000-m2\",\"ts\":\"2026-12-21T22:00:00\",\"thread\":\"TH-mo-coi\",\"project\":\"P-002\",\"task\":\"T-0002\",\"from\":\"marketing\",\"to\":[\"sếp\"],\"kind\":\"hoi\",\"text\":\"?\"}\n");
+    let e = errors(&root);
+    assert!(e.iter().any(|x| x.starts_with(&format!("{j}:1:")) && x.contains("JSON")), "{e:?}");
+    assert!(e.iter().any(|x| x.starts_with(&format!("{j}:2:")) && x.contains("chưa có tin mở đầu")), "{e:?}");
+    assert!(e.iter().any(|x| x.starts_with(&format!("{j}:2:")) && x.contains("`sếp`")), "{e:?}");
+}
+
+/// Chạy `vo mcp`, gửi từng dòng, nhận trả lời (bỏ qua thông báo không có `id`).
+struct Server {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    out: BufReader<std::process::ChildStdout>,
+}
+
+impl Server {
+    fn start(root: &Path, agent: &str, task: &str, cmd: &str) -> Server {
+        let mut child = Command::new(VO)
+            .arg("--office")
+            .arg(root)
+            .args(["mcp", "--run", RUN, "--agent", agent, "--task", task, "--cmd", cmd])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let out = BufReader::new(child.stdout.take().unwrap());
+        Server { child, stdin, out }
+    }
+    fn send(&mut self, line: &str) -> Option<Value> {
+        writeln!(self.stdin, "{line}").unwrap();
+        self.stdin.flush().unwrap();
+        let v: Value = serde_json::from_str(line).unwrap();
+        v.get("id")?;
+        let mut s = String::new();
+        self.out.read_line(&mut s).unwrap();
+        Some(serde_json::from_str(s.trim()).unwrap())
+    }
+    fn call(&mut self, name: &str, args: Value) -> (String, bool) {
+        let r = self.send(&json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":name,"arguments":args}}).to_string()).unwrap();
+        (r["result"]["content"][0]["text"].as_str().unwrap().to_string(), r["result"]["isError"].as_bool().unwrap_or(false))
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn mcp_server_speaks_like_claude_expects() {
+    // Đúng những gì Claude Code 2.1.353 gửi ở G9.0 (07-mcp-server-in.jsonl)
+    let (_t, root) = setup("ok", true);
+    let mut s = Server::start(&root, "marketing", "T-0002", "work");
+    let lines: Vec<String> = fs::read_to_string(format!("{FIXTURES}/07-mcp-server-in.jsonl")).unwrap().lines().map(String::from).collect();
+    let probe = s.send(&lines[0]).unwrap();
+    assert_eq!((probe["id"].as_str(), probe["error"]["code"].as_i64()), (Some("server-discover-probe-1"), Some(-32601)), "{probe}");
+    let init = s.send(&lines[1]).unwrap();
+    assert_eq!(init["result"]["protocolVersion"], "2025-11-25", "trả lại đúng phiên bản claude gửi: {init}");
+    assert_eq!(init["result"]["serverInfo"]["name"], "vo");
+    assert!(s.send(&lines[2]).is_none(), "thông báo không có id: không trả lời");
+    let list = s.send(&lines[3]).unwrap();
+    let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["room_read", "room_post"], "chỉ đúng công cụ của lần chạy");
+
+    // Gửi: danh tính lấy từ tham số tiến trình, `from` trong nội dung bị bỏ qua
+    let (r, e) = s.call("room_post", json!({"from":"pm","title":"Hỏi","to":["pm"],"kind":"hoi","text":"?","seen":["inbox/REQ-0002.md"],"fallback":"b"}));
+    assert!(!e && r.contains("TH-20261221-153012-1") && r.contains("để task ở `doing`"), "{r}");
+    let j = read(&root, &room::run_journal(RUN));
+    let m: Value = serde_json::from_str(j.lines().next().unwrap()).unwrap();
+    assert_eq!((m["from"].as_str(), m["as_task"].as_str(), m["run"].as_str()), (Some("marketing"), Some("T-0002"), Some(RUN)));
+    // Sai luật: isError + lý do, không ghi gì
+    let (r, e) = s.call("mcp__vo__room_post", json!({"title":"x","to":["reviewer"],"kind":"hoi","text":"?","seen":["inbox/REQ-0002.md"],"fallback":"b"}));
+    assert!(e && r.contains("reviewer"), "{r}");
+    let (r, e) = s.call("room_secret", json!({}));
+    assert!(e && r.contains("Không có công cụ"), "{r}");
+    let (r, e) = s.call("room_post", json!({"to":5}));
+    assert!(e && r.contains("Tham số sai"), "{r}");
+    assert_eq!(read(&root, &room::run_journal(RUN)).lines().count(), 1);
+    let (r, e) = s.call("room_read", json!({}));
+    assert!(!e && r.contains("Phòng dự án P-002: 1 chủ đề đang mở") && r.contains("đang chờ @pm"), "{r}");
+    let ping = s.send(r#"{"jsonrpc":"2.0","id":"p","method":"ping"}"#).unwrap();
+    assert_eq!(ping["result"], json!({}));
+
+    // Lệnh plan (chưa có dự án) chỉ được đọc
+    let mut p = Server::start(&root, "pm", "REQ-0002", "plan");
+    let list = p.send(&lines[3]).unwrap();
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 1);
+}
+
+async fn run_once(root: &Path, target: &str) -> (String, serde_json::Value) {
+    let s = AppState::new(root.to_path_buf());
+    *s.0.run_opts.lock().unwrap() = Options { bin: Some(PathBuf::from(FAKE)), timeout: None };
+    s.refresh().unwrap();
+    let run = s.start_run(target).unwrap_or_else(|e| panic!("start_run: {e:#}"));
+    for _ in 0..600 {
+        if s.run_handle(&run).unwrap().done() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(s.run_handle(&run).unwrap().done(), "{run} không kết thúc");
+    let dir = format!("runs/{}-{}", &run[4..8], &run[8..10]);
+    let init: Value = serde_json::from_str(read(root, &format!("{dir}/{run}.log")).lines().next().unwrap()).unwrap();
+    (run, init)
+}
+
+fn arg_after(init: &Value, flag: &str) -> Option<String> {
+    let a: Vec<&str> = init["args"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
+    a.iter().position(|x| *x == flag).map(|i| a[i + 1].to_string())
+}
+
+fn status(root: &Path, id: &str) -> String {
+    read(root, &format!("{P2}/tasks/{id}.md")).lines().find_map(|l| l.strip_prefix("status: ")).unwrap_or("").to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runner_attaches_room_and_commits_messages() {
+    let (_t, root) = setup("room", true);
+    let (run, init) = run_once(&root, "T-0002").await;
+    let allowed = arg_after(&init, "--allowedTools").unwrap();
+    assert!(allowed.contains("Bash(date:*)") && allowed.ends_with("mcp__vo__room_read,mcp__vo__room_post"), "{allowed}");
+    assert!(init["args"].as_array().unwrap().iter().any(|a| a == "--strict-mcp-config"));
+    let cfg_path = arg_after(&init, "--mcp-config").expect("có --mcp-config");
+    let cfg: Value = serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    let sargs: Vec<&str> = cfg["mcpServers"]["vo"]["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+    assert!(sargs.windows(2).any(|w| w == ["--agent", "marketing"]) && sargs.windows(2).any(|w| w == ["--run", run.as_str()]), "{sargs:?}");
+
+    // Tin nhắn agent gửi: thông báo + câu hỏi pm (câu hỏi reviewer bị từ chối, mạo danh pm bị bỏ qua)
+    let msgs: Vec<Value> = read(&root, &room::run_journal(&run)).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let kinds: Vec<(&str, &str)> = msgs.iter().map(|m| (m["kind"].as_str().unwrap(), m["from"].as_str().unwrap())).collect();
+    assert_eq!(kinds, vec![("thong_bao", "marketing"), ("hoi", "marketing")], "{msgs:?}");
+    assert_eq!(msgs[1]["to"], json!(["pm"]));
+    let log = read(&root, &format!("runs/{}-{}/{run}.log", &run[4..8], &run[8..10]));
+    assert!(log.contains("Không gắn tên `reviewer`"), "lý do từ chối tới được agent");
+    assert_eq!(status(&root, "T-0002"), "review");
+
+    // Nhật ký và cấu hình MCP được commit cùng lần chạy, không bị coi là agent ghi ngoài phạm vi
+    let j = run_json(&root, &run);
+    assert_eq!(j["violations"].as_array().unwrap().len(), 0, "{j}");
+    let st = Command::new("git").arg("-C").arg(&root).args(["status", "--porcelain"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&st.stdout), "", "mọi file của lần chạy đã được commit");
+    let files = Command::new("git").arg("-C").arg(&root).args(["show", "--name-only", "--format=", "HEAD"]).output().unwrap();
+    let files = String::from_utf8_lossy(&files.stdout);
+    assert!(files.contains(&format!("{run}.room.jsonl")) && files.contains(&format!("{run}.mcp.json")), "{files}");
+    assert_eq!(errors(&root), Vec::<String>::new());
+}
+
+fn run_json(root: &Path, run: &str) -> Value {
+    serde_json::from_str(&read(root, &format!("runs/{}-{}/{run}.json", &run[4..8], &run[8..10]))).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn room_caps_apply_inside_a_real_run() {
+    let (_t, root) = setup("room-spam", true);
+    let (run, _) = run_once(&root, "T-0002").await;
+    assert_eq!(read(&root, &room::run_journal(&run)).lines().count(), 3, "tin thứ 4 bị từ chối");
+    let log = read(&root, &format!("runs/{}-{}/{run}.log", &run[4..8], &run[8..10]));
+    assert!(log.contains("tối đa 3 tin"), "agent nhận được lý do");
+    assert_eq!(status(&root, "T-0002"), "review");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn room_disabled_runs_like_before_g9() {
+    let (_t, root) = setup("room", false);
+    let (run, init) = run_once(&root, "T-0002").await;
+    assert!(arg_after(&init, "--mcp-config").is_none());
+    assert!(!arg_after(&init, "--allowedTools").unwrap().contains("mcp__"));
+    assert!(!root.join(vo::runner::mcp_rel(&run, now())).exists());
+    assert_eq!(read(&root, &room::run_journal(&run)), "");
+    assert_eq!(status(&root, "T-0002"), "review");
+}

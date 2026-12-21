@@ -1,6 +1,6 @@
 # G9 · Phòng dự án: nhân viên AI trao đổi như một team
 
-> Trạng thái: **CEO đã duyệt** (21/12/2026): cách B, đồng ý mọi đề xuất Q2–Q8 ở mục 15. **G9.0 xong** (mục 18). **G9.1 xong** (mục 19).
+> Trạng thái: **CEO đã duyệt** (21/12/2026): cách B, đồng ý mọi đề xuất Q2–Q8 ở mục 15. **G9.0 xong** (mục 18). **G9.1 xong** (mục 19). **G9.2 xong** (mục 20).
 > Nối tiếp [PLAN.md](../PLAN.md) (G0–G8). Khi duyệt xong: thêm mục G9 vào PLAN.md, ghi các quyết định ở mục 10 vào `office/memory/decisions.md`.
 >
 > Lần 1 → lần 2: bỏ cách "hỏi đáp ghi trong file task". Thay bằng **phòng dự án**: agent nhắn qua **công cụ** (MCP server của `vo`), tin nhắn lưu ở **nhật ký ghi thêm + SQLite** (CEO chọn cách B). Thêm việc phát sinh, họp đứng tự động.
@@ -479,3 +479,27 @@ Mẫu đã lưu:
 Kết quả: `cargo test` 102 test qua (98 cũ + 4 mới). `vo validate` trên `office/` thật: 0 lỗi, 0 cảnh báo.
 Chưa chạy được `cargo clippy`: toolchain `stable-x86_64-pc-windows-msvc` chưa cài thành phần clippy (`rustup component add clippy`).
 Chưa commit. `office/` có thay đổi ở 6 file luật (agent dùng ngay ở lần chạy sau), `app/` cần build lại `bin/vo.exe` (`dong-goi.cmd`) thì `vo serve` mới nạp Bàn giao.
+
+## 20. Kết quả G9.2 (21/12/2026)
+
+| Phần | Đã làm |
+|---|---|
+| `app/src/room.rs` (mới) | `Message`, đọc nhật ký (`runs/<tháng>/RUN-….room.jsonl`, `room/ceo-…`, `room/system-…`), `threads()` (đang chờ ai, đóng, số tin agent), `check_post()` (luật 6.3 + trần 6.4), `append()`, `read()` / `render_*` cho agent |
+| `app/src/mcp.rs` (mới) | `vo mcp`: `initialize` (trả lại phiên bản claude gửi), `ping`, `tools/list`, `tools/call`; method lạ → `-32601`; thông báo → bỏ qua. `config_json()`, `allowed()`, `vo_exe()` |
+| `app/src/main.rs` | Lệnh ẩn `vo mcp --run --agent --task --cmd`. `vo reindex` in thêm số tin nhắn |
+| `app/src/config.rs` | `[room]` (`RoomCfg`), thiếu mục = **tắt** |
+| `app/src/store.rs` | `Office.messages`. Bỏ qua `RUN-….mcp.json` khi đọc bản ghi lần chạy |
+| `app/src/index.rs` | Bảng `messages`, `threads` (dựng lại từ nhật ký) |
+| `app/src/rules.rs` | `check_room`: mã tin trùng, chủ đề không có tin mở đầu, khác dự án, task / người nhận / loại tin không hợp lệ |
+| `app/src/runner.rs` | `/work`, `/review` khi `[room] enabled`: ghi `RUN-….mcp.json`, thêm `--mcp-config`, thêm `mcp__vo__room_read,mcp__vo__room_post` vào `--allowedTools`. `finalize` commit `.mcp.json` và `.room.jsonl` cùng lần chạy |
+| `app/src/bin/fake-claude.rs` | Client MCP thật (đọc `--mcp-config`, chạy `vo mcp`, bắt tay như claude 2.1.353). Kịch bản `room`, `room-spam` |
+| `office/vo.toml` | Mục `[room]`, **`enabled = false`** tới khi xong G9.3 |
+| Test | `tests/room.rs` (7 test), `room::tests::targets_and_journals`, `claude_output::tests::mcp_stream_g9` |
+
+**Khác hoặc thêm so với spec:**
+- **`seen` phải là file có thật** trong office/ (không `..`, không `...`). Chạy thử với claude thật, agent ghi `projects/.../tasks/T-0014.md` mà vẫn được nhận: `seen` là bằng chứng đã tự tìm, nên phải kiểm.
+- **Tin mở chủ đề là tin có `title`**, không phải tin đầu tiên theo giờ: tin cùng giây ở 2 file khác nhau có thể đứng trước tin mở (gặp khi test CEO trả lời cùng giây).
+- **`vo_exe()`**: `VO_BIN` → chương trình đang chạy nếu là `vo` → `vo(.exe)` cạnh file `claude` Runner dùng. Cargo mới đặt file test ở `target/<profile>/build/vo/<hash>/out/`, nên không đoán theo thư mục cha được; khi test, fake-claude và vo nằm cùng thư mục.
+- Luật phòng dự án cho agent (mục 6.5) **chưa** ghi vào `office/CLAUDE.md`: ghi ở G9.3 cùng lúc bật `[room]`, để agent không được dặn dùng công cụ chưa có.
+
+**Chạy thử với claude thật** (Claude Code 2.1.353, haiku, bản sao office/ trong thư mục tạm, `vo mcp` thật): agent gọi `room_read` → `room_post` (hỏi `@pm`, có `seen`, `fallback`) → `room_read` chủ đề vừa mở; câu trả lời của `room_post` dẫn agent đúng ("PM chưa trả lời, task đang chờ"). Nhật ký có đúng 1 tin, `from: writer`, `as_task: T-0014` do Rust điền; `vo validate` không lỗi.

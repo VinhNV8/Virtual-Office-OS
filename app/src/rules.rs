@@ -17,6 +17,7 @@ pub fn validate(o: &Office) -> Vec<Issue> {
     check_refs(o, &mut v);
     check_cycles(o, &mut v);
     check_states(o, &mut v);
+    check_room(o, &mut v);
     v.sort();
     v.dedup();
     v
@@ -240,6 +241,42 @@ fn check_states(o: &Office, v: &mut Vec<Issue>) {
                 .collect();
             if !open.is_empty() {
                 v.push(Issue::warning(&p.path, p.lines.of("status"), format!("dự án `done` nhưng còn task chưa xong: {}", open.join(", "))));
+            }
+        }
+    }
+}
+
+/// Nhật ký phòng dự án (G9.2): mã tin trùng, chủ đề không có tin mở đầu, dự án / task / người nhận / loại tin không hợp lệ.
+/// Tin hỏng JSON đã được báo lúc đọc ([`crate::room::load`]).
+fn check_room(o: &Office, v: &mut Vec<Issue>) {
+    use crate::room::{KINDS, TARGETS};
+    let mut seen: HashMap<&str, (&str, usize)> = HashMap::new();
+    // Tin có `title` mở chủ đề (không dựa vào thứ tự: tin cùng giây ở file khác có thể đứng trước)
+    let opened: HashMap<&str, &str> = o.messages.iter().filter(|m| !m.title.is_empty()).map(|m| (m.thread.as_str(), m.project.as_str())).collect();
+    for m in &o.messages {
+        let err = |v: &mut Vec<Issue>, msg: String| v.push(Issue::error(&m.path, m.line, format!("tin {}: {msg}", m.id)));
+        if let Some((p, l)) = seen.insert(&m.id, (&m.path, m.line)) {
+            err(v, format!("mã tin trùng với {p}:{l}"));
+        }
+        if !KINDS.contains(&m.kind.as_str()) {
+            err(v, format!("`kind: {}` không hợp lệ. Chọn: {}", m.kind, KINDS.join(", ")));
+        }
+        match opened.get(m.thread.as_str()) {
+            None => err(v, format!("chủ đề {} chưa có tin mở đầu (tin mở chủ đề phải có `title`)", m.thread)),
+            Some(p) if *p != m.project => err(v, format!("chủ đề {} thuộc dự án {p}, tin này lại ghi dự án {}", m.thread, m.project)),
+            Some(_) => {}
+        }
+        if !o.projects.iter().any(|p| p.id == m.project) {
+            err(v, format!("không có dự án {}", m.project));
+        }
+        for t in [&m.task, &m.as_task].into_iter().chain(&m.new_tasks).filter(|t| !t.is_empty()) {
+            if !o.tasks.iter().any(|x| &x.id == t) {
+                err(v, format!("không có task {t}"));
+            }
+        }
+        for t in &m.to {
+            if !(TARGETS.contains(&t.as_str()) || is_id(t, "T-", 4)) {
+                err(v, format!("người nhận `{t}` không hợp lệ (pm, ceo, all hoặc T-xxxx)"));
             }
         }
     }

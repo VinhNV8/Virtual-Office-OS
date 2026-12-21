@@ -22,6 +22,8 @@ pub struct Office {
     pub projects: Vec<Project>,
     pub tasks: Vec<Task>,
     pub runs: Vec<Run>,
+    /// Tin nhắn trong phòng dự án (G9.2), xếp theo giờ. Đọc từ các file nhật ký `.jsonl` ([`crate::room`]).
+    pub messages: Vec<crate::room::Message>,
     pub issues: Vec<Issue>,
 }
 
@@ -98,13 +100,17 @@ impl Office {
         if runs_dir.is_dir() {
             for e in walkdir::WalkDir::new(&runs_dir).sort_by_file_name().into_iter().flatten() {
                 let n = e.file_name().to_string_lossy();
-                if n.starts_with("RUN-") && n.ends_with(".json") {
+                // `RUN-….mcp.json` là cấu hình MCP của lần chạy (G9.2), không phải bản ghi lần chạy
+                if n.starts_with("RUN-") && n.ends_with(".json") && !n.ends_with(".mcp.json") {
                     o.load_run(e.path());
                 } else if n.starts_with("RUN-") && n.ends_with(".log") && !e.path().with_extension("json").exists() {
                     o.load_run_log(e.path());
                 }
             }
         }
+        let mut issues = vec![];
+        o.messages = crate::room::load(root, &mut issues);
+        o.issues.extend(issues);
         o
     }
 

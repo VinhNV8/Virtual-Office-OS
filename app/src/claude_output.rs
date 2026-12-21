@@ -130,6 +130,15 @@ mod tests {
     }
 
     #[test]
+    fn mcp_stream_g9() {
+        // G9.0: stream thật có công cụ MCP; công cụ ngoài --allowedTools nằm trong denied_tools
+        let r = parse_stream(&fixture("07-stream-mcp.jsonl"));
+        assert_eq!(r.exit, RunExit::Ok);
+        assert_eq!(r.denied_tools, vec!["mcp__vo__room_secret"]);
+        assert_eq!(r.num_turns, 5);
+    }
+
+    #[test]
     fn all_stream_fixtures_have_result() {
         for f in ["02-stream-read.jsonl", "03-stream-write.jsonl", "04-stream-denied.jsonl"] {
             let r = parse_stream(&fixture(f));
