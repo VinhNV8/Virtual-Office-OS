@@ -195,11 +195,13 @@ async fn send(s: &AppState, req: Request<Body>) -> (StatusCode, String, String) 
 }
 
 fn post(uri: &str, form: &str, origin: Option<&str>) -> Request<Body> {
-    let mut b = Request::post(uri).header(header::CONTENT_TYPE, "application/x-www-form-urlencoded").header(header::HOST, "127.0.0.1:7878");
-    if let Some(o) = origin {
-        b = b.header(header::ORIGIN, o);
-    }
-    b.body(Body::from(form.to_string())).unwrap()
+    // G11 1.4: POST phải có Origin khớp Host. `None` = form của chính trang (như trình duyệt gửi)
+    Request::post(uri)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(header::HOST, "127.0.0.1:7878")
+        .header(header::ORIGIN, origin.unwrap_or("http://127.0.0.1:7878"))
+        .body(Body::from(form.to_string()))
+        .unwrap()
 }
 
 fn get(uri: &str) -> Request<Body> {
@@ -223,6 +225,17 @@ async fn web_actions_write_files_commit_and_show_flash() {
     let mut r = post("/requests/REQ-0002/plan", "decision=approve", None);
     r.headers_mut().insert(header::HOST, "evil.example:7878".parse().unwrap());
     assert_eq!(send(&s, r).await.0, StatusCode::FORBIDDEN, "DNS rebinding");
+    // G11 1.4: thiếu Origin và Referer → từ chối; Origin sai cổng / null → từ chối
+    let mut r = post("/requests/REQ-0002/plan", "decision=approve", None);
+    r.headers_mut().remove(header::ORIGIN);
+    assert_eq!(send(&s, r).await.0, StatusCode::FORBIDDEN, "thiếu Origin");
+    for o in ["http://127.0.0.1:9999", "null", "https://127.0.0.1:7878"] {
+        assert_eq!(send(&s, post("/requests/REQ-0002/plan", "decision=approve", Some(o))).await.0, StatusCode::FORBIDDEN, "{o}");
+    }
+    let mut r = post("/requests/REQ-0002/plan", "decision=approve", None);
+    r.headers_mut().remove(header::ORIGIN);
+    r.headers_mut().insert(header::REFERER, "http://evil.example/decisions".parse().unwrap());
+    assert_eq!(send(&s, r).await.0, StatusCode::FORBIDDEN, "Referer lạ");
     assert!(read(&root, "inbox/REQ-0002.md").contains("awaiting_approval"));
 
     let (st, loc, _) = send(&s, post("/requests/REQ-0002/plan", "decision=approve&note=OK&back=%2Fdecisions", Some("http://127.0.0.1:7878"))).await;
@@ -236,7 +249,11 @@ async fn web_actions_write_files_commit_and_show_flash() {
     assert!(!body.contains("class=\"flash"));
 
     // Lỗi (thiếu lý do) → quay lại kèm thông báo đỏ, không ghi gì
-    let (st, loc, _) = send(&s, post("/tasks/T-0002/action", "action=cancel&note=", None)).await;
+    // Không có Origin nhưng Referer đúng trang (trình duyệt cũ): nhận
+    let mut r = post("/tasks/T-0002/action", "action=cancel&note=", None);
+    r.headers_mut().remove(header::ORIGIN);
+    r.headers_mut().insert(header::REFERER, "http://127.0.0.1:7878/tasks/T-0002".parse().unwrap());
+    let (st, loc, _) = send(&s, r).await;
     assert_eq!((st, loc.as_str()), (StatusCode::SEE_OTHER, "/tasks/T-0002"));
     let (_, _, body) = send(&s, get("/tasks/T-0002")).await;
     assert!(body.contains("flash err") && body.contains("Cần ghi lý do huỷ"));

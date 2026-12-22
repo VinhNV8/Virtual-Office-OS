@@ -905,11 +905,13 @@ async fn send(s: &AppState, r: Request<Body>) -> (StatusCode, String, String) {
 }
 
 fn web_post(uri: &str, form: &str, origin: Option<&str>) -> Request<Body> {
-    let mut b = Request::post(uri).header(header::CONTENT_TYPE, "application/x-www-form-urlencoded").header(header::HOST, "127.0.0.1:7878");
-    if let Some(o) = origin {
-        b = b.header(header::ORIGIN, o);
-    }
-    b.body(Body::from(form.to_string())).unwrap()
+    // G11 1.4: POST phải có Origin khớp Host. `None` = form của chính trang (như trình duyệt gửi)
+    Request::post(uri)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(header::HOST, "127.0.0.1:7878")
+        .header(header::ORIGIN, origin.unwrap_or("http://127.0.0.1:7878"))
+        .body(Body::from(form.to_string()))
+        .unwrap()
 }
 
 fn web_get(uri: &str) -> Request<Body> {

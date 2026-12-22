@@ -64,6 +64,7 @@ Kết quả khác cần lưu ý:
 - **Vấn đề:** `app/src/web/mod.rs` trả `true` khi request POST thiếu header `Origin` (`(None, _) => true`).
 - **Thiết kế:** giữ kiểm tra `Host` + `Sec-Fetch-Site`, đồng thời yêu cầu header `Origin`/`Referer` khớp host nội bộ (hoặc CSRF token theo phiên server cho mọi form POST). Đảm bảo tương thích với toàn bộ test trong `app/tests/ceo.rs` và `app/tests/room.rs`.
 - **Xong khi:** POST thiếu/sai nguồn gốc bị trả `403`, thao tác web bình thường hoạt động như cũ.
+- **Kết quả (22/12/2026):** đạt, chọn cách kiểm tra header (không dùng CSRF token): mọi trình duyệt hiện nay gửi `Origin` khi POST form (kể cả `form.submit()` trong `app.js`); `app.js` chỉ `fetch` GET nên không ảnh hưởng. `same_origin()` giữ kiểm tra `Sec-Fetch-Site` và `Host` nội bộ, rồi bắt buộc `Origin` (không có thì `Referer`) có dạng `http://<Host>` (thiếu `Host` thì phải là `127.0.0.1`/`localhost`/`[::1]`). Thiếu cả hai, `Origin: null`, https, sai cổng, hoặc `Origin` sai dù `Referer` đúng → `403`. Test: `web::tests::same_origin_needs_matching_origin_or_referer`, `tests/ceo.rs` `web_actions_write_files_commit_and_show_flash` (thiếu Origin, sai cổng, `null`, https, Referer lạ → 403; chỉ có Referer đúng → nhận), `tests/runner.rs` `web_run_button_live_page_and_stop` (thiếu Origin → 403). Hàm `post`/`web_post` trong `tests/ceo.rs`, `tests/room.rs` gửi `Origin` đúng khi không truyền nguồn.
 
 ### 1.5 Tự retry với backoff cho lỗi hạ tầng tạm thời
 - **Vấn đề:** `RUN-20261221-151124` và `RUN-20261221-151600` bị `ENOTFOUND` (lỗi mạng/DNS tạm). Hiện `dispatcher::stalled()` coi mọi lỗi `exit: error` là "không tiến triển" → dừng chờ CEO bấm tay.
@@ -287,7 +288,7 @@ events = ["blocked", "approval", "room_ceo", "rate_limited"]
 - [ ] 1.1 File lock chống mở 2 `vo serve` (`.vo/server.lock`)
 - [ ] 1.2 Fallback đường dẫn `git`
 - [ ] 1.3 Atomic counter cho tên file tạm `write_atomic()`
-- [ ] 1.4 Củng cố `same_origin()` / CSRF token
+- [x] 1.4 Củng cố `same_origin()` / CSRF token: xong 22/12/2026 (bắt buộc `Origin`/`Referer` khớp Host, không dùng token), test `same_origin_needs_matching_origin_or_referer`
 - [x] 1.5 Auto-retry backoff cho lỗi mạng tạm thời (`ENOTFOUND`, 5xx…): xong 22/12/2026, test `transient_*`
 - [x] 1.6 Ghi `model` vào `RUN-*.json` + bổ sung cache đọc & USD quy đổi vào báo cáo tuần: xong 22/12/2026, test `model_from_stream_or_config`, `daily_and_weekly_reports_from_files`
 - [ ] 1.7 Tách file log thô khỏi git `office/`

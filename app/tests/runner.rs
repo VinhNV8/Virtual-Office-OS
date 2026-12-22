@@ -259,7 +259,13 @@ async fn web_run_button_live_page_and_stop() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
 
+    // G11 1.4: thiếu Origin → từ chối; form của chính trang thì có Origin
     let res = app().oneshot(Request::post("/tasks/T-0002/run").header(header::CONTENT_TYPE, "application/x-www-form-urlencoded").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let res = app()
+        .oneshot(Request::post("/tasks/T-0002/run").header(header::ORIGIN, "http://127.0.0.1:7878").header(header::CONTENT_TYPE, "application/x-www-form-urlencoded").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     let loc = res.headers()[header::LOCATION].to_str().unwrap().to_string();
     let run = loc.trim_start_matches("/runs/").to_string();
@@ -277,7 +283,7 @@ async fn web_run_button_live_page_and_stop() {
     assert_eq!(v["done"], false);
     assert!(v["events"].as_array().unwrap().iter().any(|e| e["text"].as_str().unwrap().starts_with("Bắt đầu /work T-0002")));
 
-    let res = app().oneshot(Request::post(format!("/runs/{run}/stop")).body(Body::empty()).unwrap()).await.unwrap();
+    let res = app().oneshot(Request::post(format!("/runs/{run}/stop")).header(header::ORIGIN, "http://localhost:7878").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     wait(&s, &run).await;
     let (_, body) = get(app(), &loc).await;
