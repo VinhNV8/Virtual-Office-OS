@@ -657,7 +657,7 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 - Rust: nhãn và màu cho `cto`, `tester` (`web/fmt.rs`). Gom 2 mảng thứ tự vai trò trùng nhau (`standup.rs`, `web/pages.rs`) thành `config::ROLE_ORDER`.
 
 **Còn lại:**
-- [ ] A3: chạy thật 1 tính năng ≥ 3 user story. Đo token, số lần coder bị trả lại, số TC coder tự sửa. CEO đánh giá thiết kế của `cto`
+- [x] A3 (22/12/2026): P-011, P-012 chạy hết chuỗi. Coder qua ngay lần đầu, `tests.html` đạt 17/17 khi chạy thật, cả tính năng $5,50, phần chuỗi thêm vào $1,75 (ước tính $1,0). Kết quả và 8 nhận xét: spec mục 10.2–10.3. Còn chờ CEO đánh giá thiết kế của `cto`
 - [ ] B (sau B6): `tester` chạy test thật sau code
 - [ ] C (tuỳ A3): cặp chỉ đạo ↔ làm nhiều lượt (`pair`, `pair_rounds`)
 
@@ -688,6 +688,18 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 - [x] Duyệt code khi repo không có GitHub (22/12/2026, DEC-0050): `[repos] approve = "merge" | "pr" | "branch"`, bỏ trống = có `remote` + `gh` thì PR, không thì **merge trên máy** (`git merge --no-ff`, chỉ khi repo đang ở `base` và không có file sửa dở; xung đột thì `merge --abort`; `base` đã đi tiếp thì chạy lại test trên kết quả merge, đỏ thì `reset --keep`). Ghi `merged: <commit>`, xoá nhánh, gỡ worktree. Luôn có nút "Giữ nhánh, tôi tự merge" (`merged: branch`). 4 test mới trong `tests/repo.rs`
 - [ ] Cài `gh` + `gh auth login`, thêm remote cho 1 repo thật, thử nút tạo PR draft
 - [ ] G13 bước B: `tester` chạy test thật sau code
+
+### G15 · Tự cải thiện: công ty học từ chính lỗi của mình
+
+**Vì sao:** bài học (`memory/lessons.md`) chỉ nằm trong file, chưa bao giờ tự vào prompt hay thành kiểm tra, và chưa có số đo nào cho biết một thay đổi làm công ty tốt lên hay tệ đi. Ít nhất 4/7 bài học là kiểm tra máy móc, làm được bằng Rust 0 token. Spec: [specs/G15-tu-cai-thien.md](specs/G15-tu-cai-thien.md). CEO duyệt theo đề xuất Q1–Q7 (22/12/2026): DEC-0052, DEC-0053, DEC-0054 (office 4eafe96).
+
+**Nguyên tắc:** người chấm (`reviewer.md`), luật chơi (`de-xuat.md`, `kiem-tra.toml`, `CLAUDE.md`, `AGENTS.md`, `vo.toml`) và số đo (`metrics.rs`) không bao giờ do agent sửa. Mọi thay đổi đi qua hộp Đề xuất, CEO duyệt, là 1 commit hoàn tác được.
+
+**Còn lại:**
+- [ ] A · Số đo: `metrics.rs` (`role_quality`), bảng "Chất lượng theo vai trò" trong báo cáo tuần và trang Nhân viên. Xong khi số khớp đếm tay trên `office/` thật
+- [ ] B · Luật máy: chạy `agents/kiem-tra.toml` (K-001 → K-003) khi task sang `review`, trượt thì trả lại như test đỏ B6. Kiểm `Phòng ban` lúc lấy đề xuất. `vo validate` kiểm file luật
+- [ ] C · Sửa prompt: đề xuất `sua_prompt`, `luat_may` (không tự duyệt), diff trên trang Đề xuất, đo sau 5 task, nút Hoàn tác, dọn bài học, mục "Bài học còn hiệu lực". Gợi ý đổi model rẻ hơn
+- [ ] D · Code app (khi B6 có ≥ 5 task repo xong và đã thử PR thật): `[repos.vo]` chỉ `approve = "branch"`, vùng cấm `protected`
 
 ---
 
