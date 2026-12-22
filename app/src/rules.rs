@@ -19,6 +19,7 @@ pub fn validate(o: &Office) -> Vec<Issue> {
     check_states(o, &mut v);
     check_room(o, &mut v);
     check_proposals(o, &mut v);
+    check_rules_file(o, &mut v);
     v.sort();
     v.dedup();
     v
@@ -363,4 +364,22 @@ fn check_proposals(o: &Office, v: &mut Vec<Issue>) {
         }
     }
     dup(o.proposals.iter().map(|p| (&p.id, &p.path, p.lines.of("id"))), v);
+}
+
+/// G15 bước B: `agents/kiem-tra.toml` (luật máy). Luật lỗi là lỗi (server bỏ qua luật đó). Vai trò / phòng lạ là cảnh báo.
+fn check_rules_file(o: &Office, v: &mut Vec<Issue>) {
+    let f = crate::checks::FILE;
+    let loaded = crate::checks::load(&o.root);
+    for p in &loaded.problems {
+        v.push(Issue::error(f, 1, p.clone()));
+    }
+    let Some(c) = &o.config else { return };
+    for r in &loaded.rules {
+        for a in r.vai_tro.iter().filter(|a| !c.agents.contains_key(*a)) {
+            v.push(Issue::warning(f, 1, format!("{}: `vai_tro` có `{a}`, không phải vai trò trong vo.toml", r.ma)));
+        }
+        for d in r.phong.iter().filter(|d| !c.depts.contains_key(*d)) {
+            v.push(Issue::warning(f, 1, format!("{}: `phong` có `{d}`, không phải phòng ban trong vo.toml", r.ma)));
+        }
+    }
 }

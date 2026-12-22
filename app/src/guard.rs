@@ -170,9 +170,12 @@ pub fn output_scope(task_path: &str, task_id: &str, declared: &[String]) -> Vec<
     v
 }
 
-/// `path` nằm trong phạm vi ghi (các glob đã [`expand`]).
+/// File agent không bao giờ được ghi, kể cả khi `write` trong vo.toml khớp: luật chơi và thước đo (G15, DEC-0052).
+pub const NEVER: [&str; 1] = [crate::checks::FILE];
+
+/// `path` nằm trong phạm vi ghi (các glob đã [`expand`]) và không thuộc [`NEVER`].
 pub fn allowed(scope: &[String], path: &str) -> bool {
-    scope.iter().any(|p| glob_match(p, path))
+    !NEVER.contains(&path) && scope.iter().any(|p| glob_match(p, path))
 }
 
 /// 2 glob có thể cùng khớp 1 đường dẫn nào đó không. Không chắc thì trả `true` (an toàn: 2 lần chạy chờ nhau).

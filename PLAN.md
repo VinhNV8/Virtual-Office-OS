@@ -697,7 +697,7 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 
 **Còn lại:**
 - [x] A · Số đo (22/12/2026, nhánh `g15-a-so-do`): `metrics.rs` (`role_quality`), bảng "Chất lượng theo vai trò (28 ngày)" trong báo cáo tuần, ô "Đạt ngay lần đầu" trên trang Nhân viên. Khớp đếm tay trên bản sao `office/` thật (31 task, 4 lần trả lại). Kết quả: spec mục 10.3
-- [ ] B · Luật máy: chạy `agents/kiem-tra.toml` (K-001 → K-003) khi task sang `review`, trượt thì trả lại như test đỏ B6. Kiểm `Phòng ban` lúc lấy đề xuất. `vo validate` kiểm file luật
+- [x] B · Luật máy (22/12/2026, nhánh `g15-b-luat-may`, chưa triển khai): `checks.rs`, chạy `agents/kiem-tra.toml` (K-001 → K-003) khi task sang `review`, trượt thì `[system] Kiểm tra máy: trả lại` như test đỏ B6. Đề xuất có phòng ban không có file trong `agents/depts/` bị bỏ. `vo validate` kiểm file luật. Kết quả: spec mục 10.4
 - [ ] C · Sửa prompt: đề xuất `sua_prompt`, `luat_may` (không tự duyệt), diff trên trang Đề xuất, đo sau 5 task, nút Hoàn tác, dọn bài học, mục "Bài học còn hiệu lực". Gợi ý đổi model rẻ hơn
 - [ ] D · Code app (khi B6 có ≥ 5 task repo xong và đã thử PR thật): `[repos.vo]` chỉ `approve = "branch"`, vùng cấm `protected`
 

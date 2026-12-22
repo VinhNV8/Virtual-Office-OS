@@ -448,11 +448,12 @@ pub fn criteria(doc: &Doc) -> (usize, usize) {
 }
 
 /// Đường dẫn trong mục `## Output`: mỗi dòng `- <đường dẫn>` (bỏ dấu `` ` ``, lấy phần trước khoảng trắng đầu tiên).
+/// G15 bước B: phần khai báo cho luật máy sau `: ` (`- outputs/a.md: 300–600 từ; ## A`) không thuộc đường dẫn.
 pub fn outputs(doc: &Doc) -> Vec<String> {
     section_lines(doc, "Output")
         .into_iter()
         .filter_map(|(_, l)| l.trim_start().strip_prefix("- "))
-        .filter_map(|l| l.trim().trim_start_matches('`').split(['`', ' ', '\t']).next().map(str::to_string))
+        .filter_map(|l| l.trim().trim_start_matches('`').split(['`', ' ', '\t']).next().map(|p| p.trim_end_matches(':').to_string()))
         .filter(|p| !p.is_empty())
         .collect()
 }

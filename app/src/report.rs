@@ -245,7 +245,7 @@ fn quality_table(o: &Office, cfg: &Config, to: NaiveDate, out: &mut String) {
         );
     }
     out.push_str(
-        "\n> Đạt ngay lần đầu: task xong mà Log chưa từng có dòng `[reviewer] Trả lại` hay `Test đỏ`. Trả lại: mọi lần trả lại trong khoảng, \
+        "\n> Đạt ngay lần đầu: task xong mà Log chưa từng bị trả lại (`[reviewer] Trả lại`, `Test đỏ`, `Kiểm tra máy`). Trả lại: mọi lần trả lại trong khoảng, luật máy tách theo mã luật, \
          kể cả task chưa xong. Token và chi phí: mọi lần chạy của task xong (người làm, Reviewer…). Lần chạy: của chính vai trò, bắt đầu trong khoảng.\n",
     );
 }

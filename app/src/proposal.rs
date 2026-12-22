@@ -308,8 +308,10 @@ pub fn harvest(root: &Path, now: NaiveDateTime) -> Result<Chores> {
             if i.title.chars().count() > 120 {
                 i.title = i.title.chars().take(119).collect::<String>() + "…";
             }
-            if !i.dept.is_empty() && !depts.iter().any(|d| **d == i.dept) {
-                i.dept = String::new();
+            // G15 bước B (LES-0005, DEC-0053): phòng ban phải có file trong agents/depts/, sai thì bỏ đề xuất (trước đây xoá trống)
+            if !i.dept.is_empty() && !(depts.iter().any(|d| **d == i.dept) && root.join(format!("agents/depts/{}.md", i.dept)).is_file()) {
+                skipped.push(format!("{name}: phòng ban `{}` không có trong agents/depts/", i.dept));
+                continue;
             }
             if open.contains(&norm(&i.title)) {
                 skipped.push(format!("{name} trùng đề xuất đang chờ"));
