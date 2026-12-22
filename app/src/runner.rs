@@ -497,6 +497,10 @@ pub fn check(o: &Office, cfg: &Config, target: &str, now: NaiveDateTime, busy: &
     if !a.enabled {
         bail!("Agent {agent} đang tắt trong vo.toml.");
     }
+    // Bộ não chưa gắn được phòng dự án (G12.5): không nhận lượt `/reply`
+    if cmd == Cmd::Reply && !a.brain.supports_room() {
+        bail!("{agent} dùng {}, chưa trả lời được trong phòng dự án (G12.5). CEO trả lời thay, hoặc bấm Bỏ qua.", a.brain.label());
+    }
     let d = if dept.is_empty() {
         None
     } else {
@@ -622,7 +626,9 @@ pub fn prepare(root: &Path, opts: &Options, target: &str, now: NaiveDateTime, bu
     }
     let Checked { cmd, target_path, agent, dept, doer, needs_plan_approval, dispatch, budget_left, write, task, reply_for } = checked;
     let a = &cfg.agents[&agent];
-    let room_on = cfg.room.enabled;
+    let brain = a.brain;
+    // Bộ não chưa gắn được phòng dự án (G12.5): chạy như phòng tắt (lượt `/reply` đã bị [`check`] chặn)
+    let room_on = cfg.room.enabled && brain.supports_room();
     let extra = match cmd {
         Cmd::Work => o.tasks.iter().find(|t| t.id == target).and_then(|t| {
             let parts: Vec<String> = [handoffs(&o, t), room_on.then(|| room_context(&o, t, true)).flatten(), crate::proposal::profile_part(&o, cfg, t)].into_iter().flatten().collect();
@@ -645,13 +651,12 @@ pub fn prepare(root: &Path, opts: &Options, target: &str, now: NaiveDateTime, bu
         n += 1;
     }
 
-    let brain = a.brain;
     let bin_name = opts.bin.clone().or_else(|| std::env::var_os(brain.bin_env()).map(PathBuf::from)).unwrap_or_else(|| PathBuf::from(brain.bin(cfg)));
     let bin = find_bin(&bin_name.to_string_lossy()).with_context(|| format!("không tìm thấy `{}`. {}", bin_name.display(), brain.install_hint()))?;
     // Hồ sơ nhân viên ghi ra file cạnh log của lần chạy (để CEO xem lại agent đã được dặn gì)
     let profile_rel = format!("runs/{}/{run_id}.profile.md", now.format("%Y-%m"));
     let mut args = brain.args(&crate::brain::Invocation { cfg, agent: a, profile: &root.join(&profile_rel) });
-    let prompt = prompt(root, cmd, target, &run_id)?;
+    let prompt = brain.full_prompt(root, prompt(root, cmd, target, &run_id)?, &profile_text);
     fs::create_dir_all(&dir)?;
     write_atomic(&root.join(&profile_rel), profile_text.as_bytes())?;
     // Phòng dự án (G9.2): gắn MCP server `vo mcp` của riêng lần chạy này, cho phép thêm đúng các công cụ của nó (DEC-0033)
@@ -962,7 +967,7 @@ fn set_status(root: &Path, rel: &str, fields: &[(&str, String)], log: &str) -> R
 }
 
 /// Dòng Log khi bị giới hạn gói. Dispatcher nhận ra dòng này để chạy lại sau (không coi là kẹt).
-pub const RATE_LIMIT_LOG: &str = "Hết lượt gói Claude";
+pub const RATE_LIMIT_LOG: &str = "Hết lượt gói";
 
 /// Dòng Log khi task đang chờ đã có trả lời. Dispatcher thấy dòng này thì vẫn tự giao (không coi là "không tiến triển").
 pub const REPLIED_LOG: &str = "Đồng nghiệp đã trả lời";
@@ -973,8 +978,8 @@ fn reply_done(root: &Path, spec: &Spec, exit: RunExit, summary: &str, now: Naive
     let log = |m: &str| format!("- {} [dispatcher] {} ({})", ts(now), one_line(m), spec.run_id);
     let who = if spec.reply_for.starts_with("T-") { format!("{} (người làm {})", spec.agent, spec.reply_for) } else { spec.agent.clone() };
     if exit == RunExit::RateLimited {
-        set_status(root, &spec.target_path, &[], &log(&format!("{RATE_LIMIT_LOG}, lượt trả lời {} chạy lại sau: {summary}", spec.target)))?;
-        return Ok(format!("Hết lượt gói Claude. Lượt trả lời {} chạy lại sau.", spec.target));
+        set_status(root, &spec.target_path, &[], &log(&format!("{RATE_LIMIT_LOG} {}, lượt trả lời {} chạy lại sau: {summary}", spec.brain.label(), spec.target)))?;
+        return Ok(format!("{RATE_LIMIT_LOG} {}. Lượt trả lời {} chạy lại sau.", spec.brain.label(), spec.target));
     }
     let o = Office::load(root);
     let posted = o.messages.iter().filter(|m| m.run == spec.run_id && m.thread == spec.target).count();
@@ -1300,12 +1305,12 @@ pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external
                 format!("{} chờ đồng nghiệp: {w}. Có trả lời thì tự chạy tiếp.", spec.target)
             }
             (Cmd::Work, "doing", RunExit::RateLimited) => {
-                set_status(root, &spec.target_path, &[("status", "todo".into())], &log(&format!("{RATE_LIMIT_LOG}, trả về Cần làm: {summary}")))?;
-                format!("Hết lượt gói Claude. {} quay về Cần làm, chạy lại sau.", spec.target)
+                set_status(root, &spec.target_path, &[("status", "todo".into())], &log(&format!("{RATE_LIMIT_LOG} {}, trả về Cần làm: {summary}", spec.brain.label())))?;
+                format!("{RATE_LIMIT_LOG} {}. {} quay về Cần làm, chạy lại sau.", spec.brain.label(), spec.target)
             }
             (_, _, RunExit::RateLimited) => {
-                set_status(root, &spec.target_path, &[], &log(&format!("{RATE_LIMIT_LOG}, chạy lại sau: {summary}")))?;
-                format!("Hết lượt gói Claude. {} vẫn ở `{cur}`, chạy lại sau.", spec.target)
+                set_status(root, &spec.target_path, &[], &log(&format!("{RATE_LIMIT_LOG} {}, chạy lại sau: {summary}", spec.brain.label())))?;
+                format!("{RATE_LIMIT_LOG} {}. {} vẫn ở `{cur}`, chạy lại sau.", spec.brain.label(), spec.target)
             }
             (Cmd::Work, "doing", e) => {
                 let why = match e {

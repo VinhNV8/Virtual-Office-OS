@@ -3,6 +3,7 @@
 pub mod backup;
 pub mod brain;
 pub mod claude_output;
+pub mod codex_output;
 pub mod config;
 pub mod dispatcher;
 pub mod edit;

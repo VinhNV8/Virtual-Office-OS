@@ -20,6 +20,7 @@
 //!   reply-silent, reply-overreach  như ask-pm; lượt `/reply` không nhắn gì / ghi file ngoài phạm vi (xem fn reply)
 //!   self-waiting    tự sửa `status: waiting` (sai luật)
 //! Dòng đầu (system/init) có `args` để test kiểm tra tham số.
+//! G12.2: tham số đầu là `exec` thì giả lập `codex exec --json` (cùng kịch bản, trừ các kịch bản phòng dự án).
 
 use std::fs;
 use std::io::{Read, Write};
@@ -34,20 +35,55 @@ fn emit(v: serde_json::Value) {
 }
 
 static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// G12.2: chạy như `codex exec --json` (tham số đầu là `exec`)
+static CODEX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn codex() -> bool {
+    CODEX.load(std::sync::atomic::Ordering::SeqCst)
+}
 
 /// Tin nhắn assistant có `usage` như claude thật (để Runner đếm token trong lúc chạy).
+/// Codex: chỉ có tin văn bản (`agent_message`), token báo ở cuối lượt.
 fn assistant(content: serde_json::Value, out_tokens: u64) {
     let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    if codex() {
+        for c in content.as_array().into_iter().flatten().filter(|c| c["type"] == "text") {
+            emit(serde_json::json!({"type":"item.completed","item":{"id":format!("item_{n}"),"type":"agent_message","text":c["text"]}}));
+        }
+        return;
+    }
     emit(serde_json::json!({"type":"assistant","message":{"id":format!("msg_fake_{n}"),"role":"assistant","content":content,
         "usage":{"input_tokens":3,"cache_creation_input_tokens":100,"cache_read_input_tokens":5000,"output_tokens":out_tokens}}}));
 }
 
 fn tool(name: &str, input: serde_json::Value) {
+    if codex() {
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let path = input["file_path"].as_str().unwrap_or("");
+        if ["Write", "Edit"].contains(&name) {
+            emit(serde_json::json!({"type":"item.completed","item":{"id":format!("item_{n}"),"type":"file_change","changes":[{"path":path,"kind":"update"}],"status":"completed"}}));
+        } else {
+            let cmd = format!("{name} {path}");
+            emit(serde_json::json!({"type":"item.started","item":{"id":format!("item_{n}"),"type":"command_execution","command":cmd,"status":"in_progress"}}));
+            emit(serde_json::json!({"type":"item.completed","item":{"id":format!("item_{n}"),"type":"command_execution","command":cmd,"aggregated_output":"ok","exit_code":0,"status":"completed"}}));
+        }
+        return;
+    }
     assistant(serde_json::json!([{"type":"tool_use","id":"t1","name":name,"input":input}]), 20);
     emit(serde_json::json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}));
 }
 
+/// Codex: token của cả lượt (`input_tokens` đã gồm phần đọc cache)
+fn turn_completed(input: u64, cached: u64, output: u64) {
+    emit(serde_json::json!({"type":"turn.completed","usage":{"input_tokens":input,"cached_input_tokens":cached,"output_tokens":output,"reasoning_output_tokens":0}}));
+}
+
 fn result(text: &str) {
+    if codex() {
+        assistant(serde_json::json!([{"type":"text","text":text}]), 0);
+        turn_completed(6010, 5000, 200);
+        return;
+    }
     emit(serde_json::json!({
         "type":"result","subtype":"success","is_error":false,"num_turns":4,"duration_ms":1234,
         "result":text,"session_id":"fake-session","total_cost_usd":0.01,
@@ -358,7 +394,18 @@ fn main() {
     }
     let mut prompt = String::new();
     let _ = std::io::stdin().read_to_string(&mut prompt);
-    emit(serde_json::json!({"type":"system","subtype":"init","model":"fake","tools":["Read","Write"],"args":args,"prompt_len":prompt.len(),"cwd":std::env::current_dir().unwrap()}));
+    if args.first().map(String::as_str) == Some("exec") {
+        CODEX.store(true, std::sync::atomic::Ordering::SeqCst);
+        // Như codex thật, thêm `args`, `prompt_len`, `cwd` để test kiểm tra
+        emit(serde_json::json!({"type":"thread.started","thread_id":"fake-thread","args":args,"prompt_len":prompt.len(),"prompt_head":prompt.chars().take(200).collect::<String>(),"cwd":std::env::current_dir().unwrap()}));
+        emit(serde_json::json!({"type":"turn.started"}));
+        // Prompt của Codex có CLAUDE.md + hồ sơ ở đầu (có mã T-…, TH-… ví dụ): chỉ đọc phần việc cần làm
+        if let Some((_, task)) = prompt.split_once("\n# Việc cần làm\n") {
+            prompt = task.to_string();
+        }
+    } else {
+        emit(serde_json::json!({"type":"system","subtype":"init","model":"fake","tools":["Read","Write"],"args":args,"prompt_len":prompt.len(),"cwd":std::env::current_dir().unwrap()}));
+    }
 
     // Lượt `/reply`: đích là mã chủ đề
     if let Some(th) = prompt.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).find(|w| w.starts_with("TH-")) {
@@ -421,6 +468,16 @@ fn main() {
             let mut child = std::process::Command::new(me).arg("--sleep").spawn().unwrap();
             emit(serde_json::json!({"type":"system","subtype":"child","child_pid":child.id(),"pid":std::process::id()}));
             let _ = child.wait(); // treo tới khi bị kill
+        }
+        "budget" if codex() => {
+            // Codex chỉ báo token khi hết lượt: 1 lượt rất tốn rồi treo
+            turn_completed(2_000_000, 0, 400_000);
+            std::thread::sleep(Duration::from_secs(600));
+        }
+        "ratelimit" if codex() => {
+            let m = "You've hit your usage limit. Try again at 5pm.";
+            emit(serde_json::json!({"type":"error","message":m}));
+            emit(serde_json::json!({"type":"turn.failed","error":{"message":m}}));
         }
         "budget" => {
             for _ in 0..5 {

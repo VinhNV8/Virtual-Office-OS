@@ -28,6 +28,26 @@ pub struct Config {
     /// Tự đề xuất, tự chủ (B2.5): `[autonomy]`. Thiếu = tắt, app như trước B2.5.
     #[serde(default)]
     pub autonomy: AutonomyCfg,
+    /// Bộ não Codex (G12.2): `[codex]`. Thiếu = mặc định, chỉ dùng khi có vai trò `brain = "codex"`.
+    #[serde(default)]
+    pub codex: CodexCfg,
+}
+
+/// `codex exec` (G12.2, DEC-0038).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct CodexCfg {
+    /// Biến môi trường VO_CODEX_BIN ghi đè
+    pub bin: String,
+    pub timeout_minutes: u32,
+    /// `--sandbox`: `workspace-write` (ghi được trong office/) hoặc `read-only`
+    pub sandbox: String,
+}
+
+impl Default for CodexCfg {
+    fn default() -> Self {
+        CodexCfg { bin: "codex".into(), timeout_minutes: 20, sandbox: "workspace-write".into() }
+    }
 }
 
 /// Tự đề xuất và tự chủ bậc 1–2 (spec doi-nhan-su-ai-3-mang.md mục 13).
@@ -206,7 +226,7 @@ pub struct AgentCfg {
     /// Model cho vai trò này (`haiku`, `sonnet`, `opus` hoặc mã đầy đủ). Rỗng = mặc định của claude.
     #[serde(default)]
     pub model: String,
-    /// G12: CLI chạy vai trò này (`claude`). Thiếu = claude.
+    /// G12: CLI chạy vai trò này (`claude`, `codex`). Thiếu = claude. Với codex, `model` là tên Claude (haiku, sonnet, opus, claude-*) thì dùng model mặc định của codex
     #[serde(default)]
     pub brain: crate::brain::Brain,
 }

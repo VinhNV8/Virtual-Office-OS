@@ -1,6 +1,6 @@
 //! Bộ não (G12): CLI headless mà Runner gọi để chạy 1 lần làm việc của agent.
 //! Mọi chỗ phụ thuộc vào 1 CLI cụ thể (tham số, cách đọc kết quả, dòng Live, token) đi qua [`Brain`].
-//! G12.1 chỉ có Claude (`claude -p`). Codex (`codex exec`) và Antigravity (`agy -p`) thêm ở G12.2, G12.3.
+//! Claude (`claude -p`, G12.1), Codex (`codex exec`, G12.2). Antigravity (`agy -p`) thêm ở G12.3.
 
 use crate::claude_output::RunResult;
 use crate::config::{AgentCfg, Config};
@@ -15,6 +15,7 @@ use std::time::Duration;
 pub enum Brain {
     #[default]
     Claude,
+    Codex,
 }
 
 /// Đầu vào để dựng tham số dòng lệnh của 1 lần chạy.
@@ -25,10 +26,27 @@ pub struct Invocation<'a> {
     pub profile: &'a Path,
 }
 
+/// Tên model của Claude (vai trò chuyển sang bộ não khác mà chưa sửa `model`).
+fn claude_model(m: &str) -> bool {
+    matches!(m, "haiku" | "sonnet" | "opus") || m.starts_with("claude")
+}
+
+/// Công cụ ghi của Claude: vai trò không có công cụ nào trong số này thì Codex chạy `read-only`.
+const WRITE_TOOLS: [&str; 4] = ["Write", "Edit", "NotebookEdit", "Bash"];
+
 impl Brain {
     pub fn name(self) -> &'static str {
         match self {
             Brain::Claude => "claude",
+            Brain::Codex => "codex",
+        }
+    }
+
+    /// Tên hiển thị (câu báo hết lượt gói, trang lần chạy).
+    pub fn label(self) -> &'static str {
+        match self {
+            Brain::Claude => "Claude",
+            Brain::Codex => "Codex",
         }
     }
 
@@ -37,10 +55,16 @@ impl Brain {
         serde_json::from_value(serde_json::Value::String(s.into())).unwrap_or_default()
     }
 
+    /// Gắn được phòng dự án (MCP `vo mcp`). Codex: chưa thử MCP headless, để G12.5.
+    pub fn supports_room(self) -> bool {
+        self == Brain::Claude
+    }
+
     /// Biến môi trường ghi đè file chạy (test dùng bản giả).
     pub fn bin_env(self) -> &'static str {
         match self {
             Brain::Claude => "VO_CLAUDE_BIN",
+            Brain::Codex => "VO_CODEX_BIN",
         }
     }
 
@@ -48,6 +72,7 @@ impl Brain {
     pub fn bin(self, cfg: &Config) -> &str {
         match self {
             Brain::Claude => &cfg.claude.bin,
+            Brain::Codex => &cfg.codex.bin,
         }
     }
 
@@ -55,20 +80,42 @@ impl Brain {
     pub fn install_hint(self) -> &'static str {
         match self {
             Brain::Claude => "Cài Claude Code (bản native) hoặc sửa [claude] bin trong vo.toml",
+            Brain::Codex => "Cài Codex CLI (`npm i -g @openai/codex`) rồi chạy `codex login` 1 lần, hoặc sửa [codex] bin trong vo.toml",
         }
     }
 
     pub fn timeout(self, cfg: &Config) -> Duration {
+        let m = match self {
+            Brain::Claude => cfg.claude.timeout_minutes,
+            Brain::Codex => cfg.codex.timeout_minutes,
+        };
+        Duration::from_secs(m as u64 * 60)
+    }
+
+    /// Prompt gửi qua stdin. Claude nạp hồ sơ bằng `--append-system-prompt-file` và tự đọc `CLAUDE.md` của office/.
+    /// Codex không có cờ system prompt và chỉ tự đọc `AGENTS.md`: ghép `CLAUDE.md` + hồ sơ vào đầu prompt.
+    pub fn full_prompt(self, root: &Path, prompt: String, profile: &str) -> String {
         match self {
-            Brain::Claude => Duration::from_secs(cfg.claude.timeout_minutes as u64 * 60),
+            Brain::Claude => prompt,
+            Brain::Codex => {
+                let rules = std::fs::read_to_string(root.join("CLAUDE.md")).unwrap_or_default();
+                let rules = rules.trim_start_matches('\u{feff}').trim();
+                let mut s = String::new();
+                if !rules.is_empty() {
+                    s += &format!("# Quy ước của công ty (CLAUDE.md)\n\n{rules}\n\n---\n\n");
+                }
+                s += &format!("# Hồ sơ nhân viên của lần chạy này\n\n{}\n\n---\n\n# Việc cần làm\n\n{prompt}", profile.trim());
+                s
+            }
         }
     }
 
-    /// Tham số dòng lệnh (prompt đi qua stdin). DEC-0015.
+    /// Tham số dòng lệnh (prompt đi qua stdin). Claude: DEC-0015. Codex: DEC-0038.
     pub fn args(self, inv: &Invocation) -> Vec<String> {
+        let a = inv.agent;
         match self {
             Brain::Claude => {
-                let mut a: Vec<String> = vec![
+                let mut v: Vec<String> = vec![
                     "-p".into(),
                     "--output-format".into(),
                     "stream-json".into(),
@@ -78,22 +125,34 @@ impl Brain {
                     "--tools".into(),
                     inv.cfg.claude.tools.join(","),
                     "--allowedTools".into(),
-                    inv.agent.allowed_tools.join(","),
+                    a.allowed_tools.join(","),
                     "--permission-mode".into(),
                     "dontAsk".into(),
                     "--strict-mcp-config".into(),
                     "--append-system-prompt-file".into(),
                     inv.profile.to_string_lossy().into_owned(),
                 ];
-                if !inv.agent.model.is_empty() {
-                    a.extend(["--model".to_string(), inv.agent.model.clone()]);
+                if !a.model.is_empty() {
+                    v.extend(["--model".to_string(), a.model.clone()]);
                 }
-                a
+                v
+            }
+            Brain::Codex => {
+                // Không có danh sách công cụ như --allowedTools: chỉ chọn mức sandbox. Phạm vi ghi do guard.rs kiểm sau lần chạy
+                let writes = a.allowed_tools.iter().any(|t| WRITE_TOOLS.iter().any(|w| t == w || t.starts_with(&format!("{w}("))));
+                let sandbox = if writes { inv.cfg.codex.sandbox.clone() } else { "read-only".into() };
+                let mut v: Vec<String> = ["exec", "--json", "--sandbox", &sandbox, "--skip-git-repo-check", "-c", "approval_policy=\"never\""].iter().map(|s| s.to_string()).collect();
+                if !a.model.is_empty() && !claude_model(&a.model) {
+                    v.extend(["-c".to_string(), format!("model={:?}", a.model)]);
+                }
+                v.push("-".into()); // prompt từ stdin
+                v
             }
         }
     }
 
     /// Gắn MCP server của lần chạy (`config`: file `.mcp.json`) và cho phép thêm các công cụ `tools` của nó. DEC-0033.
+    /// Chỉ gọi khi [`Brain::supports_room`].
     pub fn attach_mcp(self, args: &mut Vec<String>, config: &Path, tools: &[String]) {
         match self {
             Brain::Claude => {
@@ -104,6 +163,7 @@ impl Brain {
                 }
                 args.extend(["--mcp-config".to_string(), config.to_string_lossy().into_owned()]);
             }
+            Brain::Codex => {}
         }
     }
 
@@ -111,6 +171,7 @@ impl Brain {
     pub fn has_result(self, stream: &str) -> bool {
         match self {
             Brain::Claude => stream.lines().any(|l| l.contains("\"type\":\"result\"")),
+            Brain::Codex => crate::codex_output::has_result(stream),
         }
     }
 
@@ -125,6 +186,7 @@ impl Brain {
                 }
                 r
             }
+            Brain::Codex => crate::codex_output::parse_stream(stream),
         }
     }
 
@@ -132,19 +194,22 @@ impl Brain {
     pub fn describe(self, line: &str, t: u64, root: &str) -> Vec<LiveEvent> {
         match self {
             Brain::Claude => crate::live::describe(line, t, root),
+            Brain::Codex => crate::codex_output::describe(line, t, root),
         }
     }
 
-    /// Token của 1 tin nhắn: (mã tin nhắn, [vào, ghi cache, đọc cache, ra]).
+    /// Token của 1 tin nhắn (Codex: 1 lượt): (khoá, [vào, ghi cache, đọc cache, ra]).
     pub fn usage(self, line: &str) -> Option<(String, [u64; 4])> {
         match self {
             Brain::Claude => crate::live::usage(line),
+            Brain::Codex => crate::codex_output::usage(line),
         }
     }
 
     pub fn usage_total(self, stream: &str) -> [u64; 4] {
         match self {
             Brain::Claude => crate::live::usage_total(stream),
+            Brain::Codex => crate::codex_output::usage_total(stream),
         }
     }
 }
@@ -158,7 +223,8 @@ mod tests {
         assert_eq!(Brain::default(), Brain::Claude);
         assert_eq!(Brain::from_record(""), Brain::Claude);
         assert_eq!(Brain::from_record("claude"), Brain::Claude);
-        assert_eq!(serde_json::to_value(Brain::Claude).unwrap(), "claude");
+        assert_eq!(Brain::from_record("codex"), Brain::Codex);
+        assert_eq!(serde_json::to_value(Brain::Codex).unwrap(), "codex");
     }
 
     #[test]
@@ -166,9 +232,41 @@ mod tests {
         let base = "enabled = true\nweekly_tokens = 1\nallowed_tools = []\nwrite = []\n";
         let a: AgentCfg = toml::from_str(base).unwrap();
         assert_eq!(a.brain, Brain::Claude);
-        let a: AgentCfg = toml::from_str(&format!("{base}brain = \"claude\"\n")).unwrap();
-        assert_eq!(a.brain, Brain::Claude);
+        let a: AgentCfg = toml::from_str(&format!("{base}brain = \"codex\"\n")).unwrap();
+        assert_eq!(a.brain, Brain::Codex);
         assert!(toml::from_str::<AgentCfg>(&format!("{base}brain = \"gpt\"\n")).is_err());
+    }
+
+    fn cfg_with(agent_toml: &str) -> (Config, AgentCfg) {
+        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/office-sample/vo.toml")).unwrap();
+        (Config::parse(&text).unwrap(), toml::from_str(agent_toml).unwrap())
+    }
+
+    #[test]
+    fn codex_args() {
+        let (cfg, a) = cfg_with("enabled = true\nweekly_tokens = 1\nallowed_tools = [\"Read\", \"Edit\"]\nwrite = []\nmodel = \"gpt-5-codex\"\nbrain = \"codex\"\n");
+        let v = Brain::Codex.args(&Invocation { cfg: &cfg, agent: &a, profile: Path::new("p.md") });
+        assert_eq!(v[..5], ["exec", "--json", "--sandbox", "workspace-write", "--skip-git-repo-check"]);
+        assert!(v.windows(2).any(|w| w == ["-c", "approval_policy=\"never\""]), "{v:?}");
+        assert!(v.windows(2).any(|w| w == ["-c", "model=\"gpt-5-codex\""]), "{v:?}");
+        assert_eq!(v.last().unwrap(), "-");
+
+        // Chỉ đọc + model của Claude: sandbox read-only, không truyền model
+        let (cfg, a) = cfg_with("enabled = true\nweekly_tokens = 1\nallowed_tools = [\"Read\", \"Grep\"]\nwrite = []\nmodel = \"opus\"\nbrain = \"codex\"\n");
+        let v = Brain::Codex.args(&Invocation { cfg: &cfg, agent: &a, profile: Path::new("p.md") });
+        assert_eq!(v[3], "read-only");
+        assert!(!v.iter().any(|x| x.starts_with("model=")), "{v:?}");
+    }
+
+    #[test]
+    fn codex_prompt_carries_rules_and_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("CLAUDE.md"), "\u{feff}# Luật\nĐánh mã T-xxxx.\n").unwrap();
+        let p = Brain::Codex.full_prompt(dir.path(), "/work T-0001".into(), "Bạn là coder.");
+        assert!(p.starts_with("# Quy ước của công ty (CLAUDE.md)\n\n# Luật"), "{p}");
+        let (i, j, k) = (p.find("Đánh mã").unwrap(), p.find("Bạn là coder.").unwrap(), p.find("/work T-0001").unwrap());
+        assert!(i < j && j < k);
+        assert_eq!(Brain::Claude.full_prompt(dir.path(), "x".into(), "y"), "x");
     }
 
     #[test]

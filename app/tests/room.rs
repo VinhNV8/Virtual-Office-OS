@@ -474,6 +474,20 @@ async fn ask_pm_waits_then_reply_resumes_the_task() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn reply_waits_when_answerer_uses_codex() {
+    // G12.2: Codex chưa gắn được phòng dự án: lượt `/reply` không chạy, hàng đợi nói rõ lý do
+    let (_t, root) = setup("ask-pm", true);
+    run_once(&root, "T-0002").await;
+    assert_eq!(status(&root, "T-0002"), "waiting");
+    let toml = read(&root, "vo.toml").replace("[agents.pm]\n", "[agents.pm]\nbrain = \"codex\"\n");
+    w(&root, "vo.toml", &toml);
+    let th = threads(&root).into_iter().next().unwrap();
+    let q = queue(&root);
+    let it = q.iter().find(|i| i.target == th.id).expect("lượt trả lời vẫn trong hàng đợi");
+    assert!(it.wait.as_deref().is_some_and(|w| w.contains("pm dùng Codex, chưa trả lời được trong phòng dự án")), "{it:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn ask_dep_is_answered_by_owner_of_that_task() {
     let (_t, root) = setup("ask-dep", true);
     let f = format!("{P2}/tasks/T-0002.md");

@@ -584,6 +584,27 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 - `store.rs` đọc log G1 (chỉ có Claude) giữ nguyên `claude_output`.
 - Test: toàn bộ test cũ qua, thêm 4 unit test (`brain.rs`).
 
+**Kết quả 12.2 (22/12/2026), DEC-0038:**
+- `Brain::Codex` chạy `codex exec --json --sandbox workspace-write --skip-git-repo-check -c approval_policy="never" -`. Vai trò không có công cụ ghi thì `read-only`. `model` khác tên Claude thì thêm `-c model="…"`.
+- Prompt = `CLAUDE.md` + hồ sơ nhân viên + lệnh (Codex không có cờ system prompt, chỉ tự đọc `AGENTS.md`). Hồ sơ vẫn ghi ra `RUN-….profile.md`.
+- `codex_output.rs` đọc `--json`:
+  - Kết quả lấy từ `turn.completed` / `turn.failed`, câu trả lời cuối từ `agent_message`.
+  - Token: `input_tokens` trừ `cached_input_tokens` (Codex tính gộp) thành token vào + đọc cache như Claude.
+  - Câu lỗi có "usage limit", "rate limit", "429"… thì coi là hết lượt.
+  - Dòng Live: lệnh, sửa file, MCP, tin nhắn, lỗi.
+- Codex chỉ báo token khi hết lượt, nên chặn vượt ngân sách giữa chừng chậm hơn Claude.
+- `vo.toml`: mục `[codex]` tuỳ chọn (`bin`, `timeout_minutes`, `sandbox`). Biến `VO_CODEX_BIN` ghi đè `bin`.
+- Câu báo hết lượt ghi đúng bộ não ("Hết lượt gói Codex …"). `RATE_LIMIT_LOG` đổi thành "Hết lượt gói", vẫn khớp dòng Log cũ.
+- **Phòng dự án:** vai trò dùng Codex chạy như phòng tắt. Lượt `/reply` cho vai trò đó đứng chờ trong hàng đợi với lý do rõ ràng (CEO trả lời thay hoặc Bỏ qua).
+- **Test:**
+  - fake-claude có chế độ `exec` giả lập Codex, cùng kịch bản.
+  - `tests/brains.rs`: 3 test (làm xong, ghi ngoài phạm vi bị hoàn tác, hết lượt / crash / vượt ngân sách).
+  - `tests/room.rs`: thêm 1 test. `codex_output.rs`: 3 unit test, theo mẫu JSON trong tài liệu Codex.
+- **Còn thiếu:** chạy 1 task `/work` bằng Codex thật (máy chưa cài `codex`). Lúc đó kiểm:
+  - Trường của `file_change` và câu báo hết lượt.
+  - Sandbox trên Windows.
+  - `--skip-git-repo-check` có cần không.
+
 ---
 
 ## 6. Thư viện Rust dự kiến
