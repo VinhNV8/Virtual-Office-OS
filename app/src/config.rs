@@ -262,6 +262,10 @@ pub struct AgentCfg {
     /// G12: CLI chạy vai trò này (`claude`, `codex`). Thiếu = claude. Với codex, `model` là tên Claude (haiku, sonnet, opus, claude-*) thì dùng model mặc định của codex
     #[serde(default)]
     pub brain: crate::brain::Brain,
+    /// G12.4: bộ não dự phòng khi `brain` bị giới hạn gói (Dispatcher tự chuyển; model của `brain` không dùng cho bộ não này).
+    /// Thiếu = không có, vai trò chờ hết giới hạn
+    #[serde(default)]
+    pub fallback: Option<crate::brain::Brain>,
 }
 
 /// Phòng ban: chỉ là bối cảnh (kiến thức, giọng văn, KPI). Quyền và công cụ thuộc về vai trò.

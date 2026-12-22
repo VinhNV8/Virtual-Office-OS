@@ -75,6 +75,47 @@ pub struct Auto {
     pub last: String,
     /// Báo cáo / sao lưu tự động gần nhất (G7)
     pub chores: String,
+    /// G12.4: giới hạn gói theo từng bộ não. Bộ não đang bị giới hạn thì vai trò của nó chạy bằng bộ não dự phòng
+    /// (`fallback`) hoặc chờ. Chỉ khi mọi bộ não đang dùng đều bị giới hạn thì cả Dispatcher tạm dừng (`until`)
+    pub limits: std::collections::BTreeMap<crate::brain::Brain, Limit>,
+}
+
+/// Giới hạn gói của 1 bộ não (G12.4).
+#[derive(Debug, Clone, Default)]
+pub struct Limit {
+    /// Tới giờ này thì dùng lại được
+    pub until: Option<chrono::NaiveDateTime>,
+    /// Số đợt bị giới hạn liên tiếp (thời gian chờ tăng gấp đôi mỗi đợt)
+    pub strikes: u32,
+    /// Lúc đặt đợt hiện tại (việc bắt đầu trước lúc này bị giới hạn thì cùng 1 đợt)
+    pub limited_at: Option<chrono::NaiveDateTime>,
+}
+
+impl Limit {
+    pub fn active(&self, now: chrono::NaiveDateTime) -> bool {
+        self.until.is_some_and(|u| now < u)
+    }
+}
+
+/// Bộ não sẽ chạy việc của vai trò `role` lúc `now` (G12.4): bộ não của vai trò, hoặc bộ não dự phòng nếu bộ não của vai trò
+/// đang bị giới hạn gói. `Err(lý do)` = cả 2 đều không dùng được, việc phải chờ.
+pub fn pick_brain(
+    limits: &std::collections::BTreeMap<crate::brain::Brain, Limit>,
+    role: &crate::config::AgentCfg,
+    cmd: runner::Cmd,
+    now: chrono::NaiveDateTime,
+) -> std::result::Result<crate::brain::Brain, String> {
+    let busy = |b: &crate::brain::Brain| limits.get(b).filter(|l| l.active(now)).and_then(|l| l.until);
+    let Some(u) = busy(&role.brain) else { return Ok(role.brain) };
+    let why = format!("{} hết lượt gói tới {}", role.brain.label(), u.format("%H:%M"));
+    match role.fallback.filter(|f| *f != role.brain) {
+        Some(f) if cmd == runner::Cmd::Reply && !f.supports_room() => Err(format!("{why}, bộ não dự phòng {} chưa trả lời được trong phòng dự án", f.label())),
+        Some(f) => match busy(&f) {
+            None => Ok(f),
+            Some(u2) => Err(format!("{why}, bộ não dự phòng {} cũng hết lượt tới {}", f.label(), u2.format("%H:%M"))),
+        },
+        None => Err(why),
+    }
 }
 
 /// 1 lần chạy agent do web khởi động.
@@ -255,6 +296,11 @@ impl AppState {
     /// Bắt đầu 1 lần chạy cho task/REQ `target` (G5). Trả mã RUN. Cần đang ở trong tokio runtime.
     /// Từ chối khi đã chạy đủ `workers` việc, hoặc vùng ghi trùng với 1 lần chạy đang diễn ra.
     pub fn start_run(&self, target: &str) -> Result<String> {
+        self.start_run_as(target, None)
+    }
+
+    /// Như [`Self::start_run`], chạy bằng bộ não `brain` thay cho bộ não của vai trò (G12.4, [`runner::prepare_as`]).
+    pub fn start_run_as(&self, target: &str, brain: Option<crate::brain::Brain>) -> Result<String> {
         let _g = self.0.write_lock.lock().unwrap();
         let active = self.active_runs();
         let workers = self.workers();
@@ -264,7 +310,7 @@ impl AppState {
         }
         let opts = self.0.run_opts.lock().unwrap().clone();
         let busy: Vec<runner::Peer> = active.iter().map(|r| r.spec.peer()).collect();
-        let spec = runner::prepare(&self.0.root, &opts, target, runner::now(), &busy)?;
+        let spec = runner::prepare_as(&self.0.root, &opts, target, runner::now(), &busy, brain)?;
         let before = Snapshot::take(&self.0.root);
         let (tx, rx) = tokio::sync::watch::channel(false);
         let h = Arc::new(RunHandle {
@@ -308,7 +354,7 @@ impl AppState {
             *h.outcome.lock().unwrap() = Some(res);
             s.0.active.lock().unwrap().retain(|r| !Arc::ptr_eq(r, &h));
             if let Some(e) = exit {
-                s.after_run(e, h.spec.started);
+                s.after_run(e, h.spec.started, h.spec.brain);
             }
             let _ = s.refresh();
             s.0.wake.notify_one();
@@ -333,18 +379,22 @@ impl AppState {
         Ok(o)
     }
 
-    /// Sau mỗi lần chạy: bị giới hạn gói thì tạm dừng Dispatcher (30 → 60 → 120 → 240 phút), chạy ổn thì đặt lại.
+    /// Sau mỗi lần chạy: bị giới hạn gói thì tạm dừng bộ não `brain` (30 → 60 → 120 → 240 phút), chạy ổn thì đặt lại.
     /// Nhiều việc chạy cùng lúc cùng bị giới hạn trong 1 đợt (bắt đầu trước khi đợt tạm dừng này được đặt) chỉ tính 1 lần.
-    /// Việc đang chạy dở vẫn được làm nốt.
-    fn after_run(&self, exit: RunExit, started: chrono::NaiveDateTime) {
-        let base = self.config().map(|c| c.dispatcher.rate_limit_pause_minutes).unwrap_or(30).max(1);
+    /// Việc đang chạy dở vẫn được làm nốt. G12.4: vai trò của bộ não khác, hoặc có bộ não dự phòng còn lượt, vẫn chạy
+    /// ([`pick_brain`]); không còn vai trò nào chạy được thì cả Dispatcher tạm dừng như trước (`until`).
+    fn after_run(&self, exit: RunExit, started: chrono::NaiveDateTime, brain: crate::brain::Brain) {
+        let cfg = self.config();
+        let base = cfg.as_ref().map(|c| c.dispatcher.rate_limit_pause_minutes).unwrap_or(30).max(1);
         let auto_max = self.auto_max();
         let others = self.active_runs().iter().filter(|r| !r.done()).count();
-        let at = runner::now().format("%H:%M").to_string();
+        let now = runner::now();
+        let at = now.format("%H:%M").to_string();
         let mut a = self.0.auto.lock().unwrap();
+        let wave = a.limits.get(&brain).is_some_and(|l| l.active(now) && l.limited_at.is_some_and(|t| started <= t));
         // `workers = "auto"`: chạy ổn thì có thể tăng, mỗi đợt giới hạn gói thì giảm một nửa
         let changed = match (auto_max, exit) {
-            (Some(_), RunExit::RateLimited) if a.until.is_some() && a.limited_at.is_some_and(|t| started <= t) => false,
+            (Some(_), RunExit::RateLimited) if wave => false,
             (Some(max), RunExit::RateLimited) => a.adapt.on_limited(max, &at),
             (Some(max), RunExit::Ok) if a.until.is_none() => a.adapt.on_ok(max, &at),
             _ => false,
@@ -353,22 +403,41 @@ impl AppState {
             self.save_adapt(&a.adapt);
         }
         match exit {
-            RunExit::RateLimited if a.until.is_some() && a.limited_at.is_some_and(|t| started <= t) => {}
+            RunExit::RateLimited if wave => {}
             RunExit::RateLimited => {
-                a.strikes += 1;
-                let mins = base * (1u64 << (a.strikes - 1).min(3));
-                let now = runner::now();
+                let l = a.limits.entry(brain).or_default();
+                l.strikes += 1;
+                let strikes = l.strikes;
+                let mins = base * (1u64 << (strikes - 1).min(3));
                 let until = now + chrono::Duration::minutes(mins as i64);
-                a.until = Some(until);
-                a.limited_at = Some(now);
+                l.until = Some(until);
+                l.limited_at = Some(now);
                 let mut rest = if others > 0 { format!(" {others} việc đang chạy được làm nốt.") } else { String::new() };
                 if let Some(max) = auto_max {
                     rest.push_str(&format!(" Từ giờ chạy tối đa {} việc cùng lúc.", a.adapt.cap(max)));
                 }
-                a.last = format!("Bị giới hạn gói Claude: tạm dừng {mins} phút, tự chạy lại lúc {}.{rest}", until.format("%H:%M"));
+                let label = brain.label();
+                let usable = cfg.as_ref().is_some_and(|c| c.agents.values().filter(|r| r.enabled).any(|r| pick_brain(&a.limits, r, runner::Cmd::Work, now).is_ok()));
+                if usable {
+                    a.last = format!("Bị giới hạn gói {label}: việc dùng {label} chờ {mins} phút (tới {}). Vai trò dùng bộ não khác, hoặc có bộ não dự phòng, vẫn chạy.{rest}", until.format("%H:%M"));
+                } else {
+                    // Không vai trò nào chạy được: cả Dispatcher tạm dừng tới khi 1 bộ não dùng lại được
+                    let first = a.limits.values().filter_map(|l| l.until.filter(|u| now < *u)).min().unwrap_or(until);
+                    a.until = Some(first);
+                    a.limited_at = Some(now);
+                    a.strikes = strikes;
+                    a.last = format!("Bị giới hạn gói {label}: tạm dừng {mins} phút, tự chạy lại lúc {}.{rest}", first.format("%H:%M"));
+                }
             }
             // Đang tạm dừng vì giới hạn gói thì 1 việc chạy dở xong ổn chưa phải là gói đã hồi
-            RunExit::Ok if a.until.is_none() => a.strikes = 0,
+            RunExit::Ok => {
+                if let Some(l) = a.limits.get_mut(&brain).filter(|l| !l.active(now)) {
+                    l.strikes = 0;
+                }
+                if a.until.is_none() {
+                    a.strikes = 0;
+                }
+            }
             _ => {}
         }
     }
@@ -550,6 +619,8 @@ impl AppState {
         let items = dispatcher::queue(&o, cfg, now, &self.busy());
         let mut started: Vec<(String, &dispatcher::Item)> = vec![];
         let mut errs = vec![];
+        let mut waits: Vec<String> = vec![];
+        let limits = self.0.auto.lock().unwrap().limits.clone();
         for it in items.iter().filter(|i| i.ready()) {
             if free == 0 {
                 break;
@@ -558,13 +629,25 @@ impl AppState {
             if started.iter().any(|(_, s)| crate::guard::scopes_overlap(&s.lock, &it.lock).is_some()) {
                 continue;
             }
-            match self.start_run(&it.target) {
+            // G12.4: bộ não của vai trò đang bị giới hạn gói thì chạy bằng bộ não dự phòng, không có thì để chờ
+            let brain = match cfg.agents.get(&it.agent).map(|r| (r.brain, pick_brain(&limits, r, it.cmd, now))) {
+                Some((own, Ok(b))) => (b != own).then_some(b),
+                Some((_, Err(why))) => {
+                    waits.push(format!("{} ({why})", it.target));
+                    continue;
+                }
+                None => None,
+            };
+            match self.start_run_as(&it.target, brain) {
                 Ok(id) => {
                     free -= 1;
                     started.push((id, it));
                 }
                 Err(e) => errs.push(format!("{}: {e:#}", it.target)),
             }
+        }
+        if started.is_empty() && errs.is_empty() && !waits.is_empty() {
+            self.0.auto.lock().unwrap().last = format!("{} Chờ hết giới hạn gói: {}.", now.format("%H:%M"), waits.join(" · "));
         }
         // Giao hết chỗ mà còn việc sẵn sàng, không trùng vùng ghi với việc vừa giao: `auto` được phép tăng
         if free == 0
@@ -615,6 +698,7 @@ impl AppState {
         if !paused {
             a.until = None;
             a.strikes = 0;
+            a.limits.clear();
         }
         a.last = if paused { "CEO tạm dừng Dispatcher.".into() } else { "CEO cho chạy tiếp.".into() };
         drop(a);

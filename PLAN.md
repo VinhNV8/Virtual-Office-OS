@@ -624,6 +624,15 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
   - Repo office/ có cần "trust" khi chạy headless không.
   - Lệnh `date` mà agent hay dùng có bị bỏ qua không (nếu có thì thêm `command(date)` vào `permissions.allow` của agy).
 
+**Kết quả 12.4 (22/12/2026), DEC-0040:**
+- Giới hạn gói tính theo từng bộ não: `Auto.limits` (bộ nhớ, như đợt tạm dừng cũ), cùng thời gian chờ 30 → 60 → 120 → 240 phút. Nhiều việc cùng bị giới hạn trong 1 đợt chỉ tính 1 lần.
+- `[agents.<vai trò>] fallback = "codex"` (hoặc `antigravity`, `claude`): bộ não chính bị giới hạn thì Dispatcher chạy bằng bộ não dự phòng (`runner::prepare_as`), không dùng `model` của vai trò.
+- Vai trò không có bộ não dùng được thì việc chờ. Dòng trạng thái Dispatcher ghi lý do ("T-0002 (Claude hết lượt gói tới 14:30)").
+- Chỉ khi không vai trò nào chạy được thì cả Dispatcher tạm dừng như trước (`until`). Công ty chỉ dùng Claude chạy y như cũ.
+- Lượt `/reply` không chuyển sang bộ não chưa gắn được phòng dự án. CEO bấm Chạy tiếp thì bỏ mọi giới hạn. Chạy tay 1 việc thì vẫn dùng bộ não của vai trò.
+- **Test:** `tests/brains.rs` thêm 4 test (chuyển sang dự phòng; vai trò khác vẫn chạy; chỉ Claude thì dừng cả; luật chọn bộ não). fake-claude thêm kịch bản `ratelimit-claude`. `tests/dispatcher.rs`: test cũ giả lập hết giờ chờ ở cả 2 nơi.
+- **Chưa làm (để sau khi phần UI của session khác được commit, cùng file):** trang Nhân viên hiện bộ não và bộ não dự phòng của từng vai trò; hàng đợi trên web hiện "chờ hết giới hạn" cho từng việc (giờ chỉ ở dòng trạng thái Dispatcher).
+
 ---
 
 ## 6. Thư viện Rust dự kiến

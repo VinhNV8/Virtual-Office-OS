@@ -632,6 +632,12 @@ pub fn reply_due(o: &Office, cfg: &Config, th: &crate::room::Thread, now: NaiveD
 /// Kiểm tra điều kiện, chọn lệnh, giao việc (todo → doing). Lỗi = không ghi gì.
 /// `busy`: các lần chạy đang diễn ra. Vùng ghi trùng với 1 trong số đó thì không chạy ([`conflict`]).
 pub fn prepare(root: &Path, opts: &Options, target: &str, now: NaiveDateTime, busy: &[Peer]) -> Result<Spec> {
+    prepare_as(root, opts, target, now, busy, None)
+}
+
+/// Như [`prepare`], chạy bằng bộ não `brain` thay cho bộ não của vai trò (G12.4: bộ não dự phòng khi bị giới hạn gói).
+/// Bộ não khác bộ não của vai trò thì không dùng `model` của vai trò (dùng model mặc định của bộ não đó).
+pub fn prepare_as(root: &Path, opts: &Options, target: &str, now: NaiveDateTime, busy: &[Peer], brain: Option<Brain>) -> Result<Spec> {
     let o = Office::load(root);
     let cfg: &Config = o.config.as_ref().context("vo.toml lỗi, xem trang Cần duyệt")?;
     let checked = check(&o, cfg, target, now, busy)?;
@@ -639,8 +645,16 @@ pub fn prepare(root: &Path, opts: &Options, target: &str, now: NaiveDateTime, bu
         bail!("{target}: {why}");
     }
     let Checked { cmd, target_path, agent, dept, doer, needs_plan_approval, dispatch, budget_left, write, task, reply_for } = checked;
-    let a = &cfg.agents[&agent];
-    let brain = a.brain;
+    let role = &cfg.agents[&agent];
+    let brain = brain.unwrap_or(role.brain);
+    if cmd == Cmd::Reply && !brain.supports_room() {
+        bail!("{target}: {} chưa trả lời được trong phòng dự án (G12.5).", brain.label());
+    }
+    let mut own = role.clone();
+    if brain != role.brain {
+        own.model.clear();
+    }
+    let a = &own;
     // Bộ não chưa gắn được phòng dự án (G12.5): chạy như phòng tắt (lượt `/reply` đã bị [`check`] chặn)
     let room_on = cfg.room.enabled && brain.supports_room();
     let extra = match cmd {

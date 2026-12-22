@@ -10,7 +10,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Bộ não của 1 vai trò: `[agents.<vai trò>] brain = "claude"` trong `vo.toml`. Thiếu = Claude.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Brain {
     #[default]

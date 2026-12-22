@@ -25,13 +25,24 @@ fn read(root: &Path, rel: &str) -> String {
 }
 
 fn task(id: &str, status: &str, fake: &str) -> String {
+    task_of(id, "marketing", status, fake)
+}
+
+fn task_of(id: &str, owner: &str, status: &str, fake: &str) -> String {
     format!(
-        "---\nid: {id}\nproject: P-002\ntitle: Viết {id}\nowner: marketing\nstatus: {status}\npriority: medium\ndepends_on: []\nattempts: 0\nbudget_tokens: 300000\ncreated: 2026-12-03\ndeadline: \"\"\nblocked_reason: \"\"\n---\n## Mô tả\nViết bài.\nfake: {fake}\n\n## Acceptance Criteria\n- [ ] 600 từ\n\n## Output\n- outputs/{id}.md\n\n## Log\n- 2026-12-03 09:30 [pm] Tạo task\n"
+        "---\nid: {id}\nproject: P-002\ntitle: Viết {id}\nowner: {owner}\nstatus: {status}\npriority: medium\ndepends_on: []\nattempts: 0\nbudget_tokens: 300000\ncreated: 2026-12-03\ndeadline: \"\"\nblocked_reason: \"\"\n---\n## Mô tả\nViết bài.\nfake: {fake}\n\n## Acceptance Criteria\n- [ ] 600 từ\n\n## Output\n- outputs/{id}.md\n\n## Log\n- 2026-12-03 09:30 [pm] Tạo task\n"
     )
 }
 
 /// Office mẫu, vai trò `marketing` dùng bộ não `brain`, phòng dự án bật. `tasks`: (mã, trạng thái, kịch bản fake).
 fn setup_with(brain: &str, tasks: &[(&str, &str, &str)]) -> (tempfile::TempDir, PathBuf, AppState) {
+    let tasks: Vec<String> = tasks.iter().map(|(id, st, fake)| task(id, st, fake)).collect();
+    let brain = brain.to_string();
+    setup_custom(&move |t| t.replace("[agents.marketing]\n", &format!("[agents.marketing]\nbrain = \"{brain}\"\nmodel = \"sonnet\"\n")), &tasks)
+}
+
+/// Office mẫu + dự án P-002 đang chạy, có git. `toml`: sửa vo.toml (phòng dự án luôn bật). `tasks`: nội dung các file task.
+fn setup_custom(toml: &dyn Fn(String) -> String, tasks: &[String]) -> (tempfile::TempDir, PathBuf, AppState) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("office có dấu cách");
     for e in walkdir::WalkDir::new(SAMPLE).into_iter().flatten() {
@@ -42,13 +53,13 @@ fn setup_with(brain: &str, tasks: &[(&str, &str, &str)]) -> (tempfile::TempDir, 
             fs::copy(e.path(), &dst).unwrap();
         }
     }
-    let toml = read(&root, "vo.toml").replace("[agents.marketing]\n", &format!("[agents.marketing]\nbrain = \"{brain}\"\nmodel = \"sonnet\"\n")) + "\n[room]\nenabled = true\n";
-    assert!(toml.contains(&format!("brain = \"{brain}\"")));
+    let toml = toml(read(&root, "vo.toml")) + "\n[room]\nenabled = true\n";
     w(&root, "vo.toml", &toml);
     w(&root, "inbox/REQ-0002.md", "---\nid: REQ-0002\ntitle: Blog\nstatus: approved\npriority: medium\nneeds_plan_approval: true\ncreated: 2026-12-03\ndeadline: \"\"\nproject: P-002\n---\n## Kết quả mong muốn\nBlog.\n");
     w(&root, &format!("{P2}/project.md"), "---\nid: P-002\ntitle: Blog\nstatus: active\ngoal: \"Blog\"\ndeadline: \"\"\nbudget_tokens: 900000\nrequest: REQ-0002\n---\n## Phạm vi\n- x\n\n## Kế hoạch\n- x\n\n## Rủi ro\n- x\n\n## Log\n- 2026-12-03 09:30 [pm] Lập kế hoạch\n");
-    for (id, st, fake) in tasks {
-        w(&root, &format!("{P2}/tasks/{id}.md"), &task(id, st, fake));
+    for t in tasks {
+        let id = t.lines().find_map(|l| l.strip_prefix("id: ")).unwrap();
+        w(&root, &format!("{P2}/tasks/{id}.md"), t);
     }
     let g = |a: &[&str]| assert!(Command::new("git").arg("-C").arg(&root).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(a).output().unwrap().status.success());
     g(&["init", "-q", "-b", "main"]);
@@ -232,4 +243,92 @@ async fn antigravity_ratelimit_crash_budget() {
     assert!(t2.contains("Hết lượt gói Antigravity, trả về Cần làm: RESOURCE_EXHAUSTED"), "{t2}");
     assert!(read(&root, &format!("{P2}/tasks/T-0004.md")).contains("ngân sách"));
     assert_eq!(errors(&root), Vec::<String>::new());
+}
+
+// ---------- Giới hạn gói theo từng bộ não, bộ não dự phòng (G12.4) ----------
+
+fn limited(s: &AppState, b: vo::brain::Brain) -> bool {
+    s.0.auto.lock().unwrap().limits.get(&b).is_some_and(|l| l.active(vo::runner::now()))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn limited_claude_falls_back_to_codex() {
+    let toml = |t: String| t.replace("[agents.marketing]\n", "[agents.marketing]\nbrain = \"claude\"\nfallback = \"codex\"\nmodel = \"sonnet\"\n");
+    let (_t, root, s) = setup_custom(&toml, &[task("T-0002", "todo", "ratelimit-claude")]);
+    let run = s.start_run("T-0002").unwrap();
+    wait(&s, &run).await;
+    assert_eq!((run_json(&root, &run)["exit"].as_str(), status(&root, "T-0002").as_str()), (Some("rate_limited"), "todo"));
+    {
+        let a = s.0.auto.lock().unwrap();
+        assert!(a.until.is_none(), "còn bộ não dự phòng: Dispatcher không dừng cả: {a:?}");
+        assert!(a.last.starts_with("Bị giới hạn gói Claude: việc dùng Claude chờ 30 phút"), "{}", a.last);
+    }
+    assert!(limited(&s, vo::brain::Brain::Claude) && !limited(&s, vo::brain::Brain::Codex));
+
+    // Dispatcher giao lại T-0002, lần này bằng Codex, không dùng model của Claude
+    let ids = s.tick_all();
+    assert_eq!(ids.len(), 1, "{}", s.0.auto.lock().unwrap().last);
+    wait(&s, &ids[0]).await;
+    let j = run_json(&root, &ids[0]);
+    assert_eq!((j["brain"].as_str(), j["exit"].as_str()), (Some("codex"), Some("ok")), "{j}");
+    assert_eq!(status(&root, "T-0002"), "review");
+    let args = first_line(&root, &ids[0])["args"].to_string();
+    assert!(args.contains("\"exec\"") && !args.contains("model="), "{args}");
+    assert_eq!(errors(&root), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn limited_brain_waits_while_other_brains_keep_running() {
+    // marketing chỉ dùng Claude, engineering dùng Codex
+    let toml = |t: String| t.replace("[agents.engineering]\n", "[agents.engineering]\nbrain = \"codex\"\n");
+    let (_t, root, s) = setup_custom(&toml, &[task("T-0002", "todo", "ratelimit"), task_of("T-0003", "engineering", "todo", "ok")]);
+    let run = s.start_run("T-0002").unwrap();
+    wait(&s, &run).await;
+    assert!(s.0.auto.lock().unwrap().until.is_none(), "engineering vẫn chạy được bằng Codex");
+
+    let ids = s.tick_all();
+    assert_eq!(ids.len(), 1, "{}", s.0.auto.lock().unwrap().last);
+    wait(&s, &ids[0]).await;
+    let j = run_json(&root, &ids[0]);
+    assert_eq!((j["task"].as_str(), j["brain"].as_str(), j["exit"].as_str()), (Some("T-0003"), Some("codex"), Some("ok")));
+    assert_eq!(status(&root, "T-0002"), "todo", "việc dùng Claude vẫn chờ");
+
+    // Còn lại toàn việc dùng Claude (T-0002, Reviewer duyệt T-0003): không giao, nói rõ lý do
+    assert!(s.tick_all().is_empty());
+    let last = s.0.auto.lock().unwrap().last.clone();
+    assert!(last.contains("Chờ hết giới hạn gói: ") && last.contains("T-0002 (Claude hết lượt gói tới "), "{last}");
+
+    // CEO bấm Chạy tiếp: bỏ mọi giới hạn
+    s.set_paused(false).unwrap();
+    assert!(!limited(&s, vo::brain::Brain::Claude));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_claude_pauses_whole_dispatcher_like_before() {
+    let (_t, _root, s) = setup_custom(&|t| t, &[task("T-0002", "todo", "ratelimit"), task("T-0003", "todo", "ok")]);
+    let run = s.start_run("T-0002").unwrap();
+    wait(&s, &run).await;
+    let a = s.0.auto.lock().unwrap().clone();
+    assert!(a.until.is_some() && a.last.starts_with("Bị giới hạn gói Claude: tạm dừng 30 phút, tự chạy lại lúc "), "{a:?}");
+    assert!(s.tick_all().is_empty());
+}
+
+#[test]
+fn pick_brain_rules() {
+    use vo::brain::Brain;
+    use vo::runner::Cmd;
+    use vo::web::{Limit, pick_brain};
+    let now = vo::runner::now();
+    let base = "enabled = true\nweekly_tokens = 1\nallowed_tools = []\nwrite = []\n";
+    let role = |extra: &str| -> vo::config::AgentCfg { toml::from_str(&format!("{base}{extra}")).unwrap() };
+    let mut limits = std::collections::BTreeMap::new();
+    assert_eq!(pick_brain(&limits, &role("fallback = \"codex\"\n"), Cmd::Work, now), Ok(Brain::Claude));
+    limits.insert(Brain::Claude, Limit { until: Some(now + chrono::Duration::minutes(30)), strikes: 1, limited_at: Some(now) });
+    assert_eq!(pick_brain(&limits, &role("fallback = \"codex\"\n"), Cmd::Work, now), Ok(Brain::Codex));
+    assert!(pick_brain(&limits, &role(""), Cmd::Work, now).is_err_and(|e| e.starts_with("Claude hết lượt gói tới ")));
+    // Lượt trả lời trong phòng dự án: Codex chưa làm được
+    assert!(pick_brain(&limits, &role("fallback = \"codex\"\n"), Cmd::Reply, now).is_err_and(|e| e.contains("chưa trả lời được trong phòng dự án")));
+    // Giới hạn đã hết giờ: dùng lại bộ não chính
+    limits.insert(Brain::Claude, Limit { until: Some(now - chrono::Duration::minutes(1)), strikes: 1, limited_at: None });
+    assert_eq!(pick_brain(&limits, &role("fallback = \"codex\"\n"), Cmd::Work, now), Ok(Brain::Claude));
 }

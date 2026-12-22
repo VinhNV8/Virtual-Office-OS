@@ -9,6 +9,7 @@
 //!   hang        sinh 1 tiến trình con rồi treo (test Dừng / timeout, kill cả cây)
 //!   ratelimit   trả kết quả bị giới hạn gói (429)
 //!   network     trả kết quả mất mạng như lần chạy thật (ENOTFOUND, `api_error = connection_failed`); Codex: lỗi gửi request
+//!   ratelimit-claude  G12.4: như ratelimit khi chạy như claude; như ok khi chạy như codex / agy
 //!   crash       in 1 dòng rồi thoát mã 1, không có dòng result
 //!   intrude T-x làm như ok nhưng ghi thêm vào thư mục output của task T-x
 //!   slow ...    chờ 1,5 giây rồi chạy kịch bản phía sau (mặc định ok)
@@ -521,6 +522,11 @@ fn main() {
             emit(serde_json::json!({"type":"system","subtype":"child","child_pid":child.id(),"pid":std::process::id()}));
             let _ = child.wait(); // treo tới khi bị kill
         }
+        // G12.4: chỉ Claude hết lượt; Codex, Antigravity làm như ok (test bộ não dự phòng)
+        "ratelimit-claude" if !codex() && !agy() => emit(serde_json::json!({
+            "type":"result","subtype":"success","is_error":true,"api_error_status":429,"num_turns":1,"duration_ms":300,
+            "result":"You've hit your limit · resets 5pm","session_id":"fake","total_cost_usd":0,"usage":{"input_tokens":3,"output_tokens":1}
+        })),
         "budget" if agy() => {
             // Antigravity chỉ báo token ở dòng result: Runner thấy vượt ngân sách lúc đó
             agy_result("SUCCESS", "Xong nhưng rất tốn.", 2_000_000, 400_000);

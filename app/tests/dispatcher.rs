@@ -153,6 +153,16 @@ async fn plan_approval_gate_stops_and_waits_for_ceo() {
     assert!(s.tick().is_none(), "chờ CEO duyệt");
 }
 
+/// Giả lập hết giờ chờ giới hạn gói: cả đợt tạm dừng chung lẫn giới hạn của từng bộ não (G12.4).
+fn expire(s: &AppState) {
+    let past = Some(runner::now() - chrono::Duration::seconds(1));
+    let mut a = s.0.auto.lock().unwrap();
+    a.until = past;
+    for l in a.limits.values_mut() {
+        l.until = past;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn rate_limit_pauses_then_resumes() {
     // DoD 3
@@ -169,7 +179,7 @@ async fn rate_limit_pauses_then_resumes() {
     assert!(s.tick().is_none(), "đang tạm dừng");
 
     // Lần 2 liên tiếp: chờ gấp đôi
-    s.0.auto.lock().unwrap().until = Some(runner::now() - chrono::Duration::seconds(1));
+    expire(&s);
     let run = s.tick().expect("hết giờ chờ thì tự chạy lại");
     wait(&s, &run).await;
     let mins = (s.auto().until.unwrap() - runner::now()).num_minutes();
@@ -177,7 +187,7 @@ async fn rate_limit_pauses_then_resumes() {
 
     // Gói hồi lại: chạy tiếp, xong thì đặt lại bộ đếm
     w(&root, &tf, &read(&root, &tf).replace("fake: ratelimit", "fake: ok"));
-    s.0.auto.lock().unwrap().until = Some(runner::now() - chrono::Duration::seconds(1));
+    expire(&s);
     let run = s.tick().expect("tự chạy lại");
     wait(&s, &run).await;
     assert_eq!(status(&root, &tf), "review");
