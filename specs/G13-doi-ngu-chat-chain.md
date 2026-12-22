@@ -1,6 +1,6 @@
 # Đội ngũ theo chuỗi: thêm CTO, Tester và chuỗi bàn giao kiểu ChatDev
 
-> Trạng thái: **CEO đã duyệt** (22/12/2026): G13, đồng ý mọi đề xuất Q1–Q8 (DEC-0043, DEC-0044, DEC-0045). **A1 xong, A2 xong phần sửa file** (mục 10). Còn A3: chạy thật 1 tính năng ≥ 3 user story, gồm cả kiểm PM lập kế hoạch đúng chuỗi.
+> Trạng thái: **CEO đã duyệt** (22/12/2026): G13, đồng ý mọi đề xuất Q1–Q8 (DEC-0043, DEC-0044, DEC-0045). **A1, A2, A3 xong** (mục 10). A3: chuỗi chạy đúng, coder qua ngay lần đầu, chi phí phần chuỗi vượt ước tính 75%.
 > Nguồn ý tưởng: hình "Agentic Design Patterns: Multi-Agent Collaboration" (ChatDev, Qian và cộng sự, 2023).
 > Nối tiếp [doi-nhan-su-ai-3-mang.md](doi-nhan-su-ai-3-mang.md) (vai trò × phòng ban, DEC-0021) và [G9](G9-trao-doi-giua-nhan-vien.md) (phòng dự án).
 > Bản nháp 2 vai trò mới: [G13-doi-ngu/cto.md](G13-doi-ngu/cto.md), [G13-doi-ngu/tester.md](G13-doi-ngu/tester.md). Đã chép vào `office/agents/roles/` ở A1: từ đây sửa bản trong `office/`, bản trong `specs/` chỉ để lưu lại.
@@ -161,3 +161,51 @@ write = ["<outputs>", "<task>"]
 | Q6 | Reviewer chấm task `cto`, `tester` bằng model nào | `sonnet` nếu làm được rẻ. Không thì vẫn Opus trong A3, đo rồi tính |
 | Q7 | Ngân sách tuần | `cto` 800K, `tester` 1M. Cộng vào ngân sách phòng `software` |
 | Q8 | Có thêm vai trò CEO/CPO AI không | Không. CEO là anh, CPO là `product` |
+
+---
+
+## 10. Kết quả
+
+### 10.1 A1–A2 (22/12/2026)
+Xem PLAN.md mục G13. Commit repo gốc 4488dd5, `office/` 85ff933 (DEC-0043..0045). `cargo test` 196 đạt, `vo validate` 0 lỗi.
+
+### 10.2 A3: chạy thật "Máy tính chi phí nhân viên AI" (22/12/2026, 12:26–12:45)
+2 REQ, theo đúng điểm ⛳ của playbook:
+- **REQ-0010 → P-011:** 1 task `product` (T-0025, spec 3 US, 12 edge case).
+- **REQ-0011 → P-012:** T-0026 `cto` → T-0027 `tester` ∥ T-0028 `designer` → T-0029 `coder`.
+
+**PM lập kế hoạch đúng cả 2 lần.** Dừng ở ⛳, có mục "Lý do chọn chuỗi", `depends_on` đúng, `tester` và `designer` chạy cùng lúc (cùng 12:35).
+
+| Task | Vai trò | Lần làm | Kết quả |
+|---|---|---|---|
+| T-0025 | product | 1 | Duyệt ngay |
+| T-0026 | cto | 1 | Duyệt ngay |
+| T-0027 | tester | 1 | Duyệt ngay. 27 ca TC (17 tự động, 18 kiểm tay, có ca vừa tự động vừa tay) |
+| T-0028 | designer | 2 | Bị trả lại 1 lần: thiếu `README.md` (Tiêu chí duyệt chung của `designer`) |
+| T-0029 | coder | 1 | **Duyệt ngay, 0 lần trả lại** |
+
+**Kiểm thử thật:** coder và Reviewer đều không chạy được trình duyệt, nên trong Bàn giao cả 27 ca đều ghi "chưa kiểm được". Sau đó mở `tests.html` bằng Edge chế độ không giao diện: **đạt 17/17 ca tự động**. Kết quả mong đợi trong `tests.html` (coder chép) khớp `kiem-thu.md` (tester viết), đã đối chiếu các con số chính (849.000 / 2.916.000 / 3.833.000 / 3.676.170 / 41.500). 18 ca kiểm tay chưa ai thử.
+
+**Token và chi phí** (từ `runs/2026-12/RUN-*.json`, 14 lần chạy):
+
+| Nhóm | Lần chạy | Token mới | Chi phí quy đổi |
+|---|---:|---:|---:|
+| PM (2 lần lập kế hoạch + 1 lần bị hoàn tác nhầm do CEO sửa file) | 3 | 103.807 | \$0,56 |
+| product + cto + tester + designer + coder | 6 | 350.761 | \$2,12 |
+| Reviewer (Opus) | 6 | 284.552 | **\$3,04 (55%)** |
+| **Tổng** | 14 | **699.114** | **\$5,50** |
+
+- **Phần chuỗi mới thêm vào** (`cto`, `tester` và 2 lần Reviewer chấm 2 task đó): \$1,75. Ước tính ở mục 5 là khoảng \$1,0, tức **vượt 75%**. Lần chạy `tester` tốn nhất (188 giây, 32K token đầu ra, \$0,64), gần bằng `coder` (\$0,68).
+- Lần trả lại `designer`: \$0,38. Lần chạy PM bị hoàn tác nhầm: \$0,12. Cả 2 không phải chi phí của chuỗi.
+- Token mới của P-012 là 555K, dưới ngân sách dự án 1,4M. Cả tính năng 699K, dưới ngân sách gợi ý 1,5–2,0M của playbook.
+- Thời gian chờ thực tế: spec 4 phút; giai đoạn 2 khoảng 14 phút từ lúc giao tới lúc Reviewer duyệt coder.
+
+### 10.3 Nhận xét
+1. **Chuỗi chạy được, không cần sửa Rust.** Cả 5 task code đi đúng thứ tự, coder qua ngay lần đầu, tests đạt hết khi chạy thật.
+2. **Chưa chứng minh được chuỗi làm giảm số lần trả lại coder:** không có lần chạy đối chứng (cùng tính năng, không có `cto`/`tester`). Ở lần chạy này, Reviewer dùng thẳng `thiet-ke.md` và danh sách TC để chấm, đối chiếu từng tên hàm và từng con số. Bản chấm cụ thể hơn các lần chấm coder trước đây.
+3. **Điểm yếu lớn nhất: không ai trong văn phòng chạy được test.** Giá trị của `tester` chỉ thành thật khi có người chạy `tests.html`. Đề xuất: đưa việc chạy `tests.html` bằng trình duyệt không giao diện vào bước B, có thể làm trước B6 vì không cần repo thật.
+4. **Chỗ hở ở A2 (lỗi của bản sửa hồ sơ `designer`):** mẫu giao diện cho phòng `software` vẫn bị chấm theo Tiêu chí duyệt viết cho ảnh mạng xã hội, gồm cả bắt buộc `README.md`, mà PM không ghi `README.md` vào Output. Sửa: ghi rõ trong `designer.md` là phòng `software` vẫn cần `README.md`, và PM thêm `README.md` vào Output task `designer`.
+5. **`tests.html` nằm trong Output của coder**, vì tester không được ghi vào thư mục của coder. Lần này coder chép đúng, nhưng Reviewer chỉ đếm số ca, không đối chiếu kết quả mong đợi. Sửa: thêm vào `reviewer.md` mục 7 câu "đối chiếu kết quả mong đợi trong `tests.html` với `kiem-thu.md`".
+6. **PM phải chia task coder trước khi `cto` viết "Chia việc".** Lần này không sao, vì REQ ghi sẵn 1 task coder. Tính năng lớn hơn sẽ vướng. Hướng sửa: `cto` gửi `de_xuat_task` cho `@pm` khi cần tách thêm task coder.
+7. Reviewer của T-0029 tìm thấy 2 lỗi nhỏ: câu báo "đã cắt tên" bị câu "Đã lưu" ghi đè; `weeksPerMonth` đọc từ localStorage không bị giới hạn ≤ 5. Nên giao task sửa trước khi đưa trang cho người dùng thử.
+8. **Chi phí:** Reviewer vẫn chiếm 55% (số liệu nền G11: 58,5%). Nếu cho Reviewer chấm `cto`/`tester` bằng `sonnet` (Q6), ước tính bớt khoảng \$0,6 mỗi tính năng: [CẦN ĐO].
