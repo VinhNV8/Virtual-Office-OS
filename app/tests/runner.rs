@@ -313,7 +313,7 @@ async fn web_run_button_live_page_and_stop() {
     let (_, body) = get(app(), "/").await;
     assert!(body.contains(&run) && body.contains("Đang chạy"), "sidebar báo đang chạy");
     let (_, body) = get(app(), "/tasks/T-0002").await;
-    assert!(body.contains("Agent đang chạy task này"));
+    assert!(body.contains("Nhân viên AI đang làm việc này"));
 
     tokio::time::sleep(Duration::from_millis(500)).await;
     let (_, api) = get(app(), &format!("/api/runs/{run}?after=0")).await;

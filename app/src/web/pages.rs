@@ -367,7 +367,7 @@ fn decision_items(c: &Ctx) -> Vec<DecisionItem> {
             } else if extends {
                 format!("PM thêm đợt vào {} ({n} việc)", r.project_id)
             } else {
-                format!("PM đề xuất {} ({n} task)", r.project_id)
+                format!("PM đề xuất {} ({n} việc)", r.project_id)
             },
             href: format!("/decisions#{}", r.id),
             since: format!("cập nhật {}", r.updated.get(..16).map(fmt::hhmm).unwrap_or_default()),
@@ -375,7 +375,7 @@ fn decision_items(c: &Ctx) -> Vec<DecisionItem> {
     }
     for t in c.tasks.iter().filter(|t| t.status == "blocked") {
         v.push(DecisionItem {
-            tag: "Task bị chặn",
+            tag: "Việc bị chặn",
             tag_class: "st-blocked",
             title: format!("{} · {}", t.id, t.title),
             meta: format!("{}: {}", fmt::agent_label(&t.owner), t.blocked_reason),
@@ -389,7 +389,7 @@ fn decision_items(c: &Ctx) -> Vec<DecisionItem> {
             tag: "Lỗi dữ liệu",
             tag_class: "st-blocked",
             title: format!("{errors} lỗi trong file office/"),
-            meta: "Hệ thống không chạy task có file lỗi. Xem chi tiết để sửa".into(),
+            meta: "Hệ thống không chạy việc có file lỗi. Xem chi tiết để sửa".into(),
             href: "/decisions".into(),
             since: String::new(),
         });
@@ -478,9 +478,9 @@ fn agent_line(c: &Ctx, name: &str) -> AgentLine {
     } else if let Some(t) = doing {
         (format!("Đang làm {} · {}", t.id, t.title), "Đang làm", "dot-doing")
     } else if name == "reviewer" && review_all > 0 {
-        (format!("{review_all} task chờ review"), "Có việc", "dot-wait")
+        (format!("{review_all} việc chờ kiểm duyệt"), "Có việc", "dot-wait")
     } else if let Some(t) = review_own {
-        (format!("Chờ · {} đang chờ review", t.id), "Chờ", "dot-wait")
+        (format!("Chờ · {} đang chờ kiểm duyệt", t.id), "Chờ", "dot-wait")
     } else {
         let last = c.runs_all.iter().find(|r| r.agent == name);
         (
@@ -602,12 +602,12 @@ pub fn dashboard(s: &AppState) -> R {
             c.today.format("%d/%m/%Y"),
             fmt::hhmm(&c.indexed_at)
         ),
-        summary: format!("{active} dự án đang chạy · {working} task đang làm · {} việc cần bạn quyết định", decisions.len()),
+        summary: format!("{active} dự án đang chạy · {working} việc đang làm · {} việc cần bạn quyết định", decisions.len()),
         doing: queue_items(c.tasks.iter().filter(|t| t.status == "doing")),
         review: c.tasks.iter().filter(|t| t.status == "review").count(),
         waiting: c.tasks.iter().filter(|t| t.status == "waiting").count(),
         blocked: blocked.len(),
-        blocked_hint: blocked.first().map(|t| format!("{} · {}", t.id, t.blocked_reason)).unwrap_or_else(|| "Không có task nào bị chặn".into()),
+        blocked_hint: blocked.first().map(|t| format!("{} · {}", t.id, t.blocked_reason)).unwrap_or_else(|| "Không có việc nào bị chặn".into()),
         done_week,
         done_trend: match done_week as i64 - done_prev as i64 {
             0 => format!("bằng tuần trước ({done_prev})"),
@@ -976,12 +976,12 @@ fn run_button(c: &Ctx, t: &TaskRow) -> (String, String, String) {
             } else if !t.request.is_empty() && !c.requests.iter().any(|r| r.id == t.request && matches!(r.status.as_str(), "approved" | "done")) {
                 (String::new(), format!("Đợt {} chưa được duyệt kế hoạch.", t.request), String::new())
             } else {
-                (format!("▶ Giao {who} làm"), format!("Chạy /work {} bằng Claude. Task chuyển sang Đang làm.", t.id), String::new())
+                (format!("▶ Giao {who} làm"), format!("Giao {} cho nhân viên AI. Việc chuyển sang Đang làm.", t.id), String::new())
             }
         }
-        "doing" => ("▶ Chạy lại".into(), "Task đang Đang làm nhưng không có lần chạy nào (máy tắt giữa chừng?).".into(), String::new()),
+        "doing" => ("▶ Chạy lại".into(), "Việc đang làm nhưng không có lượt chạy nào (máy tắt giữa chừng?).".into(), String::new()),
         "review" => ("▶ Giao Reviewer kiểm duyệt".into(), format!("Chạy /review {} bằng Claude.", t.id), String::new()),
-        "waiting" => (String::new(), "Đang chờ đồng nghiệp trả lời trong phòng dự án (xem Log). Có trả lời thì Dispatcher tự giao lại.".into(), String::new()),
+        "waiting" => (String::new(), "Đang chờ đồng nghiệp trả lời trong phòng dự án (xem Log). Có trả lời thì Điều phối tự giao lại.".into(), String::new()),
         _ => (String::new(), String::new(), String::new()),
     }
 }
@@ -1429,7 +1429,7 @@ pub fn runs(s: &AppState, days: i64) -> R {
         .into_iter()
         .map(|(k, v)| Share {
             label: if k.is_empty() {
-                "Khác (báo cáo, chạy không gắn task)".into()
+                "Khác (báo cáo, chạy không gắn việc)".into()
             } else {
                 format!("{k} · {}", c.projects.iter().find(|p| p.id == k).map(|p| p.title.as_str()).unwrap_or(""))
             },
@@ -1916,7 +1916,7 @@ pub fn run(s: &AppState, id: &str) -> Result<Option<askama::Result<String>>> {
             row.map(|r| r.task_id.clone()).unwrap_or_default(),
             row.map(|r| r.agent.clone()).unwrap_or_default(),
             match json["command"].as_str() {
-                Some("work") => "Làm task".into(),
+                Some("work") => "Làm việc".into(),
                 Some("review") => "Kiểm duyệt".into(),
                 Some("plan") => "Lập kế hoạch".into(),
                 _ => String::new(),

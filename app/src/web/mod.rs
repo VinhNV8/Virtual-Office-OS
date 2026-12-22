@@ -702,7 +702,7 @@ impl AppState {
             a.strikes = 0;
             a.limits.clear();
         }
-        a.last = if paused { "CEO tạm dừng Dispatcher.".into() } else { "CEO cho chạy tiếp.".into() };
+        a.last = if paused { "CEO tạm dừng tự chạy.".into() } else { "CEO cho chạy tiếp.".into() };
         drop(a);
         self.0.wake.notify_one();
         Ok(())
@@ -857,7 +857,7 @@ async fn board(State(s): State<AppState>, Query(q): Q) -> Page {
 async fn task(State(s): State<AppState>, Path(id): Path<String>, Query(q): Q) -> Page {
     match pages::task(&s, &id, q.get("tab").map(String::as_str).unwrap_or("overview"))? {
         Some(r) => html(r),
-        None => not_found(&format!("task {id}")),
+        None => not_found(&format!("việc {id}")),
     }
 }
 async fn projects(State(s): State<AppState>, Query(q): Q) -> Page {
@@ -1037,8 +1037,8 @@ fn dispatcher_post(s: AppState, h: HeaderMap, f: HashMap<String, String>, paused
         return forbidden();
     }
     match s.set_paused(paused) {
-        Ok(()) => s.set_flash(if paused { "Đã tạm dừng Dispatcher. Lần chạy đang dở (nếu có) vẫn chạy tiếp tới xong." } else { "Dispatcher chạy tiếp." }, false),
-        Err(e) => s.set_flash(&format!("Không đổi được trạng thái Dispatcher: {e:#}"), true),
+        Ok(()) => s.set_flash(if paused { "Đã tạm dừng Điều phối. Lượt chạy đang dở (nếu có) vẫn chạy tiếp tới xong." } else { "Điều phối chạy tiếp." }, false),
+        Err(e) => s.set_flash(&format!("Không đổi được trạng thái Điều phối: {e:#}"), true),
     }
     Ok(Redirect::to(&back(&f, "/")).into_response())
 }

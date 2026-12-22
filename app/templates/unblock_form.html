@@ -3,10 +3,10 @@
   <input type="hidden" name="back" value="{{ b.back }}">
   <fieldset class="radios">
     <legend>Phương án</legend>
-    <label><input type="radio" name="reset" value="0" checked> <span><b>Cho làm tiếp</b> <span class="muted small">Task về Cần làm, giữ số lần bị trả lại</span></span></label>
+    <label><input type="radio" name="reset" value="0" checked> <span><b>Cho làm tiếp</b> <span class="muted small">Việc về Cần làm, giữ số lần bị trả lại</span></span></label>
     <label><input type="radio" name="reset" value="1"> <span><b>Cho làm lại từ đầu</b> <span class="muted small">Đặt lại số lần bị trả lại về 0</span></span></label>
   </fieldset>
-  <label for="ub-{{ b.id }}">Chỉ dẫn cho agent <span class="muted small">(ghi vào Log của task)</span></label>
+  <label for="ub-{{ b.id }}">Chỉ dẫn cho nhân viên AI <span class="muted small">(ghi vào nhật ký của việc)</span></label>
   <textarea id="ub-{{ b.id }}" name="note" rows="2" placeholder="Ví dụ: dùng số liệu trong knowledge/products.md, bỏ qua phần giá"></textarea>
   <div class="actions"><button class="btn primary">Gỡ chặn</button></div>
 </form>

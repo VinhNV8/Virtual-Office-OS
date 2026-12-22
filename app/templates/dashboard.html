@@ -8,7 +8,7 @@
     <span class="sub">{{ summary }}</span>
   </div>
   <div class="actions">
-    <a class="btn" href="/runs">Runs &amp; Token</a>
+    <a class="btn" href="/runs">Lượt chạy &amp; Token</a>
     <a class="btn" href="/inbox">Yêu cầu</a>
     <a class="btn primary" href="/inbox/new">+ Giao việc mới</a>
   </div>
@@ -20,7 +20,7 @@
     <div class="row gap10">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#B54708" stroke-width="2" aria-hidden="true"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
       <h2 id="dec-h">Cần bạn quyết định ({{ decisions.len() }})</h2>
-      <span class="warn-t">Agent sẽ chờ cho đến khi bạn trả lời</span>
+      <span class="warn-t">Nhân viên AI sẽ chờ cho đến khi bạn trả lời</span>
     </div>
     <a href="/decisions">Mở tất cả →</a>
   </div>
@@ -48,7 +48,7 @@
   <a class="kpi{% if doing.is_empty() %} kpi-zero{% endif %}" href="/board">
     <span class="kpi-l"><span class="dot dot-doing"></span>Đang làm</span>
     {% if doing.len() > 0 %}
-      {% for q in doing %}{% if loop.first %}<span class="kpi-task"><code>{{ q.id }}</code> {{ q.title }}</span><span class="muted">{{ q.agent }}{% if doing.len() > 1 %} · và {{ doing.len() - 1 }} task khác{% endif %}</span>{% endif %}{% endfor %}
+      {% for q in doing %}{% if loop.first %}<span class="kpi-task"><code>{{ q.id }}</code> {{ q.title }}</span><span class="muted">{{ q.agent }}{% if doing.len() > 1 %} · và {{ doing.len() - 1 }} việc khác{% endif %}</span>{% endif %}{% endfor %}
     {% else %}
       <span class="kpi-n">0</span><span class="muted">Chưa có việc nào đang chạy</span>
     {% endif %}
@@ -61,7 +61,7 @@
     <span class="kpi-l">Token hôm nay</span>
     <span class="kpi-n">{{ today_tok }} <small>/ {{ budget_tok }}</small></span>
     <div class="bar"><div style="width: {{ today_pct }}%"></div></div>
-    <span class="muted">+ {{ cache_today }} đọc từ cache</span>
+    <span class="muted">+ {{ cache_today }} đọc lại (cache)</span>
   </a>
 </section>
 {% if waiting > 0 || nav.room_ceo > 0 %}
@@ -73,7 +73,7 @@
     <div class="card-h"><h2>Tiến độ dự án</h2><a href="/projects">Tất cả dự án</a></div>
     {% for p in projects %}
     <a class="proj" href="/projects?id={{ p.id }}">
-      <div class="row between"><span><code class="id">{{ p.id }}</code>{{ p.title }} <span class="tag {{ p.status_class }}">{{ p.status_label }}</span></span><span class="muted nowrap">{{ p.done }}/{{ p.total }} task</span></div>
+      <div class="row between"><span><code class="id">{{ p.id }}</code>{{ p.title }} <span class="tag {{ p.status_class }}">{{ p.status_label }}</span></span><span class="muted nowrap">{{ p.done }}/{{ p.total }} việc</span></div>
       <div class="bar"><div class="{% if p.late %}late{% endif %}" style="width: {{ p.pct }}%"></div></div>
       <div class="row between small muted"><span>{{ p.lead }}</span><span class="{% if p.late %}late-t{% endif %}">{{ p.due }}</span></div>
     </a>
@@ -83,7 +83,7 @@
   </section>
 
   <section class="card card-fill">
-    <div class="card-h"><h2 title="Đúng thứ tự sẽ chạy: lập kế hoạch → kiểm duyệt → làm task; trong nhóm theo ưu tiên → hạn → ngày tạo">Việc sắp làm</h2><a href="/board">Bảng công việc</a></div>
+    <div class="card-h"><h2 title="Đúng thứ tự sẽ chạy: lập kế hoạch → kiểm duyệt → làm việc; trong nhóm theo ưu tiên → hạn → ngày tạo">Việc sắp làm</h2><a href="/board">Bảng công việc</a></div>
     {% if queue.is_empty() %}
     <div class="empty-state">
       <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></svg>

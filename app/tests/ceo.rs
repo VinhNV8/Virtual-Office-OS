@@ -299,7 +299,7 @@ async fn task_page_shows_lock_and_controls() {
     let (_, _, body) = send(&s, get("/tasks/T-0002")).await;
     assert!(body.contains("tạm khoá sửa") && body.contains("Chạy lại") && !body.contains("value=\"update\""));
     let (_, _, body) = send(&s, get("/tasks/T-0003")).await;
-    assert!(body.contains("value=\"unblock\"") && body.contains("value=\"update\"") && body.contains("Huỷ task"));
+    assert!(body.contains("value=\"unblock\"") && body.contains("value=\"update\"") && body.contains("Huỷ việc"));
 }
 
 #[test]

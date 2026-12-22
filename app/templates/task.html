@@ -16,7 +16,7 @@
 
 <div class="split">
   <div class="min0 col-main">
-    <div class="tabs" role="tablist" aria-label="Nội dung task">
+    <div class="tabs" role="tablist" aria-label="Nội dung việc">
       <a role="tab" href="?tab=overview" aria-selected="{% if tab == "overview" %}true{% else %}false{% endif %}">Tổng quan</a>
       <a role="tab" href="?tab=log" aria-selected="{% if tab == "log" %}true{% else %}false{% endif %}">Nhật ký ({{ events.len() }})</a>
       <a role="tab" href="?tab=raw" aria-selected="{% if tab == "raw" %}true{% else %}false{% endif %}">File gốc</a>
@@ -44,17 +44,17 @@
           {% for e in events %}
           <li><span class="ev-t">{{ e.when }}</span><span><strong style="color: {{ e.color }}">{{ e.who }}</strong> {{ e.msg }}</span></li>
           {% else %}
-          <li class="empty">Chưa có dòng Log</li>
+          <li class="empty">Chưa có dòng nhật ký</li>
           {% endfor %}
         </ul>
       </section>
       <section class="card">
-        <div class="card-h"><h2>Các lần chạy agent</h2></div>
+        <div class="card-h"><h2>Các lượt chạy</h2></div>
         {% include "runs_table.html" %}
       </section>
     {% else %}
       <section class="card pad">
-        <div class="row between"><h2>File gốc</h2><span class="small muted">Nguồn sự thật · sửa file này = sửa task</span></div>
+        <div class="row between"><h2>File gốc</h2><span class="small muted">Nguồn sự thật · sửa file này = sửa việc</span></div>
         <pre class="raw">{{ raw }}</pre>
       </section>
     {% endif %}
@@ -64,7 +64,7 @@
   <section class="card pad ops" aria-labelledby="ops-h">
     <h2 id="ops-h">Điều hành</h2>
     {% if !active_run.is_empty() %}
-    <p class="lock">⏳ Agent đang chạy task này. <a href="/runs/{{ active_run }}">Xem log trực tiếp →</a></p>
+    <p class="lock">⏳ Nhân viên AI đang làm việc này. <a href="/runs/{{ active_run }}">Xem log trực tiếp →</a></p>
     {% else if !run_label.is_empty() %}
     <form method="post" action="/tasks/{{ id }}/run" class="act-form ops-b">
       <button class="btn primary">{{ run_label }}</button>
@@ -74,9 +74,9 @@
     <p class="small muted ops-b">{{ run_note }}</p>
     {% endif %}
     {% if locked %}
-    <p class="lock ops-b">🔒 Task đang Đang làm: tạm khoá sửa để không ghi đè file của agent.</p>
+    <p class="lock ops-b">🔒 Việc đang làm: tạm khoá sửa để không ghi đè file của nhân viên AI.</p>
     {% else if closed %}
-    <p class="muted small">Task đã {% if status == "done" %}hoàn thành{% else %}bị huỷ{% endif %}, không còn thao tác.</p>
+    <p class="muted small">Việc đã {% if status == "done" %}hoàn thành{% else %}bị huỷ{% endif %}, không còn thao tác.</p>
     {% else %}
       {% if status == "blocked" %}
       <div class="ops-b">
@@ -103,12 +103,12 @@
         <button class="btn">Lưu thay đổi</button>
       </form>
       <details class="ops-b">
-        <summary>Huỷ task…</summary>
+        <summary>Huỷ việc…</summary>
         <form method="post" action="/tasks/{{ id }}/action" class="act-form">
           <input type="hidden" name="action" value="cancel">
           <label for="f-cn">Lý do huỷ <span class="muted small">(bắt buộc)</span></label>
           <textarea id="f-cn" name="note" rows="2" required></textarea>
-          <button class="btn danger" data-confirm="Huỷ {{ id }}? Không chạy lại được trừ khi sửa file tay.">Huỷ task</button>
+          <button class="btn danger" data-confirm="Huỷ {{ id }}? Không chạy lại được trừ khi sửa file tay.">Huỷ việc</button>
         </form>
       </details>
     {% endif %}
@@ -126,14 +126,14 @@
     <div class="prop-b">
       <div class="row between small"><span class="muted">Ngân sách token</span><b>{{ used }} / {{ budget }}</b></div>
       <div class="bar"><div class="{% if over %}late{% endif %}" style="width: {{ used_pct }}%"></div></div>
-      <span class="small muted">Token mới (vào + ghi cache + ra). Thêm {{ cache }} đọc từ cache.</span>
+      <span class="small muted">Token mới (vào + ghi cache + ra). Thêm {{ cache }} đọc lại (cache).</span>
     </div>
     <div class="prop-b">
       <span class="muted small">Phụ thuộc</span>
       {% for d in deps %}<a class="dep" href="/tasks/{{ d.id }}"><code>{{ d.id }}</code><span class="ell grow">{{ d.title }}</span><span class="tag {{ d.status_class }}">{{ d.status_label }}</span></a>{% else %}<span class="small">Không có</span>{% endfor %}
     </div>
     <div class="prop-b">
-      <span class="muted small">Đang chờ task này</span>
+      <span class="muted small">Đang chờ việc này</span>
       {% for d in dependents %}<a class="dep" href="/tasks/{{ d.id }}"><code>{{ d.id }}</code><span class="ell grow">{{ d.title }}</span><span class="tag {{ d.status_class }}">{{ d.status_label }}</span></a>{% else %}<span class="small">Không có</span>{% endfor %}
     </div>
     <div class="prop-b"><span class="muted small">File</span><a href="{{ path_href }}"><code class="small">{{ path }}</code></a></div>

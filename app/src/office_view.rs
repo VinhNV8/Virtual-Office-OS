@@ -508,15 +508,15 @@ pub fn build(i: &Input) -> View {
         let (state, reason, jam) = match &q.wait {
             None => {
                 let reason = if !i.disp.looping {
-                    "Sẵn sàng · bấm ▶ trên trang task (Dispatcher chưa bật)".to_string()
+                    "Sẵn sàng · bấm ▶ trên trang việc (Điều phối chưa bật)".to_string()
                 } else if i.disp.paused {
-                    "Sẵn sàng · Dispatcher đang tạm dừng".to_string()
+                    "Sẵn sàng · Điều phối đang tạm dừng".to_string()
                 } else if i.disp.limited_until.is_some() {
                     "Sẵn sàng · chờ hết giới hạn gói".to_string()
                 } else if full {
                     format!("Sẵn sàng · chờ chỗ chạy ({}/{} đang dùng)", i.runs.len(), i.disp.slots)
                 } else {
-                    "Sẵn sàng · Dispatcher giao ở vòng tới".to_string()
+                    "Sẵn sàng · Điều phối giao ở vòng tới".to_string()
                 };
                 let jam = (i.disp.looping && !i.disp.paused && i.disp.limited_until.is_none() && full && cfg.slot_wait_minutes > 0 && mins.is_some_and(|m| m >= cfg.slot_wait_minutes))
                     .then(|| b.jam("T10", Level::Low, format!("{} sẵn sàng nhưng chờ chỗ chạy {}", q.target, ago(mins.unwrap_or(0))), "Tự hết; CEO nâng max_workers nếu lặp lại", href(&q.target), prio, mins.unwrap_or(0)));
@@ -540,7 +540,7 @@ pub fn build(i: &Input) -> View {
                 .then_some(mins)
                 .flatten()
                 .filter(|m| *m >= cfg.review_hours * 60)
-                .map(|m| b.jam("T5", Level::Medium, format!("{} chờ review {} (ngưỡng {} giờ)", q.target, ago(m), cfg.review_hours), "Reviewer (Dispatcher giao); CEO xem nếu Reviewer không chạy", href(&q.target), prio, m))
+                .map(|m| b.jam("T5", Level::Medium, format!("{} chờ kiểm duyệt {} (ngưỡng {} giờ)", q.target, ago(m), cfg.review_hours), "Reviewer (Điều phối giao); CEO xem nếu Reviewer không chạy", href(&q.target), prio, m))
         });
         // T8: bị trả lại, đang chờ làm lại
         let jam = jam.or_else(|| {
@@ -590,7 +590,7 @@ pub fn build(i: &Input) -> View {
         if d.jam.is_none()
             && let Some(n) = waiters.get(d.target.as_str()).filter(|n| **n >= 2)
         {
-            d.jam = Some(b.jam("T9", Level::Low, format!("{} task đang chờ {} xong", n, d.target), "Ưu tiên task này", d.href.clone(), d.prio, d.age));
+            d.jam = Some(b.jam("T9", Level::Low, format!("{} việc đang chờ {} xong", n, d.target), "Ưu tiên việc này", d.href.clone(), d.prio, d.age));
             d.state = DeskState::Jam;
             d.state_label = d.state.label();
             d.icon = d.state.icon();
@@ -625,7 +625,7 @@ pub fn build(i: &Input) -> View {
     let reviews = i.tasks.iter().filter(|t| t.status == "review").count();
     if cfg.review_pile > 0 && reviews >= cfg.review_pile {
         let oldest = i.tasks.iter().filter(|t| t.status == "review").filter_map(|t| b.mins(t.since)).max().unwrap_or(0);
-        let j = b.jam("T5", Level::Medium, format!("{reviews} task chờ review (ngưỡng {})", cfg.review_pile), "Reviewer (Dispatcher giao); CEO xem nếu Reviewer không chạy", "/board".into(), 2, oldest);
+        let j = b.jam("T5", Level::Medium, format!("{reviews} việc chờ kiểm duyệt (ngưỡng {})", cfg.review_pile), "Reviewer (Điều phối giao); CEO xem nếu Reviewer không chạy", "/board".into(), 2, oldest);
         if let Some(r) = rooms.iter_mut().find(|r| r.key == "review") {
             r.jams.push(j);
         }
@@ -665,7 +665,7 @@ pub fn build(i: &Input) -> View {
         ("on", "Tự chạy".to_string())
     };
     if d.looping && d.paused && ready_waiting > 0 {
-        mjams.push(b.jam("T1", Level::High, format!("Dispatcher đang tạm dừng, {ready_waiting} việc sẵn sàng phải chờ"), "CEO bấm Tiếp tục", "/office#machine".into(), 0, 0));
+        mjams.push(b.jam("T1", Level::High, format!("Điều phối đang tạm dừng, {ready_waiting} việc sẵn sàng phải chờ"), "CEO bấm Tiếp tục", "/office#machine".into(), 0, 0));
     }
     if d.looping && let Some(u) = d.limited_until {
         mjams.push(b.jam("T2", Level::High, format!("Bị giới hạn gói Claude, tự chạy lại lúc {} (còn {})", u.format("%H:%M"), ago((u - now).num_minutes().max(0))), "Tự hết; CEO bấm Tiếp tục để thử sớm", "/office#machine".into(), 0, 0));
@@ -797,7 +797,7 @@ mod tests {
         let v = build(&i);
         assert_eq!(desk(&v, "T-1").state, DeskState::Person);
         assert_eq!(room_of(&v, "review").jams[0].code, "T5");
-        assert!(v.top.as_ref().unwrap().text.contains("3 task chờ review"));
+        assert!(v.top.as_ref().unwrap().text.contains("3 việc chờ kiểm duyệt"));
     }
 
     #[test]

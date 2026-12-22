@@ -17,7 +17,7 @@
     <div class="room-h"><h2 id="room-ceo">Bàn CEO</h2><span class="room-c">{% if v.ceo.total == 0 %}Không có việc chờ bạn{% else %}{{ v.ceo.total }} việc chờ bạn{% endif %}</span></div>
     <dl class="of-kv">
       <dt>Kế hoạch chờ duyệt</dt><dd>{{ v.ceo.plans }}</dd>
-      <dt>Task bị chặn</dt><dd>{{ v.ceo.blocked }}</dd>
+      <dt>Việc bị chặn</dt><dd>{{ v.ceo.blocked }}</dd>
       <dt>Việc chờ CEO quyết</dt><dd>{{ v.ceo.waiting }}</dd>
       <dt>Lỗi dữ liệu</dt><dd>{{ v.ceo.errors }}</dd>
     </dl>
