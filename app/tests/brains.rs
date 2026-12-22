@@ -1,4 +1,4 @@
-//! Test bộ não Codex (G12.2) bằng fake-claude ở chế độ `exec` (giả lập `codex exec --json`): không gọi Codex thật.
+//! Test bộ não khác Claude bằng fake-claude, không gọi CLI thật: Codex (G12.2, chế độ `exec`) và Antigravity (G12.3).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -30,8 +30,8 @@ fn task(id: &str, status: &str, fake: &str) -> String {
     )
 }
 
-/// Office mẫu, vai trò `marketing` dùng Codex, phòng dự án bật. `tasks`: (mã, trạng thái, kịch bản fake).
-fn setup(tasks: &[(&str, &str, &str)]) -> (tempfile::TempDir, PathBuf, AppState) {
+/// Office mẫu, vai trò `marketing` dùng bộ não `brain`, phòng dự án bật. `tasks`: (mã, trạng thái, kịch bản fake).
+fn setup_with(brain: &str, tasks: &[(&str, &str, &str)]) -> (tempfile::TempDir, PathBuf, AppState) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("office có dấu cách");
     for e in walkdir::WalkDir::new(SAMPLE).into_iter().flatten() {
@@ -42,8 +42,8 @@ fn setup(tasks: &[(&str, &str, &str)]) -> (tempfile::TempDir, PathBuf, AppState)
             fs::copy(e.path(), &dst).unwrap();
         }
     }
-    let toml = read(&root, "vo.toml").replace("[agents.marketing]\n", "[agents.marketing]\nbrain = \"codex\"\nmodel = \"sonnet\"\n") + "\n[room]\nenabled = true\n";
-    assert!(toml.contains("brain = \"codex\""));
+    let toml = read(&root, "vo.toml").replace("[agents.marketing]\n", &format!("[agents.marketing]\nbrain = \"{brain}\"\nmodel = \"sonnet\"\n")) + "\n[room]\nenabled = true\n";
+    assert!(toml.contains(&format!("brain = \"{brain}\"")));
     w(&root, "vo.toml", &toml);
     w(&root, "inbox/REQ-0002.md", "---\nid: REQ-0002\ntitle: Blog\nstatus: approved\npriority: medium\nneeds_plan_approval: true\ncreated: 2026-12-03\ndeadline: \"\"\nproject: P-002\n---\n## Kết quả mong muốn\nBlog.\n");
     w(&root, &format!("{P2}/project.md"), "---\nid: P-002\ntitle: Blog\nstatus: active\ngoal: \"Blog\"\ndeadline: \"\"\nbudget_tokens: 900000\nrequest: REQ-0002\n---\n## Phạm vi\n- x\n\n## Kế hoạch\n- x\n\n## Rủi ro\n- x\n\n## Log\n- 2026-12-03 09:30 [pm] Lập kế hoạch\n");
@@ -91,7 +91,7 @@ fn first_line(root: &Path, run: &str) -> serde_json::Value {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn codex_work_ok_moves_task_to_review_and_commits() {
-    let (_t, root, s) = setup(&[("T-0002", "todo", "ok")]);
+    let (_t, root, s) = setup_with("codex", &[("T-0002", "todo", "ok")]);
     let run = s.start_run("T-0002").unwrap();
     wait(&s, &run).await;
 
@@ -131,7 +131,7 @@ async fn codex_work_ok_moves_task_to_review_and_commits() {
 #[tokio::test(flavor = "multi_thread")]
 async fn codex_writing_outside_scope_is_reverted_and_blocked() {
     // Codex không có --allowedTools: guard.rs là chốt chặn (DEC-0038)
-    let (_t, root, s) = setup(&[("T-0002", "todo", "outside")]);
+    let (_t, root, s) = setup_with("codex", &[("T-0002", "todo", "outside")]);
     let charter = read(&root, "company/charter.md");
     let run = s.start_run("T-0002").unwrap();
     wait(&s, &run).await;
@@ -144,7 +144,7 @@ async fn codex_writing_outside_scope_is_reverted_and_blocked() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn codex_ratelimit_crash_budget() {
-    let (_t, root, s) = setup(&[("T-0002", "todo", "ratelimit"), ("T-0003", "todo", "crash"), ("T-0004", "todo", "budget")]);
+    let (_t, root, s) = setup_with("codex", &[("T-0002", "todo", "ratelimit"), ("T-0003", "todo", "crash"), ("T-0004", "todo", "budget")]);
     let mut out = vec![];
     for id in ["T-0002", "T-0003", "T-0004"] {
         let run = s.start_run(id).unwrap();
@@ -158,6 +158,78 @@ async fn codex_ratelimit_crash_budget() {
     );
     let t2 = read(&root, &format!("{P2}/tasks/T-0002.md"));
     assert!(t2.contains("Hết lượt gói Codex, trả về Cần làm: You've hit your usage limit"), "{t2}");
+    assert!(read(&root, &format!("{P2}/tasks/T-0004.md")).contains("ngân sách"));
+    assert_eq!(errors(&root), Vec::<String>::new());
+}
+
+// ---------- Antigravity (G12.3) ----------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn antigravity_work_ok_moves_task_to_review_and_commits() {
+    let (_t, root, s) = setup_with("antigravity", &[("T-0002", "todo", "ok")]);
+    let run = s.start_run("T-0002").unwrap();
+    wait(&s, &run).await;
+
+    assert_eq!(status(&root, "T-0002"), "review", "{}", read(&root, &format!("{P2}/tasks/T-0002.md")));
+    assert!(root.join(format!("{P2}/outputs/T-0002.md")).exists());
+    let j = run_json(&root, &run);
+    assert_eq!((j["exit"].as_str(), j["brain"].as_str(), j["agent"].as_str()), (Some("ok"), Some("antigravity"), Some("marketing")));
+    assert_eq!((j["summary"].as_str(), j["session_id"].as_str(), j["num_turns"].as_u64(), j["duration_ms"].as_u64()), (Some("Đã xong T-0002."), Some("fake-conv"), Some(4), Some(1200)));
+    // total_tokens = vào + ra + suy nghĩ: token vào đã gồm cache, tách ra; suy nghĩ tính vào token ra
+    assert_eq!((j["input_tokens"].as_u64(), j["cache_read_tokens"].as_u64(), j["output_tokens"].as_u64()), (Some(1010), Some(5000), Some(200)));
+    // Lệnh bị bỏ qua chỉ báo ở stderr: vẫn ghi vào RUN json để CEO thấy
+    let denied = j["denied_tools"].as_array().unwrap();
+    assert!(denied.iter().any(|d| d.as_str().unwrap().contains("command(date)")), "{j}");
+
+    // Tham số DEC-0039: prompt qua stdin dạng JSON, accept-edits, không truyền model của Claude, không bỏ qua quyền, không gắn phòng
+    let init = first_line(&root, &run);
+    let args: Vec<&str> = init["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+    for a in ["-p", "--input-format", "stream-json", "--output-format", "--mode", "accept-edits"] {
+        assert!(args.contains(&a), "thiếu {a}: {args:?}");
+    }
+    assert!(!args.iter().any(|a| *a == "--model" || a.contains("skip-permissions") || a.contains("mcp")), "{args:?}");
+    assert_eq!(init["stdin_is_json"], true);
+    assert!(init["prompt_head"].as_str().unwrap().starts_with("# Quy ước của công ty (CLAUDE.md)\n\n# Virtual Office"), "{init}");
+    assert!(!walkdir::WalkDir::new(root.join("runs")).into_iter().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".mcp.json")));
+
+    let ev = s.run_handle(&run).unwrap().events.lock().unwrap().clone();
+    assert!(ev.iter().any(|e| e.kind == "info" && e.text.starts_with("Khởi động · antigravity")), "{ev:?}");
+    assert!(ev.iter().any(|e| e.kind == "tool" && e.text == format!("write_to_file {P2}/outputs/T-0002.md")), "{ev:?}");
+    assert!(ev.iter().any(|e| e.kind == "text" && e.text == "Đang làm T-0002 (ok)"), "{ev:?}");
+    assert!(ev.iter().any(|e| e.kind == "result" && e.text.starts_with("Kết thúc: ok · 4 lượt")), "{ev:?}");
+    let head = git::log_oneline(&root, 1).unwrap()[0].clone();
+    assert!(head.starts_with(&format!("{run} T-0002 marketing: Đã xong T-0002")), "{head}");
+    assert_eq!(errors(&root), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn antigravity_writing_outside_scope_is_reverted_and_blocked() {
+    let (_t, root, s) = setup_with("antigravity", &[("T-0002", "todo", "outside")]);
+    let charter = read(&root, "company/charter.md");
+    let run = s.start_run("T-0002").unwrap();
+    wait(&s, &run).await;
+    assert_eq!(read(&root, "company/charter.md"), charter, "file ngoài phạm vi được hoàn tác");
+    assert_eq!(status(&root, "T-0002"), "blocked");
+    assert!(run_json(&root, &run)["violations"][0].as_str().unwrap().contains("company/charter.md"));
+    assert_eq!(errors(&root), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn antigravity_ratelimit_crash_budget() {
+    let (_t, root, s) = setup_with("antigravity", &[("T-0002", "todo", "ratelimit"), ("T-0003", "todo", "crash"), ("T-0004", "todo", "budget")]);
+    let mut out = vec![];
+    for id in ["T-0002", "T-0003", "T-0004"] {
+        let run = s.start_run(id).unwrap();
+        wait(&s, &run).await;
+        let j = run_json(&root, &run);
+        out.push((id, j["exit"].as_str().unwrap().to_string(), status(&root, id), j["output_tokens"].as_u64().unwrap()));
+    }
+    assert_eq!(
+        out,
+        [("T-0002", "rate_limited".into(), "todo".into(), 0), ("T-0003", "error".into(), "blocked".into(), 0), ("T-0004", "killed".into(), "blocked".into(), 400_020)]
+    );
+    let t2 = read(&root, &format!("{P2}/tasks/T-0002.md"));
+    assert!(t2.contains("Hết lượt gói Antigravity, trả về Cần làm: RESOURCE_EXHAUSTED"), "{t2}");
     assert!(read(&root, &format!("{P2}/tasks/T-0004.md")).contains("ngân sách"));
     assert_eq!(errors(&root), Vec::<String>::new());
 }

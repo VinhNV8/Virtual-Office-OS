@@ -31,6 +31,26 @@ pub struct Config {
     /// Bộ não Codex (G12.2): `[codex]`. Thiếu = mặc định, chỉ dùng khi có vai trò `brain = "codex"`.
     #[serde(default)]
     pub codex: CodexCfg,
+    /// Bộ não Antigravity (G12.3): `[antigravity]`. Thiếu = mặc định, chỉ dùng khi có vai trò `brain = "antigravity"`.
+    #[serde(default)]
+    pub antigravity: AntigravityCfg,
+}
+
+/// `agy -p` (G12.3, DEC-0039).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AntigravityCfg {
+    /// Biến môi trường VO_AGY_BIN ghi đè
+    pub bin: String,
+    pub timeout_minutes: u32,
+    /// `--mode`: `accept-edits` (sửa file không hỏi, lệnh cần duyệt bị bỏ qua) hoặc `plan`. Không dùng `auto`
+    pub mode: String,
+}
+
+impl Default for AntigravityCfg {
+    fn default() -> Self {
+        AntigravityCfg { bin: "agy".into(), timeout_minutes: 20, mode: "accept-edits".into() }
+    }
 }
 
 /// `codex exec` (G12.2, DEC-0038).

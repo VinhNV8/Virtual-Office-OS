@@ -605,6 +605,25 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
   - Sandbox trên Windows.
   - `--skip-git-repo-check` có cần không.
 
+**Kết quả 12.3 (22/12/2026), DEC-0039:**
+- `Brain::Antigravity` chạy `agy -p "(prompt qua stdin)" --input-format stream-json --output-format stream-json --mode accept-edits`, thêm `--model` nếu `model` không phải tên Claude.
+- Prompt như Codex (`CLAUDE.md` + hồ sơ + lệnh), gửi qua stdin thành 1 dòng `{"event":"user","message":{"content":…}}`.
+- `antigravity_output.rs` đọc stream-json (`init`, `step_update`, `result`):
+  - Kết quả từ `result.status` (`SUCCESS` / khác). Lỗi có "quota", "RESOURCE_EXHAUSTED", "rate limit"… thì coi là hết lượt.
+  - Token suy nghĩ tính vào token ra. Nếu `total_tokens` cho thấy `input_tokens` đã gồm phần đọc cache thì tách ra.
+  - Dòng Live: chỉ hiện bước `DONE` (tool, câu trả lời, lỗi tool).
+- Hành động bị bỏ qua (vẫn thoát mã 0) chỉ có ở stderr: ghi vào `denied_tools`.
+- Antigravity chỉ báo token ở dòng `result` cuối: không dừng giữa chừng khi vượt ngân sách.
+- `vo.toml`: mục `[antigravity]` tuỳ chọn (`bin`, `timeout_minutes`, `mode`). Biến `VO_AGY_BIN` ghi đè `bin`. Runner tìm thêm `agy` ở `%LOCALAPPDATA%\agy\bin` (chỗ trình cài đặt).
+- Phòng dự án: như Codex (chạy như phòng tắt, lượt `/reply` chờ).
+- **Test:** fake-claude có chế độ `agy` (nhận ra khi có `--input-format`). `tests/brains.rs` thêm 3 test (làm xong, ghi ngoài phạm vi, hết lượt / crash / vượt ngân sách). `antigravity_output.rs`: 4 unit test, theo mẫu trong tài liệu chính thức.
+- **Còn thiếu:** chạy 1 task `/work` bằng `agy` thật (máy chưa cài). Lúc đó kiểm:
+  - `-p` kèm `--input-format stream-json` có vào headless đúng không.
+  - Bước `DONE` của `agent_response` có đủ văn bản không.
+  - Nguyên văn dòng stderr khi bỏ qua hành động và câu báo hết lượt.
+  - Repo office/ có cần "trust" khi chạy headless không.
+  - Lệnh `date` mà agent hay dùng có bị bỏ qua không (nếu có thì thêm `command(date)` vào `permissions.allow` của agy).
+
 ---
 
 ## 6. Thư viện Rust dự kiến

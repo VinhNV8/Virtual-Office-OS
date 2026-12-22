@@ -1,6 +1,6 @@
 //! Bộ não (G12): CLI headless mà Runner gọi để chạy 1 lần làm việc của agent.
 //! Mọi chỗ phụ thuộc vào 1 CLI cụ thể (tham số, cách đọc kết quả, dòng Live, token) đi qua [`Brain`].
-//! Claude (`claude -p`, G12.1), Codex (`codex exec`, G12.2). Antigravity (`agy -p`) thêm ở G12.3.
+//! Claude (`claude -p`, G12.1), Codex (`codex exec`, G12.2), Antigravity (`agy -p`, G12.3).
 
 use crate::claude_output::RunResult;
 use crate::config::{AgentCfg, Config};
@@ -16,6 +16,7 @@ pub enum Brain {
     #[default]
     Claude,
     Codex,
+    Antigravity,
 }
 
 /// Đầu vào để dựng tham số dòng lệnh của 1 lần chạy.
@@ -34,11 +35,18 @@ fn claude_model(m: &str) -> bool {
 /// Công cụ ghi của Claude: vai trò không có công cụ nào trong số này thì Codex chạy `read-only`.
 const WRITE_TOOLS: [&str; 4] = ["Write", "Edit", "NotebookEdit", "Bash"];
 
+/// Câu lỗi là hết lượt gói / bị giới hạn tốc độ (Codex, Antigravity: tài liệu chưa nêu nguyên văn, đoán theo từ khoá).
+pub fn is_limit(msg: &str) -> bool {
+    let m = msg.to_lowercase();
+    ["usage limit", "rate limit", "rate_limit", "hit your limit", "too many requests", "429", "quota", "resource_exhausted"].iter().any(|k| m.contains(k))
+}
+
 impl Brain {
     pub fn name(self) -> &'static str {
         match self {
             Brain::Claude => "claude",
             Brain::Codex => "codex",
+            Brain::Antigravity => "antigravity",
         }
     }
 
@@ -47,6 +55,7 @@ impl Brain {
         match self {
             Brain::Claude => "Claude",
             Brain::Codex => "Codex",
+            Brain::Antigravity => "Antigravity",
         }
     }
 
@@ -55,7 +64,7 @@ impl Brain {
         serde_json::from_value(serde_json::Value::String(s.into())).unwrap_or_default()
     }
 
-    /// Gắn được phòng dự án (MCP `vo mcp`). Codex: chưa thử MCP headless, để G12.5.
+    /// Gắn được phòng dự án (MCP `vo mcp`). Codex, Antigravity: chưa thử MCP headless, để G12.5.
     pub fn supports_room(self) -> bool {
         self == Brain::Claude
     }
@@ -65,6 +74,7 @@ impl Brain {
         match self {
             Brain::Claude => "VO_CLAUDE_BIN",
             Brain::Codex => "VO_CODEX_BIN",
+            Brain::Antigravity => "VO_AGY_BIN",
         }
     }
 
@@ -73,6 +83,7 @@ impl Brain {
         match self {
             Brain::Claude => &cfg.claude.bin,
             Brain::Codex => &cfg.codex.bin,
+            Brain::Antigravity => &cfg.antigravity.bin,
         }
     }
 
@@ -81,6 +92,7 @@ impl Brain {
         match self {
             Brain::Claude => "Cài Claude Code (bản native) hoặc sửa [claude] bin trong vo.toml",
             Brain::Codex => "Cài Codex CLI (`npm i -g @openai/codex`) rồi chạy `codex login` 1 lần, hoặc sửa [codex] bin trong vo.toml",
+            Brain::Antigravity => "Cài Antigravity CLI (PowerShell: `irm https://antigravity.google/cli/install.ps1 | iex`) rồi chạy `agy` 1 lần để đăng nhập, hoặc sửa [antigravity] bin trong vo.toml",
         }
     }
 
@@ -88,31 +100,35 @@ impl Brain {
         let m = match self {
             Brain::Claude => cfg.claude.timeout_minutes,
             Brain::Codex => cfg.codex.timeout_minutes,
+            Brain::Antigravity => cfg.antigravity.timeout_minutes,
         };
         Duration::from_secs(m as u64 * 60)
     }
 
-    /// Prompt gửi qua stdin. Claude nạp hồ sơ bằng `--append-system-prompt-file` và tự đọc `CLAUDE.md` của office/.
-    /// Codex không có cờ system prompt và chỉ tự đọc `AGENTS.md`: ghép `CLAUDE.md` + hồ sơ vào đầu prompt.
+    /// Nội dung gửi qua stdin. Claude nạp hồ sơ bằng `--append-system-prompt-file` và tự đọc `CLAUDE.md` của office/.
+    /// Codex, Antigravity không có cờ system prompt và chỉ tự đọc `AGENTS.md`/`GEMINI.md`: ghép `CLAUDE.md` + hồ sơ
+    /// vào đầu prompt. Antigravity đọc stdin dạng `--input-format stream-json`: 1 dòng `{"event":"user",…}`.
     pub fn full_prompt(self, root: &Path, prompt: String, profile: &str) -> String {
+        if self == Brain::Claude {
+            return prompt;
+        }
+        let rules = std::fs::read_to_string(root.join("CLAUDE.md")).unwrap_or_default();
+        let rules = rules.trim_start_matches('\u{feff}').trim();
+        let mut s = String::new();
+        if !rules.is_empty() {
+            s += &format!("# Quy ước của công ty (CLAUDE.md)\n\n{rules}\n\n---\n\n");
+        }
+        s += &format!("# Hồ sơ nhân viên của lần chạy này\n\n{}\n\n---\n\n# Việc cần làm\n\n{prompt}", profile.trim());
         match self {
-            Brain::Claude => prompt,
-            Brain::Codex => {
-                let rules = std::fs::read_to_string(root.join("CLAUDE.md")).unwrap_or_default();
-                let rules = rules.trim_start_matches('\u{feff}').trim();
-                let mut s = String::new();
-                if !rules.is_empty() {
-                    s += &format!("# Quy ước của công ty (CLAUDE.md)\n\n{rules}\n\n---\n\n");
-                }
-                s += &format!("# Hồ sơ nhân viên của lần chạy này\n\n{}\n\n---\n\n# Việc cần làm\n\n{prompt}", profile.trim());
-                s
-            }
+            Brain::Antigravity => serde_json::json!({"event": "user", "message": {"content": s}}).to_string() + "\n",
+            _ => s,
         }
     }
 
-    /// Tham số dòng lệnh (prompt đi qua stdin). Claude: DEC-0015. Codex: DEC-0038.
+    /// Tham số dòng lệnh (prompt đi qua stdin). Claude: DEC-0015. Codex: DEC-0038. Antigravity: DEC-0039.
     pub fn args(self, inv: &Invocation) -> Vec<String> {
         let a = inv.agent;
+        let model = (!a.model.is_empty() && !claude_model(&a.model)).then(|| a.model.clone());
         match self {
             Brain::Claude => {
                 let mut v: Vec<String> = vec![
@@ -142,10 +158,22 @@ impl Brain {
                 let writes = a.allowed_tools.iter().any(|t| WRITE_TOOLS.iter().any(|w| t == w || t.starts_with(&format!("{w}("))));
                 let sandbox = if writes { inv.cfg.codex.sandbox.clone() } else { "read-only".into() };
                 let mut v: Vec<String> = ["exec", "--json", "--sandbox", &sandbox, "--skip-git-repo-check", "-c", "approval_policy=\"never\""].iter().map(|s| s.to_string()).collect();
-                if !a.model.is_empty() && !claude_model(&a.model) {
-                    v.extend(["-c".to_string(), format!("model={:?}", a.model)]);
+                if let Some(m) = model {
+                    v.extend(["-c".to_string(), format!("model={m:?}")]);
                 }
                 v.push("-".into()); // prompt từ stdin
+                v
+            }
+            Brain::Antigravity => {
+                // Prompt qua stdin (stream-json). Prompt ở cờ -p bị bỏ qua trong chế độ này: chỉ để vào chế độ headless.
+                // Không có --allowedTools: `--mode` (mặc định accept-edits) cho sửa file; lệnh cần duyệt bị bỏ qua (stderr)
+                let mut v: Vec<String> = ["-p", "(prompt qua stdin)", "--input-format", "stream-json", "--output-format", "stream-json", "--mode", &inv.cfg.antigravity.mode]
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect();
+                if let Some(m) = model {
+                    v.extend(["--model".to_string(), m]);
+                }
                 v
             }
         }
@@ -163,7 +191,7 @@ impl Brain {
                 }
                 args.extend(["--mcp-config".to_string(), config.to_string_lossy().into_owned()]);
             }
-            Brain::Codex => {}
+            Brain::Codex | Brain::Antigravity => {}
         }
     }
 
@@ -172,6 +200,7 @@ impl Brain {
         match self {
             Brain::Claude => stream.lines().any(|l| l.contains("\"type\":\"result\"")),
             Brain::Codex => crate::codex_output::has_result(stream),
+            Brain::Antigravity => crate::antigravity_output::has_result(stream),
         }
     }
 
@@ -187,6 +216,15 @@ impl Brain {
                 r
             }
             Brain::Codex => crate::codex_output::parse_stream(stream),
+            Brain::Antigravity => crate::antigravity_output::parse_stream(stream),
+        }
+    }
+
+    /// Công cụ bị từ chối mà chỉ báo ở stderr (Antigravity). Claude, Codex: đã có trong stream.
+    pub fn denied(self, stderr: &str) -> Vec<String> {
+        match self {
+            Brain::Antigravity => crate::antigravity_output::denied(stderr),
+            _ => vec![],
         }
     }
 
@@ -195,14 +233,17 @@ impl Brain {
         match self {
             Brain::Claude => crate::live::describe(line, t, root),
             Brain::Codex => crate::codex_output::describe(line, t, root),
+            Brain::Antigravity => crate::antigravity_output::describe(line, t, root),
         }
     }
 
-    /// Token của 1 tin nhắn (Codex: 1 lượt): (khoá, [vào, ghi cache, đọc cache, ra]).
+    /// Token đến giờ: (khoá, [vào, ghi cache, đọc cache, ra]). Claude: mỗi tin nhắn. Codex: mỗi lượt.
+    /// Antigravity: chỉ có ở dòng `result` cuối (cộng dồn), nên không chặn vượt ngân sách giữa chừng được.
     pub fn usage(self, line: &str) -> Option<(String, [u64; 4])> {
         match self {
             Brain::Claude => crate::live::usage(line),
             Brain::Codex => crate::codex_output::usage(line),
+            Brain::Antigravity => crate::antigravity_output::usage(line),
         }
     }
 
@@ -210,9 +251,11 @@ impl Brain {
         match self {
             Brain::Claude => crate::live::usage_total(stream),
             Brain::Codex => crate::codex_output::usage_total(stream),
+            Brain::Antigravity => crate::antigravity_output::usage_total(stream),
         }
     }
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -267,6 +310,24 @@ mod tests {
         let (i, j, k) = (p.find("Đánh mã").unwrap(), p.find("Bạn là coder.").unwrap(), p.find("/work T-0001").unwrap());
         assert!(i < j && j < k);
         assert_eq!(Brain::Claude.full_prompt(dir.path(), "x".into(), "y"), "x");
+    }
+
+    #[test]
+    fn antigravity_args_and_stdin() {
+        let (cfg, a) = cfg_with("enabled = true\nweekly_tokens = 1\nallowed_tools = [\"Read\"]\nwrite = []\nmodel = \"gemini-3.1-pro-high\"\nbrain = \"antigravity\"\n");
+        let v = Brain::Antigravity.args(&Invocation { cfg: &cfg, agent: &a, profile: Path::new("p.md") });
+        assert_eq!(v[2..8], ["--input-format", "stream-json", "--output-format", "stream-json", "--mode", "accept-edits"]);
+        assert_eq!(v[0], "-p");
+        assert_eq!(&v[v.len() - 2..], ["--model", "gemini-3.1-pro-high"]);
+        assert!(!v.iter().any(|x| x.contains("skip-permissions")), "không bao giờ bỏ qua quyền: {v:?}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let s = Brain::Antigravity.full_prompt(dir.path(), "/work T-0001\n\"x\"".into(), "Bạn là coder.");
+        assert!(s.ends_with('\n') && s.lines().count() == 1, "đúng 1 dòng JSON: {s}");
+        let j: serde_json::Value = serde_json::from_str(s.trim()).unwrap();
+        assert_eq!(j["event"], "user");
+        assert!(j["message"]["content"].as_str().unwrap().ends_with("# Việc cần làm\n\n/work T-0001\n\"x\""), "{j}");
+        assert!(is_limit("RESOURCE_EXHAUSTED: quota") && !is_limit("invalid model selection"));
     }
 
     #[test]

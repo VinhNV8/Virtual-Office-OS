@@ -21,7 +21,8 @@
 //!   reply-silent, reply-overreach  như ask-pm; lượt `/reply` không nhắn gì / ghi file ngoài phạm vi (xem fn reply)
 //!   self-waiting    tự sửa `status: waiting` (sai luật)
 //! Dòng đầu (system/init) có `args` để test kiểm tra tham số.
-//! G12.2: tham số đầu là `exec` thì giả lập `codex exec --json` (cùng kịch bản, trừ các kịch bản phòng dự án).
+//! G12.2: tham số đầu là `exec` thì giả lập `codex exec --json`. G12.3: có `--input-format` thì giả lập `agy -p` stream-json
+//! (prompt trên stdin là dòng JSON, luôn báo 1 lệnh bị bỏ qua ở stderr). Cùng kịch bản, trừ các kịch bản phòng dự án.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -39,14 +40,43 @@ static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// G12.2: chạy như `codex exec --json` (tham số đầu là `exec`)
 static CODEX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// G12.3: chạy như `agy -p --input-format stream-json --output-format stream-json`
+static AGY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn codex() -> bool {
     CODEX.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+fn agy() -> bool {
+    AGY.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Antigravity: 1 bước đã xong
+fn step(n: u32, kind: &str, extra: serde_json::Value) {
+    let mut s = serde_json::json!({"conversation_id":"fake-conv","step_index":n,"state":"DONE","step_type":kind});
+    s.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    emit(serde_json::json!({"event":"step_update","step_update":s}));
+}
+
+/// Antigravity: dòng kết quả cuối (token cộng dồn cả phiên, `input_tokens` đã gồm phần đọc cache)
+fn agy_result(status: &str, text: &str, input: u64, output: u64) {
+    let (cache, thinking) = if input >= 5000 { (5000, 20) } else { (0, 0) };
+    let mut r = serde_json::json!({"conversation_id":"fake-conv","status":status,"duration_seconds":1.2,"num_turns":4,
+        "usage":{"input_tokens":input,"output_tokens":output,"thinking_tokens":thinking,"cache_read_tokens":cache,"total_tokens":input + output + thinking}});
+    r[if status == "SUCCESS" { "response" } else { "error" }] = text.into();
+    emit(serde_json::json!({"event":"result","result":r}));
+}
+
 /// Tin nhắn assistant có `usage` như claude thật (để Runner đếm token trong lúc chạy).
-/// Codex: chỉ có tin văn bản (`agent_message`), token báo ở cuối lượt.
+/// Codex: chỉ có tin văn bản (`agent_message`), token báo ở cuối lượt. Antigravity: bước `agent_response`.
 fn assistant(content: serde_json::Value, out_tokens: u64) {
     let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    if agy() {
+        for c in content.as_array().into_iter().flatten().filter(|c| c["type"] == "text") {
+            step(n, "agent_response", serde_json::json!({"text_delta":c["text"]}));
+        }
+        return;
+    }
     if codex() {
         for c in content.as_array().into_iter().flatten().filter(|c| c["type"] == "text") {
             emit(serde_json::json!({"type":"item.completed","item":{"id":format!("item_{n}"),"type":"agent_message","text":c["text"]}}));
@@ -58,6 +88,13 @@ fn assistant(content: serde_json::Value, out_tokens: u64) {
 }
 
 fn tool(name: &str, input: serde_json::Value) {
+    if agy() {
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let path = input["file_path"].as_str().unwrap_or("");
+        let (tool, params) = if ["Write", "Edit"].contains(&name) { ("write_to_file", serde_json::json!({"TargetFile":path})) } else { ("view_file", serde_json::json!({"AbsolutePath":path})) };
+        step(n, "tool", serde_json::json!({"tool_name":tool,"tool_info":{"name":tool,"parameters":params,"output":"ok"}}));
+        return;
+    }
     if codex() {
         let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let path = input["file_path"].as_str().unwrap_or("");
@@ -80,6 +117,10 @@ fn turn_completed(input: u64, cached: u64, output: u64) {
 }
 
 fn result(text: &str) {
+    if agy() {
+        agy_result("SUCCESS", text, 6010, 180);
+        return;
+    }
     if codex() {
         assistant(serde_json::json!([{"type":"text","text":text}]), 0);
         turn_completed(6010, 5000, 200);
@@ -395,7 +436,17 @@ fn main() {
     }
     let mut prompt = String::new();
     let _ = std::io::stdin().read_to_string(&mut prompt);
-    if args.first().map(String::as_str) == Some("exec") {
+    if args.iter().any(|a| a == "--input-format") {
+        AGY.store(true, std::sync::atomic::Ordering::SeqCst);
+        // stdin: các dòng {"event":"user","message":{"content":"…"}}
+        let content: String = prompt.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).filter_map(|v| v["message"]["content"].as_str().map(String::from)).collect();
+        let tools = ["view_file", "write_to_file", "run_command"];
+        emit(serde_json::json!({"event":"init","conversation_id":"fake-conv","init":{"cwd":std::env::current_dir().unwrap(),"tools":tools,"permission_mode":"request-review"},
+            "args":args,"stdin_is_json":!content.is_empty(),"prompt_len":content.len(),"prompt_head":content.chars().take(200).collect::<String>()}));
+        prompt = content.split_once("\n# Việc cần làm\n").map(|(_, t)| t.to_string()).unwrap_or(content);
+        // Như agy thật: lệnh cần duyệt bị bỏ qua, chỉ báo ở stderr
+        eprintln!("Soft-denied command(date): permission required. Allow with \"command(date)\" in permissions.allow");
+    } else if args.first().map(String::as_str) == Some("exec") {
         CODEX.store(true, std::sync::atomic::Ordering::SeqCst);
         // Như codex thật, thêm `args`, `prompt_len`, `cwd` để test kiểm tra
         emit(serde_json::json!({"type":"thread.started","thread_id":"fake-thread","args":args,"prompt_len":prompt.len(),"prompt_head":prompt.chars().take(200).collect::<String>(),"cwd":std::env::current_dir().unwrap()}));
@@ -470,6 +521,12 @@ fn main() {
             emit(serde_json::json!({"type":"system","subtype":"child","child_pid":child.id(),"pid":std::process::id()}));
             let _ = child.wait(); // treo tới khi bị kill
         }
+        "budget" if agy() => {
+            // Antigravity chỉ báo token ở dòng result: Runner thấy vượt ngân sách lúc đó
+            agy_result("SUCCESS", "Xong nhưng rất tốn.", 2_000_000, 400_000);
+            std::thread::sleep(Duration::from_secs(600));
+        }
+        "ratelimit" if agy() => agy_result("ERROR", "RESOURCE_EXHAUSTED: You have exhausted your quota. Resets at 17:00.", 5, 0),
         "budget" if codex() => {
             // Codex chỉ báo token khi hết lượt: 1 lượt rất tốn rồi treo
             turn_completed(2_000_000, 0, 400_000);

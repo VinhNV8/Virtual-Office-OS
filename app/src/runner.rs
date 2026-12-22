@@ -191,7 +191,7 @@ pub fn counted(r: &crate::model::Run, with_cache_reads: bool) -> u64 {
     r.input_tokens + r.cache_creation_tokens + r.output_tokens + if with_cache_reads { r.cache_read_tokens } else { 0 }
 }
 
-/// Tìm file chạy trong PATH (có đuôi .exe/.cmd trên Windows). Với `claude` còn thử `~/.local/bin` (trình cài native).
+/// Tìm file chạy trong PATH (có đuôi .exe/.cmd trên Windows). Còn thử `~/.local/bin` (claude bản native) và `%LOCALAPPDATA%\agy\bin`.
 pub fn find_bin(name: &str) -> Option<PathBuf> {
     let p = Path::new(name);
     if p.components().count() > 1 || p.is_absolute() {
@@ -201,6 +201,10 @@ pub fn find_bin(name: &str) -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|v| std::env::split_paths(&v).collect()).unwrap_or_default();
     if let Some(h) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
         dirs.push(PathBuf::from(h).join(".local").join("bin"));
+    }
+    // Trình cài Antigravity CLI trên Windows đặt `agy` ở đây (G12.3)
+    if let Some(l) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(l).join("agy").join("bin"));
     }
     dirs.iter().flat_map(|d| exts.iter().map(move |e| d.join(format!("{name}{e}")))).find(|f| f.is_file())
 }
@@ -1256,7 +1260,8 @@ pub fn fix_log_times(root: &Path, before: &Snapshot, changes: &[Changed], starte
 
 pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external: &BTreeSet<String>, peers: &[Peer], now: NaiveDateTime) -> Result<Outcome> {
     let has_result = spec.brain.has_result(&ex.stream);
-    let res = spec.brain.parse_stream(&ex.stream);
+    let mut res = spec.brain.parse_stream(&ex.stream);
+    res.denied_tools.extend(spec.brain.denied(&ex.stderr));
     let exit = match ex.stopped {
         Some(s) => s,
         None if has_result => res.exit,

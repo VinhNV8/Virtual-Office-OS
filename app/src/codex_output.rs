@@ -19,11 +19,8 @@ fn message(v: &Value) -> String {
     m(&v["message"]).or_else(|| m(&v["error"]["message"])).or_else(|| m(&v["error"])).unwrap_or_else(|| v.to_string())
 }
 
-/// Câu lỗi là hết lượt gói / bị giới hạn tốc độ.
-pub fn is_limit(msg: &str) -> bool {
-    let m = msg.to_lowercase();
-    ["usage limit", "rate limit", "rate_limit", "hit your limit", "too many requests", "429", "quota"].iter().any(|k| m.contains(k))
-}
+/// Câu lỗi là hết lượt gói / bị giới hạn tốc độ: [`crate::brain::is_limit`].
+pub use crate::brain::is_limit;
 
 /// Có sự kiện kết thúc lượt (`turn.completed` hoặc `turn.failed`).
 pub fn has_result(stream: &str) -> bool {
