@@ -8,6 +8,7 @@
 
 use crate::config::Config;
 use crate::dispatcher;
+use crate::metrics;
 use crate::model::{LogEntry, RequestStatus, TaskStatus};
 use crate::runner::counted;
 use crate::store::{Office, write_atomic};
@@ -61,7 +62,7 @@ fn fmt_usd(x: f64) -> String {
 }
 
 /// Agent của từng lần chạy. Lần chạy G1 (chỉ có `.log`) thì lấy vai trò đầu tiên ghi mã RUN đó vào Log.
-fn run_agents(o: &Office) -> HashMap<String, String> {
+pub(crate) fn run_agents(o: &Office) -> HashMap<String, String> {
     let mut m: HashMap<String, String> = o.runs.iter().filter(|r| !r.agent.is_empty()).map(|r| (r.id.clone(), r.agent.clone())).collect();
     let mut logs: Vec<&LogEntry> = o.tasks.iter().flat_map(|t| &t.log).chain(o.requests.iter().flat_map(|r| &r.log)).collect();
     logs.sort_by(|a, b| a.ts.cmp(&b.ts));
@@ -210,6 +211,45 @@ fn agents_table(s: &Stats, cfg: &Config, week: Option<&Stats>, out: &mut String)
     }
 }
 
+/// G15 bước A: bảng "Chất lượng theo vai trò", 28 ngày kết thúc ở `to` (DEC-0052).
+fn quality_table(o: &Office, cfg: &Config, to: NaiveDate, out: &mut String) {
+    let (from, to) = metrics::window(to);
+    let _ = writeln!(out, "\n## Chất lượng theo vai trò ({} ngày: {} → {})\n", metrics::WINDOW_DAYS, from.format("%d/%m"), to.format("%d/%m/%Y"));
+    let rows = metrics::role_quality(o, cfg, from, to);
+    if rows.is_empty() {
+        out.push_str("- Chưa có task xong hay lần chạy nào\n");
+        return;
+    }
+    out.push_str("| Vai trò | Task xong | Đạt ngay lần đầu | Trả lại | Token / task xong | Chi phí / task xong (USD) | Lần chạy |\n|---|---|---|---|---|---|---|\n");
+    for (role, q) in &rows {
+        let pass = match q.first_pass_pct() {
+            Some(p) => format!("{}/{} ({p}%){}", q.first_pass, q.done.len(), if q.few_data() { " (ít dữ liệu)" } else { "" }),
+            None => "—".into(),
+        };
+        let ret: Vec<String> = q.returns.iter().map(|(src, (n, ids))| format!("{src} {n} ({})", ids.join(", "))).collect();
+        let mut bad = vec![];
+        for (n, what) in [(q.runs_bad, "lỗi"), (q.runs_reverted, "bị hoàn tác"), (q.runs_denied, "bị từ chối công cụ")] {
+            if n > 0 {
+                bad.push(format!("{n} {what}"));
+            }
+        }
+        let _ = writeln!(
+            out,
+            "| {role} | {} | {pass} | {} | {} | {} | {}{} |",
+            q.done.len(),
+            if ret.is_empty() { "—".into() } else { ret.join("; ") },
+            q.tokens_per_done().map_or("—".into(), fmt_n),
+            q.cost_per_done().map_or("—".into(), fmt_usd),
+            q.runs,
+            if bad.is_empty() { String::new() } else { format!(" ({})", bad.join(", ")) }
+        );
+    }
+    out.push_str(
+        "\n> Đạt ngay lần đầu: task xong mà Log chưa từng có dòng `[reviewer] Trả lại` hay `Test đỏ`. Trả lại: mọi lần trả lại trong khoảng, \
+         kể cả task chưa xong. Token và chi phí: mọi lần chạy của task xong (người làm, Reviewer…). Lần chạy: của chính vai trò, bắt đầu trong khoảng.\n",
+    );
+}
+
 fn runs_line(s: &Stats) -> String {
     let bad: Vec<String> = s.runs_bad.iter().map(|(k, v)| format!("{v} {k}")).collect();
     if bad.is_empty() { format!("{}", s.runs) } else { format!("{} (không ổn: {})", s.runs, bad.join(", ")) }
@@ -331,6 +371,7 @@ pub fn weekly(o: &Office, cfg: &Config, d: NaiveDate, now: NaiveDateTime) -> Str
     projects_section(o, &mut out);
     out.push_str("\n## Token theo vai trò\n");
     agents_table(&s, cfg, Some(&s), &mut out);
+    quality_table(o, cfg, d.min(end), &mut out);
     out.push_str("\n## Bài học trong tuần\n");
     list(&mut out, &s.lessons);
     out

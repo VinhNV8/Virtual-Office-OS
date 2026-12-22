@@ -1,6 +1,6 @@
 # G15 · Tự cải thiện: công ty học từ chính lỗi của mình
 
-> Trạng thái: **CEO đã duyệt** (22/12/2026): G15 theo đề xuất Q1–Q7 (DEC-0052, DEC-0053, DEC-0054). Chưa làm bước nào.
+> Trạng thái: **CEO đã duyệt** (22/12/2026): G15 theo đề xuất Q1–Q7 (DEC-0052, DEC-0053, DEC-0054). **Bước A xong** (22/12/2026, nhánh `g15-a-so-do`, mục 10.3).
 > Nguồn ý tưởng: đề xuất "3 cấp tự cải thiện" (prompt → code → kiến trúc) của CEO, đối chiếu với dữ liệu thật trong `office/` ngày 22/12/2026.
 > Nối tiếp [doi-nhan-su-ai-3-mang.md](doi-nhan-su-ai-3-mang.md) mục 13 (B2.5: hộp đề xuất, giao ban tuần, DEC-0037) và B6 (repo thật, DEC-0049, DEC-0050).
 > Đã ghi: DEC-0052 (G15, thứ tự A → D, nguyên tắc, điều kiện mở bước D), DEC-0053 (luật máy), DEC-0054 (sửa prompt, gợi ý đổi model). PLAN.md mục G15.
@@ -23,7 +23,7 @@
 | Nguyên liệu | Số liệu | Ghi chú |
 |---|---|---|
 | Task | 30 | `projects/*/tasks/*.md` |
-| Lần Reviewer trả lại | 5 | Dòng `[reviewer] Trả lại` trong Log |
+| Lần Reviewer trả lại | 4 | Dòng Log `[reviewer] Trả lại` (T-0001, T-0011, T-0020, T-0028). Đếm thô bằng grep ra 5 vì bắt nhầm 1 dòng trong mục Review |
 | Lần chạy | 80 | `runs/2026-12/*.json`, có `task`, `agent`, `model`, token, `cost_usd_equivalent`, `exit`, `denied_tools`, `reverted` |
 | Bài học | 7 | LES-0001 → LES-0007. Reviewer ghi, agent tự đọc |
 | Đề xuất | 3 | DX-0001 → DX-0003, qua trang `/proposals` |
@@ -38,7 +38,7 @@
 | LES-0007 | Task của designer phải có `outputs/<task>/README.md` | Có, ngay |
 | LES-0003, 0004, 0006 | Cách suy luận, cách đọc số | Không. Giữ là bài học hoặc đưa vào prompt |
 
-**Giới hạn dữ liệu:** 5 lần trả lại trên 30 task là quá ít để thử A/B prompt có ý nghĩa thống kê. Giai đoạn đầu dựa vào luật "dẫn ≥ 2 sự việc thật" cộng CEO quyết. Chưa tối ưu tự động.
+**Giới hạn dữ liệu:** 4 lần trả lại trên 30 task là quá ít để thử A/B prompt có ý nghĩa thống kê. Giai đoạn đầu dựa vào luật "dẫn ≥ 2 sự việc thật" cộng CEO quyết. Chưa tối ưu tự động.
 
 ## 3. Bước 0 · Số đo (Rust, 0 token)
 
@@ -243,7 +243,7 @@ Nghiên cứu về agent tự sửa mình ghi nhận rủi ro agent tối ưu đ
 
 | Bước | Việc | Xong khi |
 |---|---|---|
-| **A** Số đo | `metrics.rs`, bảng trong báo cáo tuần và trang Nhân viên (mục 3) | Báo cáo tuần W52 có bảng, số khớp đếm tay trên `office/` thật (5 lần trả lại, 30 task) |
+| **A** Số đo | `metrics.rs`, bảng trong báo cáo tuần và trang Nhân viên (mục 3) | Báo cáo tuần W52 có bảng, số khớp đếm tay trên `office/` thật (4 lần trả lại, 31 task) |
 | **B** Luật máy | Bước kiểm tra trước Reviewer, `agents/kiem-tra.toml` với K-001 → K-003, luật phòng ban lúc lấy đề xuất, `vo validate` kiểm file luật, 1 dòng trong `pm.md` và `reviewer.md` (mục 4) | Task designer thiếu README bị trả lại bởi `[system] Kiểm tra máy`, không tốn lượt Reviewer |
 | **C** Sửa prompt | `sua_prompt`, `luat_may`, diff trên trang Đề xuất, áp khi Duyệt, đo sau 5 task, nút Hoàn tác, dọn bài học, mục "Bài học còn hiệu lực" (mục 5); gợi ý đổi model (mục 6) | 1 đề xuất `sua_prompt` thật từ giao ban được duyệt, áp đúng, có số đo sau 5 task |
 | **D** Code app | `repos.vo`, vùng cấm, `vo doctor` kiểm `approve = "branch"` (mục 7) | 1 task nhỏ trên `repos.vo` (ví dụ sửa chữ trên web) xong ở nhánh `vo/T-…`, CEO merge tay |
@@ -273,6 +273,14 @@ Nghiên cứu về agent tự sửa mình ghi nhận rủi ro agent tối ưu đ
 - `ops`: Duyệt `sua_prompt` → file đổi đúng 1 chỗ, có 1 commit; Hoàn tác → file về như cũ; sửa `model` không động vào comment hay bảng khác trong `vo.toml`.
 - `repo`: nhánh chạm `app/src/guard.rs` → `blocked`, không qua Reviewer; `repos.vo` với `approve = "merge"` → `vo doctor` lỗi.
 - Toàn bộ `cargo test` xanh. `vo validate` trên `office/` thật: 0 lỗi.
+
+### 10.3 Kết quả bước A (22/12/2026)
+
+- `app/src/metrics.rs`: `role_quality(o, cfg, from, to)` trả danh sách `(vai trò, RoleQuality)` theo `ROLE_ORDER`; `return_source` nhận `[reviewer] Trả lại…` (nguồn "Reviewer") và `[dispatcher] Test đỏ…` (nguồn "Test đỏ"); `window(to)` = 28 ngày. `Run` thêm `reverted`, `denied_tools` (đã có trong RUN json từ trước, nay mới đọc).
+- Báo cáo tuần có mục `## Chất lượng theo vai trò (28 ngày: …)` sau "Token theo vai trò". Trang Nhân viên có ô "Đạt ngay lần đầu (28 ngày)": `x/y`, dòng phụ `%` · token / việc xong · ít dữ liệu.
+- Lần chạy G1 chỉ có `.log` (không có `task`) không cộng vào token / task xong; vai trò của lần chạy đó vẫn ghép qua Log như báo cáo cũ.
+- Đối chiếu trên bản sao `office/` thật (báo cáo W52, 25/11 → 22/12): 31 task, số task xong theo vai trò khớp đếm tay (analyst 8, coder 7, writer 12, cto/designer/product/tester 1), 4 lần trả lại khớp (T-0001 writer, T-0011 coder, T-0020 analyst, T-0028 designer). Đạt ngay lần đầu: coder 6/7, writer 11/12, analyst 7/8, designer 0/1.
+- Test: `tests/metrics.rs` (3), `tests/web.rs` thêm 1, 2 unit test trong `metrics.rs`. Toàn bộ `cargo test` xanh, `clippy` không cảnh báo.
 
 ## 11. Chi phí (ước tính, cần đo)
 

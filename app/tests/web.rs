@@ -65,6 +65,25 @@ async fn every_page_renders_real_data() {
 }
 
 #[tokio::test]
+async fn agent_page_shows_first_pass_quality() {
+    // G15 bước A: ô "Đạt ngay lần đầu (28 ngày)". Cửa sổ tính theo giờ máy, nên task xong ghi giờ hiện tại.
+    let (_t, s) = setup();
+    let root = s.0.root.clone();
+    let p = "projects/P-001-gioi-thieu-cong-ty/tasks";
+    let t1 = fs::read_to_string(root.join(p).join("T-0001.md")).unwrap();
+    let now = vo::runner::now().format("%Y-%m-%d %H:%M");
+    let head = t1.split("\n## Log\n").next().unwrap().replacen("id: T-0001", "id: T-0002", 1).replacen("owner: marketing", "owner: engineering", 1);
+    fs::write(root.join(p).join("T-0002.md"), format!("{head}\n## Log\n- {now} [reviewer] Duyệt: đạt 5/5. Chuyển done\n")).unwrap();
+    let (st, body) = get(&s, "/agents?name=engineering").await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(body.contains("Đạt ngay lần đầu (28 ngày)"), "{body}");
+    assert!(body.contains("<b>1/1</b>"), "1 task xong, chưa bị trả lại");
+    assert!(body.contains("100% · ") && body.contains("ít dữ liệu"), "dòng phụ: %, ít dữ liệu");
+    let (_, pm) = get(&s, "/agents?name=pm").await;
+    assert!(pm.contains("Chưa có việc xong trong 28 ngày"), "vai trò chưa có việc xong");
+}
+
+#[tokio::test]
 async fn run_log_matched_to_task_and_agent() {
     let (_t, s) = setup();
     let (_, body) = get(&s, "/runs").await;
