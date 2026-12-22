@@ -1047,3 +1047,73 @@ fn standup_off_when_room_off_or_time_empty() {
     w(&root2, "vo.toml", &(read(&root2, "vo.toml") + "standup_at = \"\"\n"));
     assert_eq!(vo::standup::due(&Office::load(&root2), at(d, "12:00")), Vec::<String>::new(), "standup_at rỗng");
 }
+
+// ---------- Sửa sau lần chạy thật 22/12 ----------
+
+#[test]
+fn message_to_ceo_keeps_thread_open_after_task_is_done() {
+    let (_t, root) = setup("ok", true);
+    let me = Poster::agent("marketing", "T-0002", RUN);
+    let th = post(&root, &me, hoi("pm")).unwrap();
+    let pm = Poster::agent("pm", "", "RUN-20261221-153100");
+    post(&root, &pm, json!({"thread":th,"to":["T-0002","ceo"],"kind":"tra_loi","text":"Giọng văn là quyết định của CEO. Tạm viết theo brand.md."})).unwrap();
+    let t = threads(&root).into_iter().find(|t| t.id == th).unwrap();
+    assert_eq!((t.waiting_on.clone(), t.closed), (vec!["ceo".to_string()], false), "tin gửi @ceo chưa đọc = chờ CEO");
+    // Task xong: chủ đề vẫn mở cho CEO, chỉ còn chờ CEO
+    w(&root, &format!("{P2}/tasks/T-0002.md"), &task("T-0002", "P-002", "done", "ok"));
+    let t = threads(&root).into_iter().find(|t| t.id == th).unwrap();
+    assert_eq!((t.waiting_on.clone(), t.closed), (vec!["ceo".to_string()], false));
+    assert!(room::blocking(&threads(&root), "T-0002").is_empty());
+    let o = Office::load(&root);
+    let cfg = o.config.clone().unwrap();
+    assert!(vo::dispatcher::queue(&o, &cfg, now(), &[]).iter().all(|i| i.target != th), "không xếp lượt trả lời cho chủ đề chỉ chờ CEO");
+    // CEO nhắn: chủ đề đóng
+    let ceo = Poster::ceo(now() + chrono::Duration::seconds(5));
+    let m = room::check_post(&o, &RoomCfg::default(), &ceo, &input(json!({"thread":th,"to":["all"],"kind":"thong_bao","text":"OK, giữ giọng này."})), now() + chrono::Duration::seconds(5)).unwrap();
+    room::append(&root, &ceo.journal(now()), &m).unwrap();
+    let t = threads(&root).into_iter().find(|t| t.id == th).unwrap();
+    assert_eq!((t.waiting_on.clone(), t.closed), (Vec::<String>::new(), true));
+    // Không gửi @ceo: task xong là đóng như trước
+    let th2 = post(&root, &Poster::agent("marketing", "T-0004", RUN), json!({"title":"Hỏi","to":["pm"],"kind":"hoi","text":"?","seen":["inbox/REQ-0002.md"],"fallback":"x"})).unwrap();
+    w(&root, &format!("{P2}/tasks/T-0004.md"), &task("T-0004", "P-002", "done", "ok"));
+    assert!(threads(&root).into_iter().find(|t| t.id == th2).unwrap().closed);
+    assert_eq!(errors(&root), Vec::<String>::new());
+}
+
+#[test]
+fn agent_log_times_are_clamped_to_the_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let rel = "projects/P-1/tasks/T-0001.md";
+    let old = "---\nid: T-0001\n---\n## Log\n- 2026-12-01 09:00 [pm] Tạo task\n- 2026-12-22 10:15 [ceo] Dòng cũ giờ lạ vẫn giữ\n";
+    w(root, rel, old);
+    let before = vo::guard::Snapshot::take(root);
+    let added = "- 2026-12-22 10:13 [writer] Bắt đầu (RUN-20261222-101202)\n- 2026-12-22 09:00 [writer] Giờ quá sớm\n- 2026-12-22 10:12 [writer] Đúng giờ\n- 2026-12-22 10:15 [ceo] Dòng cũ giờ lạ vẫn giữ\nVăn bản - 2026-12-22 23:59 không phải Log\n";
+    w(root, rel, &format!("{old}{added}"));
+    let ch = [vo::guard::Changed { path: rel.into(), kind: vo::guard::Kind::Modified }];
+    let started = NaiveDateTime::parse_from_str("2026-12-22 10:12:02", "%Y-%m-%d %H:%M:%S").unwrap();
+    let end = NaiveDateTime::parse_from_str("2026-12-22 10:12:14", "%Y-%m-%d %H:%M:%S").unwrap();
+    // Dòng "10:15 [ceo]" thứ 2 là dòng mới (file cũ chỉ có 1): cũng bị kéo về
+    assert_eq!(vo::runner::fix_log_times(root, &before, &ch, started, end).unwrap(), 3);
+    let got = read(root, rel);
+    assert_eq!(
+        got,
+        format!("{old}- 2026-12-22 10:12 [writer] Bắt đầu (RUN-20261222-101202)\n- 2026-12-22 10:12 [writer] Giờ quá sớm\n- 2026-12-22 10:12 [writer] Đúng giờ\n- 2026-12-22 10:12 [ceo] Dòng cũ giờ lạ vẫn giữ\nVăn bản - 2026-12-22 23:59 không phải Log\n")
+    );
+    // Chạy lại: không còn gì để sửa
+    assert_eq!(vo::runner::fix_log_times(root, &vo::guard::Snapshot::take(root), &ch, started, end).unwrap(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn standup_skips_a_project_planned_today() {
+    let (_t, root) = setup("ok", true);
+    let today = vo::runner::now().date();
+    let p4 = "projects/P-004-moi";
+    w(&root, "inbox/REQ-0004.md", "---\nid: REQ-0004\ntitle: Yêu cầu REQ-0004\nstatus: approved\npriority: medium\nneeds_plan_approval: false\ncreated: 2026-12-03\ndeadline: \"\"\nproject: P-004\n---\n## Kết quả mong muốn\nx\n");
+    w(&root, &format!("{p4}/project.md"), &project("P-004", "REQ-0004").replace("2026-12-03 09:30", &format!("{today} 09:30")));
+    w(&root, &format!("{p4}/tasks/T-0010.md"), &task("T-0010", "P-004", "todo", "ok"));
+    let o = Office::load(&root);
+    let due = vo::standup::due(&o, at(today, "10:00"));
+    assert!(due.contains(&"P-002".to_string()) && !due.contains(&"P-004".to_string()), "{due:?}");
+    assert!(vo::standup::due(&o, at(today + chrono::Duration::days(1), "10:00")).contains(&"P-004".to_string()), "hôm sau thì có");
+}

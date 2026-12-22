@@ -1181,6 +1181,52 @@ pub fn changes_of(root: &Path, spec: &Spec, stream: &str, diff: Vec<Changed>, ex
 /// Kiểm tra, hoàn tác nếu sai, cập nhật trạng thái theo kết quả, ghi `RUN-*.json`.
 /// `external`: file CEO sửa qua web trong lúc chạy (không tính là của agent).
 /// `peers`: các lần chạy khác diễn ra cùng lúc ([`changes_of`]).
+/// Agent đôi khi ghi giờ Log sai: đoán giờ thay vì chép kết quả `date` (gặp thật 22/12/2026: `date` trả 10:12, agent
+/// ghi 10:13, đứng trước dòng 10:12 của Dispatcher). Dòng Log agent **mới thêm** trong lần chạy (không có trong file
+/// trước khi chạy) mà ghi giờ sau lúc kết thúc thì kéo về lúc kết thúc, trước lúc bắt đầu thì kéo về lúc bắt đầu.
+/// Trả số dòng đã sửa.
+pub fn fix_log_times(root: &Path, before: &Snapshot, changes: &[Changed], started: NaiveDateTime, now: NaiveDateTime) -> Result<usize> {
+    let minute = |t: NaiveDateTime| NaiveDateTime::parse_from_str(&ts(t), "%Y-%m-%d %H:%M").unwrap_or(t);
+    let (lo, hi) = (minute(started), minute(now));
+    let mut fixed = 0;
+    for c in changes.iter().filter(|c| c.path.ends_with(".md")) {
+        let p = root.join(&c.path);
+        let Ok(text) = fs::read_to_string(&p) else { continue };
+        let old = before.0.get(&c.path).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+        let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for l in old.lines() {
+            *seen.entry(l.trim_end()).or_default() += 1;
+        }
+        let mut n = 0;
+        let out: Vec<String> = text
+            .split_inclusive('\n')
+            .map(|raw| {
+                let l = raw.trim_end_matches(['\n', '\r']);
+                // Dòng có trong file cũ (đếm cả số lần) là của người khác: giữ nguyên
+                if let Some(k) = seen.get_mut(l.trim_end()).filter(|k| **k > 0) {
+                    *k -= 1;
+                    return raw.to_string();
+                }
+                let Some(t) = l.strip_prefix("- ").and_then(|r| r.get(..16)).and_then(|s| NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").ok()) else { return raw.to_string() };
+                if !l[18..].trim_start().starts_with('[') {
+                    return raw.to_string();
+                }
+                let good = t.clamp(lo, hi);
+                if good == t {
+                    return raw.to_string();
+                }
+                n += 1;
+                format!("- {}{}", ts(good), &raw[18..])
+            })
+            .collect();
+        if n > 0 {
+            crate::store::write_atomic(&p, out.concat().as_bytes())?;
+            fixed += n;
+        }
+    }
+    Ok(fixed)
+}
+
 pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external: &BTreeSet<String>, peers: &[Peer], now: NaiveDateTime) -> Result<Outcome> {
     let has_result = ex.stream.lines().any(|l| l.contains("\"type\":\"result\""));
     let res = with_partial_usage(parse_stream(&ex.stream), &ex.stream, has_result);
@@ -1245,6 +1291,7 @@ pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external
         }));
         out.violations = viol;
     } else {
+        fix_log_times(root, before, &changes, spec.started, now)?;
         let cur = fs::read(root.join(&spec.target_path)).ok().and_then(|b| field(&b, "status")).unwrap_or_default();
         // `/work` kết thúc ổn, task vẫn `doing`, và còn câu hỏi của task này chưa ai trả lời → `waiting` (spec mục 8.1)
         let asked: Option<String> = (spec.cmd == Cmd::Work && cur == "doing" && exit == RunExit::Ok)

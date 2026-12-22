@@ -40,7 +40,16 @@ pub fn due(o: &Office, now: NaiveDateTime) -> Vec<String> {
     if now.time() < t {
         return vec![];
     }
-    o.projects.iter().filter(|p| p.status == ProjectStatus::Active && !sent_today(o, &p.id, now)).map(|p| p.id.clone()).collect()
+    o.projects.iter().filter(|p| p.status == ProjectStatus::Active && !new_today(o, p, now) && !sent_today(o, &p.id, now)).map(|p| p.id.clone()).collect()
+}
+
+/// Dự án mới lập hôm nay: chưa có "hôm qua" để báo, bỏ họp đứng hôm nay (gặp thật 22/12/2026: tin họp đứng gửi
+/// ngay sau khi PM lập kế hoạch, gần như trống). Ngày lập = ngày sớm nhất trong Log của `project.md`, không có Log
+/// thì ngày `created` sớm nhất của các task.
+fn new_today(o: &Office, p: &crate::model::Project, now: NaiveDateTime) -> bool {
+    let day = |s: &str| s.get(..10).unwrap_or("").to_string();
+    let first = p.log.iter().map(|e| day(&e.ts)).filter(|d| !d.is_empty()).min().or_else(|| o.tasks.iter().filter(|t| t.project == p.id).map(|t| day(&t.created)).filter(|d| !d.is_empty()).min());
+    first.is_some_and(|d| d == now.format("%Y-%m-%d").to_string())
 }
 
 /// "từ 15:30", "từ 15:30 hôm qua", "từ 18/12 15:30".

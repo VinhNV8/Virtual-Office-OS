@@ -595,3 +595,20 @@ Họp đứng 23/12 · P-002
 - "Viết bù": mở máy sau giờ họp thì gửi ngay. Không gửi bù cho ngày đã qua: họp đứng của hôm qua đã cũ, báo cáo ngày đã có số liệu đó.
 - "Hôm qua" = các lần chạy **bắt đầu** trong ngày hôm qua của task trong dự án. Trạng thái sau mũi tên là trạng thái hiện tại của task.
 - Office thật lúc làm G9.6 không có dự án `active` (P-001 đến P-005 đã xong), nên `vo standup` in "Không có dự án nào đang chạy".
+
+## 25. Chạy thật lần đầu và 3 chỗ sửa (22/12/2026)
+
+REQ-0006 ("Thử phòng dự án: 2 bài ngắn nối nhau", Claude thật, khoảng 3 phút, 7 lần chạy, khoảng 32 nghìn token mới):
+- PM lập P-006: T-0018 (bài A) và T-0019 (bài B, phụ thuộc T-0018).
+- Writer hỏi @pm về giọng văn, task chuyển `waiting`.
+- PM trả lời ở lượt `/reply`: giọng văn là quyết định của CEO, tạm viết theo `brand.md`, gửi T-0018 và @ceo. Task về `todo`.
+- Writer viết bài A, ghi giọng văn và thuật ngữ vào Bàn giao. Bài B dùng Bàn giao đó, không cần hỏi thêm. Reviewer duyệt cả 2 bài.
+- CEO không bấm gì. Office hợp lệ, mọi thay đổi đã commit.
+
+| Thấy khi chạy thật | Sửa |
+|---|---|
+| Chủ đề đóng khi task xong, dù PM vừa nhờ CEO chốt: CEO mất ô nhắn | `room::threads`: tin gửi `@ceo` (mọi loại, cả tin của hệ thống) mà CEO chưa nhắn gì sau đó thì chủ đề **chờ CEO** (huy hiệu đỏ). Task xong thì chủ đề chưa đóng, chỉ còn chờ CEO. Dispatcher không xếp lượt cho chủ đề chỉ chờ CEO. CEO nhắn bất kỳ tin nào, hoặc có `quyet_dinh`, thì chủ đề đóng |
+| Họp đứng gửi ngay khi PM vừa lập dự án, gần như trống | `standup::due` bỏ dự án lập hôm nay (ngày sớm nhất trong Log `project.md`, không có thì ngày `created` sớm nhất của task) |
+| Writer ghi Log "10:13" (lệnh `date` trả 10:12), đứng trước dòng 10:12 của Dispatcher | `runner::fix_log_times` (trong `finalize`, lần chạy không vi phạm): dòng Log agent **mới thêm** mà giờ ngoài khoảng chạy thì kéo về giờ bắt đầu hoặc giờ kết thúc. Dòng đã có từ trước giữ nguyên |
+
+Test: `tests/room.rs` thêm 3 test (chủ đề mở cho CEO sau khi task xong; giờ Log; họp đứng bỏ dự án mới lập).

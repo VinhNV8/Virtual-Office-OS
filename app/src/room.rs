@@ -228,8 +228,22 @@ pub fn threads(o: &Office) -> Vec<Thread> {
                 t.pending.push((asker, who.clone(), m.ts.clone()));
             }
         }
+        // Tin gửi @ceo (trả lời, thông báo, cả tin của hệ thống) mà CEO chưa nhắn gì sau đó: chờ CEO đọc và chốt.
+        // Gặp thật 22/12/2026: PM trả lời "giọng văn là quyết định của CEO" cho T-0018 và @ceo; task xong làm chủ đề
+        // đóng, CEO không còn ô nhắn.
+        let last_ceo = ms.iter().rposition(|m| m.from == "ceo");
+        let to_ceo = ms.iter().enumerate().any(|(k, m)| m.from != "ceo" && m.to.iter().any(|w| w == "ceo") && last_ceo.is_none_or(|c| k > c));
+        if to_ceo && !t.waiting_on.iter().any(|w| w == "ceo") {
+            t.waiting_on.push("ceo".into());
+        }
         if o.tasks.iter().any(|x| x.id == t.task && matches!(x.status, TaskStatus::Done | TaskStatus::Cancelled)) {
-            t.closed = true;
+            if to_ceo && !t.closed {
+                // Task xong: hết chờ đồng nghiệp, chỉ còn chờ CEO. CEO nhắn (hoặc quyết định) thì chủ đề đóng
+                t.waiting_on.retain(|w| w == "ceo");
+                t.pending.retain(|(_, w, _)| w == "ceo");
+            } else {
+                t.closed = true;
+            }
         }
     }
     out
