@@ -1280,6 +1280,9 @@ pub struct AgentDetail {
     pub owned: usize,
     pub returned: usize,
     pub runs_count: usize,
+    /// G15 bước A: "2/3" task xong đạt ngay lần đầu trong 28 ngày, kèm dòng phụ (%, token / task xong)
+    pub quality: String,
+    pub quality_note: String,
     pub avg_tok: String,
     pub avg_dur: String,
     pub runs: Vec<RunItem>,
@@ -1301,8 +1304,16 @@ pub fn agents(s: &AppState, name: Option<&str>) -> R {
     let pick = name.filter(|n| c.agents.iter().any(|a| a == n)).or(c.agents.first().map(String::as_str)).map(String::from);
     let cfg = s.config();
     let (limits, now) = (s.limits(), crate::runner::now());
+    let quality = match (&cfg, &pick) {
+        (Some(cfg), Some(_)) => {
+            let (from, to) = crate::metrics::window(now.date());
+            crate::metrics::role_quality(&crate::store::Office::load(&s.0.root), cfg, from, to)
+        }
+        _ => vec![],
+    };
     let cur = pick.as_deref().map(|name| {
         let ac = cfg.as_ref().and_then(|c| c.agents.get(name));
+        let q = quality.iter().find(|(r, _)| r == name).map(|(_, q)| q);
         let owned: Vec<&TaskRow> = c.tasks.iter().filter(|t| t.owner == name).collect();
         let runs: Vec<&RunRow> = c.runs_all.iter().filter(|r| r.agent == name).collect();
         let week = c.week_start();
@@ -1337,6 +1348,8 @@ pub fn agents(s: &AppState, name: Option<&str>) -> R {
             owned: owned.len(),
             returned: owned.iter().filter(|t| t.attempts > 0).count(),
             runs_count: runs.len(),
+            quality: q.filter(|q| !q.done.is_empty()).map_or("—".into(), |q| format!("{}/{}", q.first_pass, q.done.len())),
+            quality_note: quality_note(q),
             avg_tok: if n > 0 { fmt::tok(runs.iter().map(|r| r.fresh_tokens()).sum::<i64>() / n) } else { "—".into() },
             avg_dur: if n > 0 { fmt::dur(runs.iter().map(|r| r.duration_ms).sum::<i64>() / n) } else { "—".into() },
             runs: run_items(&c, runs.into_iter().take(10)),
@@ -1347,6 +1360,19 @@ pub fn agents(s: &AppState, name: Option<&str>) -> R {
     });
     let list = c.agents.iter().map(|a| AgentLine { selected: pick.as_deref() == Some(a.as_str()), ..agent_line(&c, a) }).collect();
     Ok(AgentsPage { list, cur, nav: c.nav("agents") }.render())
+}
+
+/// Dòng phụ của ô "Đạt ngay lần đầu": "67% · 41K token / việc xong · ít dữ liệu".
+fn quality_note(q: Option<&crate::metrics::RoleQuality>) -> String {
+    let Some(q) = q.filter(|q| !q.done.is_empty()) else { return format!("Chưa có việc xong trong {} ngày", crate::metrics::WINDOW_DAYS) };
+    let mut v = vec![format!("{}%", q.first_pass_pct().unwrap_or(0))];
+    if let Some(t) = q.tokens_per_done() {
+        v.push(format!("{} token / việc xong", fmt::tok(t as i64)));
+    }
+    if q.few_data() {
+        v.push("ít dữ liệu".into());
+    }
+    v.join(" · ")
 }
 
 /// "Claude", "Codex · hết lượt gói tới 14:30"

@@ -336,6 +336,8 @@ impl Office {
             reply_for: String::new(),
             brain: String::new(),
             test: None,
+            reverted: vec![],
+            denied_tools: vec![],
             path: rel,
         });
     }

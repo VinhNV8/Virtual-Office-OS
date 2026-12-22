@@ -16,6 +16,7 @@ pub mod index;
 pub mod live;
 pub mod lock;
 pub mod mcp;
+pub mod metrics;
 pub mod model;
 pub mod office_view;
 pub mod ops;

@@ -216,6 +216,12 @@ pub struct Run {
     /// B6: lệnh test Rust chạy sau lần `/work` của task có `repo`. Không có = không chạy test
     #[serde(default)]
     pub test: Option<TestRecord>,
+    /// File guard hoàn tác vì ghi ngoài phạm vi (tương đối từ office/). G15: đếm vào "Lần chạy lỗi"
+    #[serde(default)]
+    pub reverted: Vec<String>,
+    /// Công cụ bị từ chối trong lần chạy (vd `Bash`). G15: đếm vào "Lần chạy lỗi"
+    #[serde(default)]
+    pub denied_tools: Vec<String>,
     #[serde(skip)]
     pub path: String,
 }

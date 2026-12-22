@@ -696,7 +696,7 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 **Nguyên tắc:** người chấm (`reviewer.md`), luật chơi (`de-xuat.md`, `kiem-tra.toml`, `CLAUDE.md`, `AGENTS.md`, `vo.toml`) và số đo (`metrics.rs`) không bao giờ do agent sửa. Mọi thay đổi đi qua hộp Đề xuất, CEO duyệt, là 1 commit hoàn tác được.
 
 **Còn lại:**
-- [ ] A · Số đo: `metrics.rs` (`role_quality`), bảng "Chất lượng theo vai trò" trong báo cáo tuần và trang Nhân viên. Xong khi số khớp đếm tay trên `office/` thật
+- [x] A · Số đo (22/12/2026, nhánh `g15-a-so-do`): `metrics.rs` (`role_quality`), bảng "Chất lượng theo vai trò (28 ngày)" trong báo cáo tuần, ô "Đạt ngay lần đầu" trên trang Nhân viên. Khớp đếm tay trên bản sao `office/` thật (31 task, 4 lần trả lại). Kết quả: spec mục 10.3
 - [ ] B · Luật máy: chạy `agents/kiem-tra.toml` (K-001 → K-003) khi task sang `review`, trượt thì trả lại như test đỏ B6. Kiểm `Phòng ban` lúc lấy đề xuất. `vo validate` kiểm file luật
 - [ ] C · Sửa prompt: đề xuất `sua_prompt`, `luat_may` (không tự duyệt), diff trên trang Đề xuất, đo sau 5 task, nút Hoàn tác, dọn bài học, mục "Bài học còn hiệu lực". Gợi ý đổi model rẻ hơn
 - [ ] D · Code app (khi B6 có ≥ 5 task repo xong và đã thử PR thật): `[repos.vo]` chỉ `approve = "branch"`, vùng cấm `protected`
