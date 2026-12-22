@@ -8,6 +8,7 @@
 //!   leave       kết thúc ok nhưng không đổi trạng thái
 //!   hang        sinh 1 tiến trình con rồi treo (test Dừng / timeout, kill cả cây)
 //!   ratelimit   trả kết quả bị giới hạn gói (429)
+//!   network     trả kết quả mất mạng như lần chạy thật (ENOTFOUND, `api_error = connection_failed`); Codex: lỗi gửi request
 //!   crash       in 1 dòng rồi thoát mã 1, không có dòng result
 //!   intrude T-x làm như ok nhưng ghi thêm vào thư mục output của task T-x
 //!   slow ...    chờ 1,5 giây rồi chạy kịch bản phía sau (mặc định ok)
@@ -488,6 +489,15 @@ fn main() {
         "ratelimit" => emit(serde_json::json!({
             "type":"result","subtype":"success","is_error":true,"api_error_status":429,"num_turns":1,"duration_ms":300,
             "result":"You've hit your limit · resets 5pm","session_id":"fake","total_cost_usd":0,"usage":{"input_tokens":3,"output_tokens":1}
+        })),
+        "network" if codex() => {
+            let m = "stream error: error sending request for url (https://api.openai.com/v1/responses)";
+            emit(serde_json::json!({"type":"error","message":m}));
+            emit(serde_json::json!({"type":"turn.failed","error":{"message":m}}));
+        }
+        "network" => emit(serde_json::json!({
+            "type":"result","subtype":"success","is_error":true,"api_error_status":null,"api_error":"connection_failed","num_turns":3,"duration_ms":300,
+            "result":"API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)","session_id":"fake","total_cost_usd":0,"usage":{"input_tokens":3,"output_tokens":1}
         })),
         "crash" => {
             eprintln!("fake-claude: lỗi giả lập");

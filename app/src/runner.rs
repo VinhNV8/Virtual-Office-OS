@@ -441,7 +441,7 @@ pub fn check(o: &Office, cfg: &Config, target: &str, now: NaiveDateTime, busy: &
         if th.closed {
             bail!("{target} đã đóng (có quyết định, hoặc task đã xong).");
         }
-        let (who, asker) = reply_due(o, cfg, th)?;
+        let (who, asker) = reply_due(o, cfg, th, now)?;
         let t = o.tasks.iter().find(|t| t.id == asker).with_context(|| format!("không tìm thấy task {asker} của người hỏi"))?;
         let agent = if who == "pm" {
             "pm".to_string()
@@ -583,7 +583,7 @@ pub fn check(o: &Office, cfg: &Config, target: &str, now: NaiveDateTime, busy: &
 /// Người cần trả lời tiếp trong chủ đề `th` (theo thứ tự được hỏi) và task của người hỏi (tính ngân sách).
 /// Bỏ qua: `@ceo` (CEO tự trả lời trên web); người đã trả lời đủ `replies_per_agent` lần; người đã có 1 lượt
 /// trả lời sau câu hỏi mà không ra kết quả (trừ khi bị giới hạn gói hoặc app tắt giữa chừng): chờ CEO.
-pub fn reply_due(o: &Office, cfg: &Config, th: &crate::room::Thread) -> Result<(String, String)> {
+pub fn reply_due(o: &Office, cfg: &Config, th: &crate::room::Thread, now: NaiveDateTime) -> Result<(String, String)> {
     let mut why = vec![];
     if th.agent_messages >= cfg.room.messages_per_thread as usize {
         bail!("{} đã đủ {} tin của nhân viên: chờ CEO chốt.", th.id, cfg.room.messages_per_thread);
@@ -597,14 +597,24 @@ pub fn reply_due(o: &Office, cfg: &Config, th: &crate::room::Thread) -> Result<(
             why.push(format!("@{who} đã trả lời {n} lần (tối đa {}): chờ CEO chốt", cfg.room.replies_per_agent));
             continue;
         }
-        let tried = o
-            .runs
+        let mine: Vec<&crate::model::Run> = o.runs.iter().filter(|r| r.thread == th.id && &r.reply_for == who && r.started.as_str() >= at.as_str()).collect();
+        // Lỗi tạm thời (G11 1.5): chưa quá số lần thì không tính là "đã thử", nhưng chờ backoff
+        let k = mine.iter().filter(|r| r.exit == RunExit::Transient.as_str()).count() as u32;
+        let retry = k > 0 && k <= cfg.dispatcher.transient_retries;
+        let tried = mine
             .iter()
-            .filter(|r| r.thread == th.id && &r.reply_for == who && r.started.as_str() >= at.as_str())
-            .rfind(|r| r.exit != RunExit::RateLimited.as_str() && !r.summary.contains(RECOVER_LOG));
+            .rfind(|r| r.exit != RunExit::RateLimited.as_str() && !r.summary.contains(RECOVER_LOG) && !(retry && r.exit == RunExit::Transient.as_str()));
         if let Some(r) = tried {
             why.push(format!("lượt trả lời của @{who} ({}) kết thúc `{}` mà chưa có câu trả lời: chờ CEO", r.id, r.exit));
             continue;
+        }
+        if retry && let Some(r) = mine.iter().rfind(|r| r.exit == RunExit::Transient.as_str()) {
+            let ended = NaiveDateTime::parse_from_str(&r.ended, "%Y-%m-%dT%H:%M:%S").unwrap_or(now);
+            let at = ended + CDuration::minutes(transient_backoff(cfg, k) as i64);
+            if now < at {
+                why.push(format!("{TRANSIENT_LOG} (mạng/API) ở lượt trả lời của @{who}: tự chạy lại lúc {} (lần {k}/{})", at.format("%H:%M"), cfg.dispatcher.transient_retries));
+                continue;
+            }
         }
         let asker = if asker.starts_with("T-") { asker.clone() } else { th.task.clone() };
         return Ok((who.clone(), asker));
@@ -972,6 +982,25 @@ pub const RATE_LIMIT_LOG: &str = "Hết lượt gói";
 /// Dòng Log khi task đang chờ đã có trả lời. Dispatcher thấy dòng này thì vẫn tự giao (không coi là "không tiến triển").
 pub const REPLIED_LOG: &str = "Đồng nghiệp đã trả lời";
 
+/// Dòng Log khi lần chạy gặp lỗi tạm thời (mạng/API, G11 1.5). Dispatcher đếm các dòng này để tự chạy lại có giới hạn.
+pub const TRANSIENT_LOG: &str = "Lỗi tạm thời";
+
+/// Dấu hiệu lỗi mạng/API thoáng qua trong `summary` hoặc `stderr` (không phân biệt hoa thường).
+const TRANSIENT_PATTERNS: &[&str] =
+    &["enotfound", "eai_again", "econnreset", "econnrefused", "etimedout", "can't reach the api server", "connection_failed", "overloaded", "error sending request"];
+
+/// Lỗi mạng/API thoáng qua, nên tự chạy lại ([`TRANSIENT_PATTERNS`]).
+pub fn is_transient(text: &str) -> bool {
+    let t = text.to_lowercase();
+    TRANSIENT_PATTERNS.iter().any(|p| t.contains(p))
+}
+
+/// Phút chờ trước lần chạy lại thứ `k` (từ 1). Danh sách cấu hình ngắn hơn thì dùng phần tử cuối; rỗng thì 1 phút.
+pub fn transient_backoff(cfg: &Config, k: u32) -> u64 {
+    let b = &cfg.dispatcher.transient_backoff_minutes;
+    b.get((k.max(1) - 1) as usize).or(b.last()).copied().unwrap_or(1)
+}
+
 /// Kết thúc lượt `/reply` (spec mục 8.3). Trả câu báo kết quả. Không đổi trạng thái task: việc đưa task chờ về
 /// `todo` do [`release_waiting`] làm ở cuối [`finalize`].
 fn reply_done(root: &Path, spec: &Spec, exit: RunExit, summary: &str, now: NaiveDateTime, files: &mut Vec<String>) -> Result<String> {
@@ -987,6 +1016,15 @@ fn reply_done(root: &Path, spec: &Spec, exit: RunExit, summary: &str, now: Naive
         files.extend(apply_spawn(root, spec, now)?);
         set_status(root, &spec.target_path, &[], &log(&format!("{who} đã nhắn {posted} tin trong {}", spec.target)))?;
         return Ok(format!("{who} đã trả lời {}.", spec.target));
+    }
+    // Lỗi tạm thời (G11 1.5): chưa quá số lần thì để Dispatcher tự chạy lại ([`reply_due`]), quá rồi thì báo CEO như dưới
+    if exit == RunExit::Transient {
+        let max = o.config.as_ref().map(|c| c.dispatcher.transient_retries).unwrap_or(0);
+        let k = 1 + o.runs.iter().filter(|r| r.thread == spec.target && r.reply_for == spec.reply_for && r.exit == RunExit::Transient.as_str()).count() as u32;
+        if k <= max {
+            set_status(root, &spec.target_path, &[], &log(&format!("{TRANSIENT_LOG} (mạng/API), lượt trả lời {} tự chạy lại sau: {}", spec.target, one_line(summary).chars().take(200).collect::<String>())))?;
+            return Ok(format!("{TRANSIENT_LOG} (mạng/API). Lượt trả lời {} tự chạy lại sau (lần {k}/{max}).", spec.target));
+        }
     }
     // Không nhắn gì: báo CEO, task người hỏi vẫn chờ (Dispatcher không xếp lượt lại cho người này)
     let why = if exit == RunExit::Ok { "kết thúc mà không nhắn gì".to_string() } else { format!("kết thúc `{}`: {}", exit.as_str(), one_line(summary).chars().take(200).collect::<String>()) };
@@ -1236,6 +1274,8 @@ pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external
             _ => format!("Không có dòng result (mã thoát {:?}). {}", ex.code, one_line(&ex.stderr).chars().take(300).collect::<String>()),
         }
     };
+    // G11 1.5: lỗi mạng/API thoáng qua (không phải lỗi khởi động tiến trình) → `transient`, Dispatcher tự chạy lại
+    let exit = if exit == RunExit::Error && ex.spawn_error.is_none() && (is_transient(&summary) || is_transient(&ex.stderr)) { RunExit::Transient } else { exit };
 
     let after = Snapshot::take(root);
     let (changes, intrusions) = changes_of(root, spec, &ex.stream, Snapshot::diff(before, &after), external, peers);
@@ -1311,6 +1351,16 @@ pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external
             (_, _, RunExit::RateLimited) => {
                 set_status(root, &spec.target_path, &[], &log(&format!("{RATE_LIMIT_LOG} {}, chạy lại sau: {summary}", spec.brain.label())))?;
                 format!("{RATE_LIMIT_LOG} {}. {} vẫn ở `{cur}`, chạy lại sau.", spec.brain.label(), spec.target)
+            }
+            (Cmd::Work, "doing", RunExit::Transient) => {
+                let s: String = summary.chars().take(200).collect();
+                set_status(root, &spec.target_path, &[("status", "todo".into())], &log(&format!("{TRANSIENT_LOG} (mạng/API), trả về Cần làm, tự chạy lại sau: {s}")))?;
+                format!("{TRANSIENT_LOG} (mạng/API). {} quay về Cần làm, tự chạy lại sau.", spec.target)
+            }
+            (_, _, RunExit::Transient) => {
+                let s: String = summary.chars().take(200).collect();
+                set_status(root, &spec.target_path, &[], &log(&format!("{TRANSIENT_LOG} (mạng/API), tự chạy lại sau: {s}")))?;
+                format!("{TRANSIENT_LOG} (mạng/API). {} vẫn ở `{cur}`, tự chạy lại sau.", spec.target)
             }
             (Cmd::Work, "doing", e) => {
                 let why = match e {

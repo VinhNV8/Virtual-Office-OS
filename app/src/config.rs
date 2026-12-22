@@ -208,6 +208,19 @@ pub struct DispatcherCfg {
     pub poll_seconds: u64,
     pub max_attempts: u32,
     pub rate_limit_pause_minutes: u64,
+    /// G11 1.5: số lần tự chạy lại khi lỗi tạm thời (mạng/API). 0 = không tự chạy lại
+    #[serde(default = "default_transient_retries")]
+    pub transient_retries: u32,
+    /// Phút chờ trước lần chạy lại thứ 1, 2, 3… (thiếu thì dùng phần tử cuối)
+    #[serde(default = "default_transient_backoff")]
+    pub transient_backoff_minutes: Vec<u64>,
+}
+
+fn default_transient_retries() -> u32 {
+    3
+}
+fn default_transient_backoff() -> Vec<u64> {
+    vec![1, 5, 15]
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -305,5 +318,6 @@ mod tests {
         let a = super::Config::parse(&format!("{text}\n[autonomy]\nenabled = true\nauto_per_week = 2\n")).unwrap().autonomy;
         assert!(a.enabled);
         assert_eq!((a.auto_per_week, a.per_task, a.meeting_at.as_str()), (2, 2, "08:00"));
+        assert_eq!((c.dispatcher.transient_retries, c.dispatcher.transient_backoff_minutes.clone()), (3, vec![1, 5, 15]), "G11 1.5: mặc định");
     }
 }

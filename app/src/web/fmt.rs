@@ -58,6 +58,7 @@ pub fn status(s: &str) -> (&'static str, &'static str) {
         "killed" => ("Bị dừng", "st-blocked"),
         "rate_limited" => ("Hết lượt gói", "st-review"),
         "max_turns" => ("Hết lượt", "st-review"),
+        "transient" => ("Lỗi tạm (mạng)", "st-review"),
         _ => ("?", "st-todo"),
     }
 }

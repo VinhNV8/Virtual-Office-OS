@@ -64,7 +64,7 @@ str_enum!(RequestStatus default New { New = "new", Planning = "planning", Awaiti
 str_enum!(Priority default Medium { Urgent = "urgent", High = "high", Medium = "medium", Low = "low" });
 str_enum!(ProposalStatus default New { New = "new", Approved = "approved", Rejected = "rejected" });
 str_enum!(ProposalKind default CanDuyet { NoiBo = "noi_bo", CanDuyet = "can_duyet" });
-str_enum!(RunExit default Error { Ok = "ok", Error = "error", Timeout = "timeout", Killed = "killed", RateLimited = "rate_limited", MaxTurns = "max_turns" });
+str_enum!(RunExit default Error { Ok = "ok", Error = "error", Timeout = "timeout", Killed = "killed", RateLimited = "rate_limited", MaxTurns = "max_turns", Transient = "transient" });
 
 /// Vai trò được phép xuất hiện trong `[...]` của dòng Log, ngoài các vai trò/phòng ban có file trong `agents/roles/`, `agents/depts/` (G7.5: thêm
 /// phòng ban chỉ cần thêm file, không sửa code).
