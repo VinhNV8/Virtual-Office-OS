@@ -314,6 +314,7 @@ impl Office {
             summary: r.summary,
             thread: String::new(),
             reply_for: String::new(),
+            brain: String::new(),
             path: rel,
         });
     }

@@ -1746,11 +1746,10 @@ pub fn run(s: &AppState, id: &str) -> Result<Option<askama::Result<String>>> {
     let root = s.0.root.to_string_lossy().to_string();
     let events = match &h {
         Some(h) => h.events.lock().unwrap().clone(),
-        None => std::fs::read_to_string(s.0.root.join(&log_rel))
-            .unwrap_or_default()
-            .lines()
-            .flat_map(|l| crate::live::describe(l, 0, &root))
-            .collect(),
+        None => {
+            let brain = crate::brain::Brain::from_record(json["brain"].as_str().unwrap_or(""));
+            std::fs::read_to_string(s.0.root.join(&log_rel)).unwrap_or_default().lines().flat_map(|l| brain.describe(l, 0, &root)).collect()
+        }
     };
     let (target, agent, cmd) = match &h {
         Some(h) => (h.spec.target.clone(), h.spec.agent.clone(), h.spec.cmd.label().to_string()),

@@ -206,6 +206,9 @@ pub struct AgentCfg {
     /// Model cho vai trò này (`haiku`, `sonnet`, `opus` hoặc mã đầy đủ). Rỗng = mặc định của claude.
     #[serde(default)]
     pub model: String,
+    /// G12: CLI chạy vai trò này (`claude`). Thiếu = claude.
+    #[serde(default)]
+    pub brain: crate::brain::Brain,
 }
 
 /// Phòng ban: chỉ là bối cảnh (kiến thức, giọng văn, KPI). Quyền và công cụ thuộc về vai trò.

@@ -7,12 +7,13 @@
 //! 3. [`finalize`]: so sánh file trước/sau (guard), sai phạm vi hoặc sai luật chuyển trạng thái thì hoàn tác
 //!    và chặn task; ghi `RUN-*.json`.
 
-use crate::claude_output::{RunResult, parse_stream};
+use crate::brain::Brain;
+use crate::claude_output::RunResult;
 use crate::config::Config;
 use crate::edit::{append_log, one_line, set_field, yaml_str};
 use crate::frontmatter::{self, normalize};
 use crate::guard::{self, Changed, Kind, Snapshot};
-use crate::live::{LiveEvent, describe};
+use crate::live::LiveEvent;
 use crate::model::{Level, RunExit, TaskStatus};
 use crate::store::{Office, dept_file, role_file, write_atomic};
 use crate::rules;
@@ -78,6 +79,8 @@ pub struct Spec {
     /// Phòng ban của task (rỗng nếu không có)
     pub dept: String,
     pub prompt: String,
+    /// G12: CLI chạy lần này (theo vai trò)
+    pub brain: Brain,
     pub bin: PathBuf,
     pub args: Vec<String>,
     pub timeout: Duration,
@@ -642,30 +645,12 @@ pub fn prepare(root: &Path, opts: &Options, target: &str, now: NaiveDateTime, bu
         n += 1;
     }
 
-    let bin_name = opts.bin.clone().or_else(|| std::env::var_os("VO_CLAUDE_BIN").map(PathBuf::from)).unwrap_or_else(|| PathBuf::from(&cfg.claude.bin));
-    let bin = find_bin(&bin_name.to_string_lossy()).with_context(|| format!("không tìm thấy `{}`. Cài Claude Code (bản native) hoặc sửa [claude] bin trong vo.toml", bin_name.display()))?;
+    let brain = a.brain;
+    let bin_name = opts.bin.clone().or_else(|| std::env::var_os(brain.bin_env()).map(PathBuf::from)).unwrap_or_else(|| PathBuf::from(brain.bin(cfg)));
+    let bin = find_bin(&bin_name.to_string_lossy()).with_context(|| format!("không tìm thấy `{}`. {}", bin_name.display(), brain.install_hint()))?;
     // Hồ sơ nhân viên ghi ra file cạnh log của lần chạy (để CEO xem lại agent đã được dặn gì)
     let profile_rel = format!("runs/{}/{run_id}.profile.md", now.format("%Y-%m"));
-    let mut args: Vec<String> = vec![
-        "-p".into(),
-        "--output-format".into(),
-        "stream-json".into(),
-        "--verbose".into(),
-        "--max-turns".into(),
-        cfg.claude.max_turns.to_string(),
-        "--tools".into(),
-        cfg.claude.tools.join(","),
-        "--allowedTools".into(),
-        a.allowed_tools.join(","),
-        "--permission-mode".into(),
-        "dontAsk".into(),
-        "--strict-mcp-config".into(),
-        "--append-system-prompt-file".into(),
-        root.join(&profile_rel).to_string_lossy().into_owned(),
-    ];
-    if !a.model.is_empty() {
-        args.extend(["--model".to_string(), a.model.clone()]);
-    }
+    let mut args = brain.args(&crate::brain::Invocation { cfg, agent: a, profile: &root.join(&profile_rel) });
     let prompt = prompt(root, cmd, target, &run_id)?;
     fs::create_dir_all(&dir)?;
     write_atomic(&root.join(&profile_rel), profile_text.as_bytes())?;
@@ -683,9 +668,7 @@ pub fn prepare(root: &Path, opts: &Options, target: &str, now: NaiveDateTime, bu
         let office = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let office = PathBuf::from(office.to_string_lossy().trim_start_matches(r"\\?\"));
         write_atomic(&root.join(&rel), serde_json::to_string_pretty(&crate::mcp::config_json(&exe, &office, &ident))?.as_bytes())?;
-        let i = args.iter().position(|x| x == "--allowedTools").unwrap() + 1;
-        args[i] = a.allowed_tools.iter().cloned().chain(crate::mcp::allowed(&ident)).collect::<Vec<_>>().join(",");
-        args.extend(["--mcp-config".to_string(), root.join(&rel).to_string_lossy().into_owned()]);
+        brain.attach_mcp(&mut args, &root.join(&rel), &crate::mcp::allowed(&ident));
     }
 
     // Giao việc: ghi file TRƯỚC khi chụp trạng thái, nên không bị tính là thay đổi của agent
@@ -715,9 +698,10 @@ pub fn prepare(root: &Path, opts: &Options, target: &str, now: NaiveDateTime, bu
         agent,
         dept,
         prompt,
+        brain,
         bin,
         args,
-        timeout: opts.timeout.unwrap_or(Duration::from_secs(cfg.claude.timeout_minutes as u64 * 60)),
+        timeout: opts.timeout.unwrap_or_else(|| brain.timeout(cfg)),
         write,
         started: now,
         needs_plan_approval,
@@ -817,10 +801,10 @@ pub async fn execute(root: &Path, spec: &Spec, events: &Events, mut stop: tokio:
             l = lines.next_line() => match l {
                 Ok(Some(l)) => {
                     if let Some(f) = log.as_mut() { let _ = writeln!(f, "{l}"); let _ = f.flush(); }
-                    push(describe(&l, secs(), &root_s));
+                    push(spec.brain.describe(&l, secs(), &root_s));
                     ex.stream.push_str(&l);
                     ex.stream.push('\n');
-                    if let (Some(limit), Some((id, u))) = (spec.budget_left, crate::live::usage(&l)) {
+                    if let (Some(limit), Some((id, u))) = (spec.budget_left, spec.brain.usage(&l)) {
                         let e = usage.entry(id).or_default();
                         for i in 0..4 { e[i] = e[i].max(u[i]); }
                         let total: u64 = usage.values().map(|u| u[0] + u[1] + u[3] + if spec.count_cache_reads { u[2] } else { 0 }).sum();
@@ -1228,8 +1212,8 @@ pub fn fix_log_times(root: &Path, before: &Snapshot, changes: &[Changed], starte
 }
 
 pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external: &BTreeSet<String>, peers: &[Peer], now: NaiveDateTime) -> Result<Outcome> {
-    let has_result = ex.stream.lines().any(|l| l.contains("\"type\":\"result\""));
-    let res = with_partial_usage(parse_stream(&ex.stream), &ex.stream, has_result);
+    let has_result = spec.brain.has_result(&ex.stream);
+    let res = spec.brain.parse_stream(&ex.stream);
     let exit = match ex.stopped {
         Some(s) => s,
         None if has_result => res.exit,
@@ -1352,6 +1336,7 @@ pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external
         "task": spec.task,
         "agent": spec.agent,
         "dept": spec.dept,
+        "brain": spec.brain.name(),
         "command": spec.cmd.name(),
         "started": fmt(spec.started),
         "ended": fmt(ended),
@@ -1400,15 +1385,6 @@ pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external
     out.commit_subject = format!("{} {} {}: {}", spec.run_id, spec.target, spec.agent, head);
     out.summary = summary;
     Ok(out)
-}
-
-/// Không có dòng `result` (bị dừng giữa chừng): lấy token cộng từ từng tin nhắn, để ngân sách vẫn bị trừ.
-fn with_partial_usage(mut r: RunResult, stream: &str, has_result: bool) -> RunResult {
-    if !has_result {
-        let u = crate::live::usage_total(stream);
-        (r.input_tokens, r.cache_creation_tokens, r.cache_read_tokens, r.output_tokens) = (u[0], u[1], u[2], u[3]);
-    }
-    r
 }
 
 // ---------- 4. Khôi phục khi khởi động (G7.4) ----------
@@ -1490,8 +1466,9 @@ pub fn recover(root: &Path, now: NaiveDateTime) -> Result<Recovered> {
             let dir = run_dir(&rid);
             let log_rel = format!("{dir}/{rid}.log");
             let stream = fs::read_to_string(root.join(&log_rel)).unwrap_or_default();
-            let has_result = stream.lines().any(|l| l.contains("\"type\":\"result\""));
-            let res = with_partial_usage(parse_stream(&stream), &stream, has_result);
+            // Bộ não theo vai trò hiện tại trong vo.toml (lần chạy dở chưa có RUN json ghi bộ não)
+            let brain = o.config.as_ref().and_then(|c| c.agents.get(&agent)).map(|a| a.brain).unwrap_or_default();
+            let res = brain.parse_stream(&stream);
             let started = NaiveDateTime::parse_from_str(rid.trim_start_matches("RUN-").get(..15).unwrap_or(""), "%Y%m%d-%H%M%S").unwrap_or(now);
             let fmt = |t: NaiveDateTime| t.format("%Y-%m-%dT%H:%M:%S").to_string();
             let mut json = serde_json::json!({
@@ -1499,6 +1476,7 @@ pub fn recover(root: &Path, now: NaiveDateTime) -> Result<Recovered> {
                 "task": id,
                 "agent": agent,
                 "dept": o.tasks.iter().find(|t| t.id == id).map(|t| t.dept.as_str()).unwrap_or(""),
+                "brain": brain.name(),
                 "started": fmt(started),
                 "ended": fmt(started + CDuration::milliseconds(res.duration_ms as i64)),
                 "duration_ms": res.duration_ms,

@@ -541,6 +541,49 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 - `[office_view]` trong `vo.toml`: `enabled` và các ngưỡng. Thiếu mục = bật, ngưỡng mặc định.
 - Test: 11 unit test (`office_view.rs`), 4 test tích hợp (`tests/office_view.rs`).
 
+### G12 · Nhiều "bộ não": Claude, Codex, Antigravity
+
+**Vì sao:** Runner chỉ gọi được `claude -p`. Khi hết lượt gói Claude thì cả công ty dừng. Mỗi model cũng có thế mạnh riêng (ví dụ Codex cho code, Gemini cho tài liệu dài). Mục tiêu: mỗi vai trò chọn 1 bộ não, đều chạy headless qua CLI, không gọi API trực tiếp.
+
+**Hiện trạng (chỗ dính vào Claude):**
+- Tham số: `-p --output-format stream-json --max-turns --tools --allowedTools --permission-mode dontAsk --strict-mcp-config --append-system-prompt-file --model` (`runner.rs`, `prepare`).
+- Kết quả, token, lỗi 429: đọc dòng `"type":"result"` (`claude_output.rs`, DEC-0016).
+- Màn Live và chặn vượt ngân sách giữa chừng: đọc từng dòng stream-json (`live.rs`).
+- Phòng dự án: `--mcp-config` + tên công cụ `mcp__vo__room_*` trong `--allowedTools` (DEC-0033).
+
+**CLI headless của 2 bộ não mới (tra 22/12/2026, cần kiểm lại bằng `--help` khi cài):**
+
+| | Codex (`codex exec`) | Antigravity (`agy -p`) |
+|---|---|---|
+| Output | `--json`: stream sự kiện (tin nhắn, lệnh, sửa file, MCP) | `--output-format stream-json` |
+| Prompt | stdin | stdin (bắt buộc khi dùng stream-json) |
+| Quyền | chỉ mức sandbox: `read-only`, `workspace-write`, `danger-full-access`. Không lọc từng tool | theo policy. Hành động cần duyệt thì bị bỏ qua nhưng vẫn thoát mã 0 |
+| System prompt | không có cờ append: ghép hồ sơ vào đầu prompt | chưa rõ |
+| MCP | `-c mcp_servers.vo.command=…`. Có báo lỗi MCP bị huỷ trong `exec` khi stdin đóng | chưa rõ |
+| Đăng nhập | `codex login` 1 lần | chạy `agy` tương tác 1 lần. Chưa đăng nhập thì lỗi ngay, không treo |
+
+**Rủi ro:**
+- **Quyền:** Codex và Antigravity không có `--allowedTools`. Phạm vi ghi của vai trò chỉ còn dựa vào `guard.rs` (kiểm và hoàn tác sau lần chạy). Cần DEC-0038 sửa DEC-0015 cho bộ não khác Claude.
+- **Phòng dự án:** MCP của 2 CLI chưa chắc chạy được headless. Bước đầu, bộ não khác Claude chạy với phòng tắt.
+- **Ngân sách và giới hạn gói:** mỗi bên báo token và lỗi hết lượt khác nhau. Câu "Hết lượt gói Claude" và việc tạm dừng sau giới hạn phải tính theo từng bộ não.
+
+**Các bước:**
+
+| Bước | Nội dung | Xong khi |
+|---|---|---|
+| 12.1 | Tách lớp `brain.rs`: mọi chỗ dựng tham số, đọc kết quả, đọc dòng Live, đếm token đi qua `Brain`. Chỉ có `Brain::Claude`. `[agents.<vai trò>] brain = "claude"` (mặc định). RUN json ghi thêm `brain` | Hành vi không đổi, toàn bộ test cũ qua |
+| 12.2 | `Brain::Codex`: tham số, đọc `--json`, fake-codex cho test. DEC-0038 về quyền | Chạy 1 task `/work` bằng Codex thật, guard chặn được ghi ngoài phạm vi |
+| 12.3 | `Brain::Antigravity`: như 12.2 | Như 12.2 với `agy` |
+| 12.4 | Tạm dừng theo từng bộ não; tuỳ chọn `fallback` khi 1 bộ não hết lượt; trang Nhân viên hiện bộ não của từng vai trò | Hết lượt Claude mà việc vẫn chạy bằng bộ não dự phòng |
+| 12.5 | Thử MCP (phòng dự án) với Codex và Antigravity | Bật được `[room]` cho vai trò dùng bộ não khác |
+
+**Kết quả 12.1 (22/12/2026):**
+- `app/src/brain.rs`: `enum Brain { Claude }` với `args`, `attach_mcp`, `has_result`, `parse_stream` (gồm cộng token khi không có dòng `result`), `describe`, `usage`, `bin`, `bin_env`, `timeout`.
+- `runner.rs` (`prepare`, chạy, `finalize`, `recover`) và trang lần chạy chỉ gọi qua `Brain`. `with_partial_usage` chuyển vào `Brain::parse_stream`.
+- `vo.toml`: `[agents.<vai trò>] brain = "claude"`, thiếu = claude, tên lạ thì `vo.toml` lỗi. RUN json ghi thêm `"brain"`, bản ghi cũ coi là claude.
+- `store.rs` đọc log G1 (chỉ có Claude) giữ nguyên `claude_output`.
+- Test: toàn bộ test cũ qua, thêm 4 unit test (`brain.rs`).
+
 ---
 
 ## 6. Thư viện Rust dự kiến

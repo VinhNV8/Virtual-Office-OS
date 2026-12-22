@@ -1,6 +1,7 @@
 //! Virtual Office OS: lõi đọc, kiểm tra và index dữ liệu công ty trong `office/`.
 
 pub mod backup;
+pub mod brain;
 pub mod claude_output;
 pub mod config;
 pub mod dispatcher;

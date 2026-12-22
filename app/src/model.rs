@@ -199,6 +199,9 @@ pub struct Run {
     /// G9.3: người được hỏi mà lượt `/reply` trả lời thay (`pm` hoặc `T-xxxx`)
     #[serde(default)]
     pub reply_for: String,
+    /// G12: bộ não của lần chạy (`claude`). Rỗng = bản ghi trước G12 (Claude)
+    #[serde(default)]
+    pub brain: String,
     #[serde(skip)]
     pub path: String,
 }
