@@ -11,6 +11,8 @@ pub struct TaskRow {
     pub owner: String,
     /// Phòng ban (rỗng nếu task không ghi `dept`)
     pub dept: String,
+    /// G14: yêu cầu (đợt) của task, rỗng nếu task cũ
+    pub request: String,
     pub status: String,
     pub priority: String,
     pub depends_on: Vec<String>,
@@ -32,7 +34,10 @@ pub struct ProjectRow {
     pub goal: String,
     pub deadline: String,
     pub budget_tokens: i64,
-    pub request_id: String,
+    /// G14: các yêu cầu (đợt) của dự án, theo thứ tự thêm vào
+    pub requests: Vec<String>,
+    /// G14: dự án thường trực
+    pub ongoing: bool,
     pub path: String,
 }
 
@@ -95,7 +100,7 @@ fn n(r: &Row, i: usize) -> rusqlite::Result<i64> {
 pub fn tasks(c: &Connection, filter: &str) -> Result<Vec<TaskRow>> {
     let sql = format!(
         "SELECT id, project_id, title, owner, status, priority, depends_on, attempts, budget_tokens,
-                created, deadline, blocked_reason, criteria_done, criteria_total, path, dept
+                created, deadline, blocked_reason, criteria_done, criteria_total, path, dept, request_id
          FROM tasks {filter} ORDER BY id"
     );
     let mut st = c.prepare(&sql)?;
@@ -117,13 +122,14 @@ pub fn tasks(c: &Connection, filter: &str) -> Result<Vec<TaskRow>> {
             criteria_total: n(r, 13)?,
             path: s(r, 14)?,
             dept: s(r, 15)?,
+            request: s(r, 16)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
 pub fn projects(c: &Connection) -> Result<Vec<ProjectRow>> {
-    let mut st = c.prepare("SELECT id, title, status, goal, deadline, budget_tokens, request_id, path FROM projects ORDER BY id")?;
+    let mut st = c.prepare("SELECT id, title, status, goal, deadline, budget_tokens, request_id, path, ongoing FROM projects ORDER BY id")?;
     let rows = st.query_map([], |r| {
         Ok(ProjectRow {
             id: s(r, 0)?,
@@ -132,8 +138,9 @@ pub fn projects(c: &Connection) -> Result<Vec<ProjectRow>> {
             goal: s(r, 3)?,
             deadline: s(r, 4)?,
             budget_tokens: n(r, 5)?,
-            request_id: s(r, 6)?,
+            requests: s(r, 6)?.split(',').filter(|x| !x.is_empty()).map(String::from).collect(),
             path: s(r, 7)?,
+            ongoing: n(r, 8)? != 0,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)

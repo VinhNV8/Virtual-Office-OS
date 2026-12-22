@@ -19,10 +19,11 @@
   {% if p.project_id.is_empty() %}
   <p class="muted">PM chưa ghi dự án cho yêu cầu này. Bạn chỉ có thể yêu cầu sửa hoặc từ chối.</p>
   {% else %}
+  {% if p.extends %}<p class="small"><span class="tag st-review">Thêm đợt</span> PM thêm việc vào dự án đang có. Duyệt hay từ chối chỉ tác động các việc dưới đây, không đụng việc cũ của dự án.</p>{% endif %}
   <dl class="kv">
-    <dt>Dự án đề xuất</dt><dd><a href="{{ p.project_href }}"><code>{{ p.project_id }}</code> {{ p.project_title }}</a></dd>
+    <dt>{% if p.extends %}Vào dự án{% else %}Dự án đề xuất{% endif %}</dt><dd><a href="{{ p.project_href }}"><code>{{ p.project_id }}</code> {{ p.project_title }}</a></dd>
     <dt>Mục tiêu</dt><dd>{{ p.goal }}</dd>
-    <dt>Ngân sách</dt><dd>{{ p.budget }} token</dd>
+    <dt>Ngân sách</dt><dd>{% if p.extends %}{{ p.wave_budget }} token cho đợt này · cả dự án {{ p.budget }}{% else %}{{ p.budget }} token{% endif %}</dd>
     <dt>Hạn</dt><dd>{{ p.deadline }}</dd>
   </dl>
   <div class="tbl-wrap"><table class="tbl">

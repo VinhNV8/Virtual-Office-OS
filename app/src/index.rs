@@ -13,12 +13,12 @@ CREATE TABLE requests (
 );
 CREATE TABLE projects (
   id TEXT PRIMARY KEY, title TEXT, status TEXT, goal TEXT, deadline TEXT,
-  budget_tokens INT, request_id TEXT, path TEXT, updated TEXT
+  budget_tokens INT, request_id TEXT, path TEXT, updated TEXT, ongoing INT
 );
 CREATE TABLE tasks (
   id TEXT PRIMARY KEY, project_id TEXT, title TEXT, owner TEXT, status TEXT, priority TEXT,
   depends_on TEXT, attempts INT, budget_tokens INT, created TEXT, deadline TEXT,
-  blocked_reason TEXT, criteria_done INT, criteria_total INT, path TEXT, updated TEXT, dept TEXT
+  blocked_reason TEXT, criteria_done INT, criteria_total INT, path TEXT, updated TEXT, dept TEXT, request_id TEXT
 );
 CREATE TABLE runs (
   id TEXT PRIMARY KEY, task_id TEXT, agent TEXT, started TEXT, ended TEXT, duration_ms INT,
@@ -95,24 +95,24 @@ pub fn reindex(c: &mut Connection, o: &Office) -> Result<Counts> {
             }
         }
 
-        let mut st = tx.prepare("INSERT OR IGNORE INTO projects VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)")?;
+        let mut st = tx.prepare("INSERT OR IGNORE INTO projects VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)")?;
         for p in &o.projects {
             n.projects += st.execute(params![
                 p.id, p.title, p.status.as_str(), p.goal, p.deadline, p.budget_tokens as i64,
-                p.request, p.path, mtime(&p.path)
+                p.requests.join(","), p.path, mtime(&p.path), p.ongoing
             ])?;
             for l in &p.log {
                 n.events += ev.execute(params![l.ts, l.actor, p.id, l.message, p.path, l.line as i64])?;
             }
         }
 
-        let mut st = tx.prepare("INSERT OR IGNORE INTO tasks VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)")?;
+        let mut st = tx.prepare("INSERT OR IGNORE INTO tasks VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)")?;
         for t in &o.tasks {
             n.tasks += st.execute(params![
                 t.id, t.project, t.title, t.owner, t.status.as_str(), t.priority.as_str(),
                 serde_json::to_string(&t.depends_on)?, t.attempts, t.budget_tokens as i64,
                 t.created, t.deadline, t.blocked_reason, t.criteria_done as i64, t.criteria_total as i64,
-                t.path, mtime(&t.path), t.dept
+                t.path, mtime(&t.path), t.dept, t.request
             ])?;
             for l in &t.log {
                 n.events += ev.execute(params![l.ts, l.actor, t.id, l.message, t.path, l.line as i64])?;

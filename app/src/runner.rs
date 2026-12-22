@@ -416,6 +416,47 @@ pub fn profile(root: &Path, agent: &str, dept: &str, doer: Option<&str>, extra: 
     Ok(parts.join("\n\n---\n\n") + "\n")
 }
 
+/// G14: lý do task chưa chạy được vì đợt (yêu cầu) của nó chưa được duyệt. `None` = được chạy (hoặc task không ghi `request`).
+pub fn wave_wait(o: &Office, t: &crate::model::Task) -> Option<String> {
+    use crate::model::RequestStatus as R;
+    if t.request.is_empty() {
+        return None;
+    }
+    match o.requests.iter().find(|r| r.id == t.request).map(|r| r.status) {
+        Some(R::Approved | R::Done) => None,
+        Some(R::Rejected) => Some(format!("Đợt {} đã bị CEO từ chối.", t.request)),
+        Some(_) => Some(format!("Đợt {} chưa được duyệt kế hoạch.", t.request)),
+        None => Some(format!("Không tìm thấy yêu cầu {} của task.", t.request)),
+    }
+}
+
+/// G14: phần hồ sơ thêm cho lượt lập kế hoạch của PM: các dự án đang có, để chọn thêm đợt vào dự án cũ hay mở dự án mới.
+pub fn plan_context(o: &Office) -> Option<String> {
+    use crate::model::ProjectStatus as P;
+    let mut ps: Vec<&crate::model::Project> = o.projects.iter().filter(|p| p.status != P::Cancelled).collect();
+    if ps.is_empty() {
+        return None;
+    }
+    // Đang mở trước, rồi mới nhất trước; tối đa 15 dự án
+    ps.sort_by(|a, b| (a.status == P::Done).cmp(&(b.status == P::Done)).then(b.id.cmp(&a.id)));
+    ps.truncate(15);
+    let mut s = String::from(
+        "## Dự án đang có (hệ thống nạp sẵn)\n\n\
+         Trước khi tạo dự án mới, xem yêu cầu có cùng mục tiêu, là giai đoạn sau, hoặc là việc vận hành của 1 dự án dưới đây không. \
+         Có thì **thêm đợt vào dự án đó** (vai trò PM, mục \"Thêm đợt\").\n\n\
+         | Dự án | Tên | Trạng thái | Đợt (yêu cầu) | Việc xong/tổng | Mục tiêu |\n|---|---|---|---|---|---|\n",
+    );
+    for p in ps {
+        let ts: Vec<&crate::model::Task> = o.tasks.iter().filter(|t| t.project == p.id && t.status != TaskStatus::Cancelled).collect();
+        let done = ts.iter().filter(|t| t.status == TaskStatus::Done).count();
+        let st = if p.ongoing { format!("{} · thường trực", p.status.as_str()) } else { p.status.as_str().to_string() };
+        let reqs = if p.requests.is_empty() { "—".to_string() } else { p.requests.join(", ") };
+        s.push_str(&format!("| {} | {} | {st} | {reqs} | {done}/{} | {} |\n", p.id, one_line(&p.title), ts.len(), one_line(&p.goal)));
+    }
+    s.push_str("\nChi tiết 1 dự án: đọc `projects/<thư mục>/project.md`.");
+    Some(s)
+}
+
 /// Kết quả kiểm tra điều kiện chạy 1 mã (dùng chung cho nút ▶ và Dispatcher).
 #[derive(Debug, Clone)]
 pub struct Checked {
@@ -502,6 +543,10 @@ pub fn check(o: &Office, cfg: &Config, target: &str, now: NaiveDateTime, busy: &
                 let p = o.projects.iter().find(|p| p.id == t.project);
                 if p.is_none_or(|p| p.status != crate::model::ProjectStatus::Active) {
                     bail!("Dự án {} chưa ở trạng thái Đang chạy (chưa được duyệt?).", t.project);
+                }
+                // G14: đợt (yêu cầu) của task phải được duyệt, kể cả khi dự án đã chạy từ trước
+                if let Some(why) = wave_wait(o, t) {
+                    bail!("{why}");
                 }
                 if t.attempts >= cfg.dispatcher.max_attempts {
                     bail!("{target} đã bị trả lại {} lần (tối đa {}). CEO cần quyết định trước.", t.attempts, cfg.dispatcher.max_attempts);
@@ -717,7 +762,7 @@ pub fn prepare_as(root: &Path, opts: &Options, target: &str, now: NaiveDateTime,
         }),
         Cmd::Review => o.tasks.iter().find(|t| t.id == target).and_then(|t| room_on.then(|| room_context(&o, t, false)).flatten()),
         Cmd::Reply => Some(reply_context(&o, target, &reply_for)),
-        Cmd::Plan => None,
+        Cmd::Plan => plan_context(&o),
     };
     // B6: phần repo code thật (worktree, lệnh được phép, test đỏ lần trước / diff cho Reviewer)
     let extra = match (repo_task, &repo_run) {
@@ -1046,6 +1091,16 @@ pub fn violations(root: &Path, spec: &Spec, before: &Snapshot, after: &Snapshot,
         let b = after.0.get(p).and_then(|b| field(b, "status"));
         let (a, b) = (a.as_deref().unwrap_or(""), b.as_deref().unwrap_or(""));
         if c.kind == Kind::Added {
+            // G14: task PM thêm vào dự án đã có phải ghi đợt `request: <REQ đang lập>`, để duyệt/từ chối đúng đợt
+            if spec.cmd == Cmd::Plan && p.contains("/tasks/") {
+                let req = after.0.get(p).and_then(|x| field(x, "request")).unwrap_or_default();
+                let proj_md = p.split("/tasks/").next().map(|d| format!("{d}/project.md")).unwrap_or_default();
+                if !req.is_empty() && req != spec.target {
+                    v.push(format!("tạo {p} với `request: {req}`: task của lượt này phải ghi `request: {}`", spec.target));
+                } else if req.is_empty() && before.0.contains_key(&proj_md) {
+                    v.push(format!("tạo {p} trong dự án đã có nhưng thiếu `request: {}` (đợt mới phải ghi đợt)", spec.target));
+                }
+            }
             let ok = if p.contains("/tasks/") {
                 b == "todo"
             } else if p.ends_with("/project.md") {
@@ -1071,8 +1126,13 @@ pub fn violations(root: &Path, spec: &Spec, before: &Snapshot, after: &Snapshot,
             (Cmd::Plan, true) => {
                 matches!(a, "new" | "planning") && (matches!(b, "planning" | "awaiting_approval") || (b == "approved" && !spec.needs_plan_approval))
             }
-            // Reviewer đóng dự án và REQ khi mọi task xong
-            (Cmd::Review, false) => b == "done" && !p.contains("/tasks/"),
+            // G14: PM mở lại dự án đã xong để thêm đợt
+            (Cmd::Plan, false) => a == "done" && b == "active" && p.ends_with("/project.md"),
+            // Reviewer đóng đợt (REQ) và dự án khi mọi task xong. Dự án thường trực không đóng
+            (Cmd::Review, false) => {
+                let ongoing = after.0.get(p).and_then(|x| field(x, "ongoing")).is_some_and(|x| x == "true");
+                b == "done" && !p.contains("/tasks/") && !(ongoing && p.ends_with("/project.md"))
+            }
             _ => false,
         };
         if !ok {
