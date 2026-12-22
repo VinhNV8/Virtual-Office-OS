@@ -683,7 +683,9 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 - Huỷ task không tự gỡ worktree: chạy `git worktree remove` trong repo.
 
 **Còn lại:**
-- [ ] Merge `b6-repo` vào main, build lại `bin/vo.exe`, khai báo repo thật đầu tiên, chạy thử 1 task nhỏ với Claude thật
+- [x] Merge `b6-repo` vào main (a828f79), build lại `bin/vo.exe`, khởi động lại server (22/12/2026 14:50)
+- [x] Chạy thật lần đầu (22/12/2026): repo thử `D:/Projects/AI Project/vo-sandbox` (`[repos.sandbox]`, test `node --test`). REQ-0012 → PM tạo T-0030 có `repo: sandbox` → coder (sonnet) sửa `lib/text.js`, `test/text.test.js` trong worktree, tự chạy `node --test` được, không công cụ nào bị từ chối → Rust commit 35f047c trên `vo/T-0030`, test xanh 1 giây → Reviewer (opus) đọc diff, đạt 5/5 → done. Token mới: PM 56K, coder 33K, Reviewer 41K. `main` của repo không đổi
+- [ ] Cài `gh` + `gh auth login`, thêm remote cho 1 repo thật, thử nút tạo PR draft
 - [ ] G13 bước B: `tester` chạy test thật sau code
 
 ---
