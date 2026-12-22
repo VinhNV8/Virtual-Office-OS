@@ -477,3 +477,21 @@ pre.diff span { display: block; }
 pre.diff .add { background: #ECFDF3; color: #05603A; }
 pre.diff .del { background: #FEF3F2; color: #912018; }
 pre.diff .hunk { color: var(--text3); }
+/* G16 Đợt 2: tab Vai trò, Phòng ban */
+.set-split { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 16px; align-items: start; margin-top: 16px; }
+.set-split > .min0 { display: flex; flex-direction: column; gap: 16px; }
+.set-list ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.set-list a { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; color: var(--text); }
+.set-list a:hover { background: #F2F4F7; text-decoration: none; }
+.set-list a.on { background: #EEF2FF; font-weight: 600; }
+.dot-c { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.set-add { margin-top: 14px; border-top: 1px solid var(--line2); padding-top: 12px; }
+.set-add summary { cursor: pointer; color: var(--brand); font-weight: 500; }
+.set-add form { margin-top: 10px; }
+.set-color { display: flex; align-items: center; gap: 8px; }
+.set-color i { width: 22px; height: 22px; border-radius: 6px; border: 1px solid var(--line); flex: none; }
+.set-color input { flex: 1; }
+.alert.warn { background: #FFFAEB; border-color: #FEDF89; color: #7A2E0E; }
+textarea.mono { font: 12.5px/1.55 var(--mono); }
+.set-try .row input { flex: 1; }
+@media (max-width: 900px) { .set-split { grid-template-columns: 1fr; } }

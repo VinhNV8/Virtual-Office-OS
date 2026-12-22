@@ -1,6 +1,58 @@
 //! Định dạng hiển thị: số token, trạng thái, tên agent, Markdown.
 
 use pulldown_cmark::{Event, Options, Parser, html};
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{Mutex, RwLock};
+
+/// G16: tên và màu hiển thị lấy từ `vo.toml` (`label`, `color` của `[agents.*]`, `[depts.*]`). Dựng lại mỗi lần
+/// `AppState::refresh`. Rỗng = dùng bảng mặc định trong [`agent`], [`dept_label`].
+#[derive(Default)]
+struct Display {
+    agents: BTreeMap<String, (String, &'static str)>,
+    depts: BTreeMap<String, (String, &'static str)>,
+}
+
+static DISPLAY: RwLock<Option<Display>> = RwLock::new(None);
+/// Màu đã dùng (giữ suốt đời tiến trình để trả `&'static str`; số màu khác nhau thì ít).
+static COLORS: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
+
+fn intern(c: &str) -> &'static str {
+    let mut g = COLORS.lock().unwrap();
+    let set = g.get_or_insert_with(HashSet::new);
+    if let Some(x) = set.get(c) {
+        return x;
+    }
+    let x: &'static str = Box::leak(c.to_string().into_boxed_str());
+    set.insert(x);
+    x
+}
+
+/// Màu hợp lệ `#RRGGBB`.
+pub fn is_color(c: &str) -> bool {
+    c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Nạp tên/màu từ cấu hình (G16). `None` = bỏ, dùng bảng mặc định.
+pub fn set_display(cfg: Option<&crate::config::Config>) {
+    let d = cfg.map(|c| {
+        let pick = |label: &str, color: &str| (label.trim().to_string(), if is_color(color) { intern(color) } else { "" });
+        Display {
+            agents: c.agents.iter().map(|(k, a)| (k.clone(), pick(&a.label, &a.color))).collect(),
+            depts: c.depts.iter().map(|(k, d)| (k.clone(), pick(&d.label, &d.color))).collect(),
+        }
+    });
+    *DISPLAY.write().unwrap() = d;
+}
+
+/// (tên, màu) đặt trong vo.toml cho `name`: vai trò trước, rồi phòng ban. Rỗng = chưa đặt.
+fn custom(name: &str, dept_first: bool) -> (String, &'static str) {
+    let g = DISPLAY.read().unwrap();
+    let Some(d) = g.as_ref() else { return (String::new(), "") };
+    let (a, b) = if dept_first { (&d.depts, &d.agents) } else { (&d.agents, &d.depts) };
+    let x = a.get(name).cloned().unwrap_or_default();
+    let y = b.get(name).cloned().unwrap_or_default();
+    (if x.0.is_empty() { y.0 } else { x.0 }, if x.1.is_empty() { y.1 } else { x.1 })
+}
 
 /// 1_180_000 → "1,18M"; 612_000 → "612K"; 950 → "950".
 pub fn tok(n: i64) -> String {
@@ -108,13 +160,17 @@ pub fn agent(name: &str) -> (String, String, &'static str) {
         "" => ("—", "#98A2B3"),
         _ => ("", "#667085"),
     };
-    let label = if label.is_empty() {
+    let (my_label, my_color) = custom(name, false);
+    let color = if my_color.is_empty() { color } else { my_color };
+    let label = if !my_label.is_empty() {
+        my_label
+    } else if label.is_empty() {
         let mut c = name.chars();
         c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
     } else {
         label.to_string()
     };
-    let ini: String = if name == "pm" || name == "ceo" {
+    let ini: String = if (name == "pm" || name == "ceo") && label.chars().count() <= 3 {
         label.clone()
     } else {
         label.chars().take(2).collect::<String>().to_uppercase()
@@ -128,6 +184,10 @@ pub fn agent_label(name: &str) -> String {
 
 /// Tên phòng ban để hiển thị. Rỗng (task không ghi `dept`) → "".
 pub fn dept_label(name: &str) -> String {
+    let (my, _) = if name.is_empty() { (String::new(), "") } else { custom(name, true) };
+    if !my.is_empty() {
+        return my;
+    }
     match name {
         "" => String::new(),
         "engineering" => "Kỹ thuật".into(),

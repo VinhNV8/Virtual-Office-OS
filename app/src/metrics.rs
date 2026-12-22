@@ -10,7 +10,7 @@
 //! - **Lần chạy**: lần chạy của vai trò bắt đầu trong khoảng; lỗi = `exit` khác `ok`, có file bị hoàn tác, có công cụ bị từ chối.
 
 use crate::checks::{BLOCK_LOG, RETURN_LOG};
-use crate::config::{Config, ROLE_ORDER};
+use crate::config::Config;
 use crate::model::{LogEntry, TaskStatus};
 use crate::repo::TEST_RED_LOG;
 use crate::runner::counted;
@@ -104,11 +104,6 @@ fn day(ts: &str) -> &str {
     ts.get(..10).unwrap_or("")
 }
 
-/// Thứ tự hiện: theo `ROLE_ORDER`, vai trò lạ xếp sau theo tên.
-fn rank(role: &str) -> (usize, &str) {
-    (ROLE_ORDER.iter().position(|r| *r == role).unwrap_or(ROLE_ORDER.len()), role)
-}
-
 /// Số đo theo vai trò trong khoảng ngày [from, to]. Chỉ có vai trò có task xong, lần trả lại hoặc lần chạy trong khoảng.
 pub fn role_quality(o: &Office, cfg: &Config, from: NaiveDate, to: NaiveDate) -> Vec<(String, RoleQuality)> {
     let (f, t) = (from.format("%Y-%m-%d").to_string(), to.format("%Y-%m-%d").to_string());
@@ -151,7 +146,8 @@ pub fn role_quality(o: &Office, cfg: &Config, from: NaiveDate, to: NaiveDate) ->
         q.runs_denied += usize::from(!r.denied_tools.is_empty());
     }
     let mut v: Vec<(String, RoleQuality)> = m.into_iter().collect();
-    v.sort_by(|a, b| rank(&a.0).cmp(&rank(&b.0)));
+    // Thứ tự hiện: `order` trong vo.toml (G16), không có thì `ROLE_ORDER`, vai trò lạ xếp sau theo tên
+    v.sort_by_key(|(r, _)| cfg.role_rank(r));
     v
 }
 

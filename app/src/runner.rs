@@ -430,6 +430,34 @@ pub fn wave_wait(o: &Office, t: &crate::model::Task) -> Option<String> {
     }
 }
 
+/// Tiêu đề mục Đội hiện có trong hồ sơ PM (G16).
+pub const TEAM_TITLE: &str = "## Đội hiện có (hệ thống nạp sẵn từ vo.toml)";
+
+/// G16 (spec mục 4b.3): các vai trò thực thi và phòng ban đang bật, theo thứ tự hiện, kèm tên hiển thị và mô tả.
+/// PM chỉ được giao `owner`/`dept` trong 2 bảng này.
+pub fn team_context(cfg: &Config) -> String {
+    let cell = |s: &str| s.replace('|', "/").replace('\n', " ");
+    let mut s = format!(
+        "{TEAM_TITLE}\n\nDanh sách này mới hơn mọi danh sách vai trò ghi trong `pm.md`. `owner` chỉ được là 1 vai trò ở bảng 1, \
+         `dept` chỉ được là 1 phòng ban ở bảng 2. Cột \"Làm gì\" trống thì đọc file vai trò/phòng ban để biết.\n\n\
+         | Vai trò (`owner`) | Tên | Làm gì |\n|---|---|---|\n"
+    );
+    for name in cfg.roles_sorted().iter().filter(|n| !matches!(n.as_str(), "pm" | "reviewer")) {
+        let a = &cfg.agents[name];
+        if a.enabled {
+            s += &format!("| `{name}` | {} | {} |\n", cell(if a.label.is_empty() { crate::web::fmt::agent_label(name) } else { a.label.clone() }.as_str()), cell(&a.description));
+        }
+    }
+    s += "\n| Phòng ban (`dept`) | Tên | Làm gì |\n|---|---|---|\n";
+    for name in cfg.depts_sorted() {
+        let d = &cfg.depts[&name];
+        if d.enabled {
+            s += &format!("| `{name}` | {} | {} |\n", cell(if d.label.is_empty() { crate::web::fmt::dept_label(&name) } else { d.label.clone() }.as_str()), cell(&d.description));
+        }
+    }
+    s.trim_end().to_string()
+}
+
 /// G14: phần hồ sơ thêm cho lượt lập kế hoạch của PM: các dự án đang có, để chọn thêm đợt vào dự án cũ hay mở dự án mới.
 pub fn plan_context(o: &Office) -> Option<String> {
     use crate::model::ProjectStatus as P;
@@ -784,6 +812,16 @@ pub fn prepare_as(root: &Path, opts: &Options, target: &str, now: NaiveDateTime,
             })
         }
         _ => extra,
+    };
+    // G16 (spec mục 4b.3): PM lập kế hoạch / tạo task phát sinh theo đội đang có trong vo.toml, không theo danh sách cứng trong pm.md
+    let extra = if agent == "pm" && matches!(cmd, Cmd::Plan | Cmd::Reply) {
+        let team = team_context(cfg);
+        Some(match extra {
+            Some(e) => format!("{e}\n\n---\n\n{team}"),
+            None => team,
+        })
+    } else {
+        extra
     };
     let profile_text = profile(root, &agent, &dept, doer.as_deref().filter(|_| cmd == Cmd::Review), extra.as_deref())?;
 

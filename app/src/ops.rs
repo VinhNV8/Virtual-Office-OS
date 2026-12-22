@@ -772,14 +772,39 @@ impl Ceo {
     /// Ghi `vo.toml` mới từ trang Cài đặt. `base` = [`crate::settings::hash`] của file lúc CEO mở trang: file đã khác
     /// (sửa tay, tab khác vừa lưu) thì từ chối, không ghi đè. Kiểm tra lại dưới khoá ghi của `AppState::apply`.
     pub fn save_config(&self, base: &str, text: &str, subject: String, body: String, flash: String) -> Result<Change> {
-        let rel = crate::settings::FILE;
-        let cur = normalize(&fs::read_to_string(self.root.join(rel)).with_context(|| format!("không đọc được {rel}"))?);
-        if crate::settings::hash(&cur) != base {
-            bail!("vo.toml vừa đổi (sửa tay hoặc tab khác vừa lưu). Tải lại trang rồi sửa lại.");
+        self.save_files(&[(crate::settings::FILE, base, Some(text))], subject, body, flash)
+    }
+
+    /// G16 Đợt 2: ghi (`Some`) hoặc xoá (`None`) nhiều file trong 1 commit. Mỗi file kèm mã băm lúc CEO mở trang
+    /// ([`crate::settings::hash`] của nội dung, `hash("")` = file chưa có): file nào đã khác thì từ chối cả lượt.
+    /// `vo.toml` mới phải đọc được.
+    pub fn save_files(&self, files: &[(&str, &str, Option<&str>)], subject: String, body: String, flash: String) -> Result<Change> {
+        for (rel, base, text) in files {
+            let cur = fs::read_to_string(self.root.join(rel)).map(|t| normalize(&t)).unwrap_or_default();
+            if crate::settings::hash(&cur) != *base {
+                bail!("{rel} vừa đổi (sửa tay hoặc tab khác vừa lưu). Tải lại trang rồi sửa lại.");
+            }
+            if *rel == crate::settings::FILE {
+                let t = text.ok_or_else(|| anyhow::anyhow!("không xoá vo.toml được"))?;
+                crate::config::Config::parse(t).map_err(|e| anyhow::anyhow!("vo.toml mới không đọc được: {e}"))?;
+            }
         }
-        crate::config::Config::parse(text).map_err(|e| anyhow::anyhow!("vo.toml mới không đọc được: {e}"))?;
         let mut p = Pending::default();
-        p.put(rel, text.to_string());
-        self.commit(p, subject, body, flash)
+        for (rel, _, text) in files {
+            if let Some(t) = text {
+                p.put(rel, t.to_string());
+            }
+        }
+        let mut ch = self.commit(p, subject, body, flash)?;
+        for (rel, _, text) in files {
+            if text.is_none() {
+                let path = self.root.join(rel);
+                if path.exists() {
+                    fs::remove_file(&path).with_context(|| format!("không xoá được {rel}"))?;
+                }
+                ch.files.push(rel.to_string());
+            }
+        }
+        Ok(ch)
     }
 }

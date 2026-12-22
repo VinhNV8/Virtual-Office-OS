@@ -106,12 +106,9 @@ impl Ctx {
     fn load(s: &AppState) -> Result<Ctx> {
         let c = s.conn()?;
         let cfg = s.config();
-        let mut agents: Vec<String> = cfg.as_ref().map(|c| c.agents.keys().cloned().collect()).unwrap_or_default();
-        let order = crate::config::ROLE_ORDER;
-        agents.sort_by_key(|a| (order.iter().position(|o| o == a).unwrap_or(99), a.clone()));
-        let mut depts: Vec<String> = cfg.as_ref().map(|c| c.depts.keys().cloned().collect()).unwrap_or_default();
-        let dorder = ["software", "engineering", "facebook", "youtube", "marketing", "sales", "finance"];
-        depts.sort_by_key(|d| (dorder.iter().position(|o| o == d).unwrap_or(99), d.clone()));
+        // G16: thứ tự theo `order` trong vo.toml, mặc định `ROLE_ORDER` / `DEPT_ORDER`
+        let agents: Vec<String> = cfg.as_ref().map(|c| c.roles_sorted()).unwrap_or_default();
+        let depts: Vec<String> = cfg.as_ref().map(|c| c.depts_sorted()).unwrap_or_default();
         Ok(Ctx {
             depts,
             tasks: data::tasks(&c, "")?,
