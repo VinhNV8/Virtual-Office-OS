@@ -117,6 +117,53 @@ pub fn log_oneline(root: &Path, n: usize) -> Result<Vec<String>> {
     Ok(run(c)?.lines().map(String::from).collect())
 }
 
+/// 1 commit đã đổi 1 file (G16: tab Lịch sử của trang Cài đặt).
+#[derive(Debug, Clone)]
+pub struct FileCommit {
+    pub hash: String,
+    pub date: String,
+    pub author: String,
+    pub subject: String,
+}
+
+/// `n` commit mới nhất đã đổi `path` (tương đối từ office/).
+pub fn file_log(root: &Path, path: &str, n: usize) -> Result<Vec<FileCommit>> {
+    let mut c = git(root);
+    c.args(["log", &format!("-{n}"), "--format=%h%x09%ad%x09%an%x09%s", "--date=format:%Y-%m-%d %H:%M", "--", path]);
+    Ok(run(c)?
+        .lines()
+        .filter_map(|l| {
+            let mut p = l.splitn(4, '\t');
+            Some(FileCommit { hash: p.next()?.into(), date: p.next()?.into(), author: p.next()?.into(), subject: p.next().unwrap_or("").into() })
+        })
+        .collect())
+}
+
+/// Mã commit an toàn để đưa vào lệnh git: 4–40 chữ số hex.
+pub fn is_hash(h: &str) -> bool {
+    (4..=40).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Nội dung `path` ở commit `hash`.
+pub fn show_file(root: &Path, hash: &str, path: &str) -> Result<String> {
+    if !is_hash(hash) {
+        bail!("mã commit lạ: {hash}");
+    }
+    let mut c = git(root);
+    c.args(["show", &format!("{hash}:{path}")]);
+    Ok(run(c)? + "\n")
+}
+
+/// Khác biệt của `path` trong commit `hash` (chỉ phần diff).
+pub fn show_diff(root: &Path, hash: &str, path: &str) -> Result<String> {
+    if !is_hash(hash) {
+        bail!("mã commit lạ: {hash}");
+    }
+    let mut c = git(root);
+    c.args(["-c", "core.quotepath=false", "show", "--format=", "--no-color", hash, "--", path]);
+    run(c)
+}
+
 /// Repo đã có ít nhất 1 commit chưa.
 pub fn has_commits(root: &Path) -> bool {
     let mut c = git(root);
