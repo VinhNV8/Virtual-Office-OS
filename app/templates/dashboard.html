@@ -99,6 +99,7 @@
         <div class="grow min0">
           <span class="row"><a href="{{ q.href }}"><code>{{ q.target }}</code></a><span class="ell">{{ q.title }}</span></span>
           {% if !q.wait.is_empty() %}<span class="small muted q-why">Chờ: {{ q.wait }}</span>{% endif %}
+          {% if !q.brain_note.is_empty() %}<span class="small muted q-why">{{ q.brain_note }}</span>{% endif %}
         </div>
         <span class="tag {{ q.prio_class }}">{{ q.prio_label }}</span>
         <span class="qa">{{ q.cmd }} · {{ q.agent }}</span>

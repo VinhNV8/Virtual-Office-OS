@@ -1,0 +1,163 @@
+# Đội ngũ theo chuỗi: thêm CTO, Tester và chuỗi bàn giao kiểu ChatDev
+
+> Trạng thái: **CEO đã duyệt** (22/12/2026): G13, đồng ý mọi đề xuất Q1–Q8 (DEC-0043, DEC-0044, DEC-0045). **A1 xong, A2 xong phần sửa file** (mục 10). Còn A3: chạy thật 1 tính năng ≥ 3 user story, gồm cả kiểm PM lập kế hoạch đúng chuỗi.
+> Nguồn ý tưởng: hình "Agentic Design Patterns: Multi-Agent Collaboration" (ChatDev, Qian và cộng sự, 2023).
+> Nối tiếp [doi-nhan-su-ai-3-mang.md](doi-nhan-su-ai-3-mang.md) (vai trò × phòng ban, DEC-0021) và [G9](G9-trao-doi-giua-nhan-vien.md) (phòng dự án).
+> Bản nháp 2 vai trò mới: [G13-doi-ngu/cto.md](G13-doi-ngu/cto.md), [G13-doi-ngu/tester.md](G13-doi-ngu/tester.md). Đã chép vào `office/agents/roles/` ở A1: từ đây sửa bản trong `office/`, bản trong `specs/` chỉ để lưu lại.
+> Khi duyệt: ghi các quyết định ở mục 9 vào `office/memory/decisions.md` (số DEC tiếp theo: DEC-0043), thêm mục vào PLAN.md.
+
+---
+
+## 1. Ý chính
+
+ChatDev chia việc làm phần mềm thành **4 bước** (Thiết kế → Code → Kiểm thử → Tài liệu). Mỗi bước gồm vài **cặp**: 1 người chỉ đạo, 1 người làm. Mỗi cặp nhận 1 thứ, trả ra 1 thứ cho cặp sau (`{task}` → `{modality}` → `{language}` → `{code}` → … → `{manual}`).
+
+Văn phòng hiện tại **đã có phần lớn**. Thiếu đúng 3 thứ:
+
+| # | ChatDev có | Văn phòng hiện tại | Đề xuất |
+|---|---|---|---|
+| 1 | **CTO** chọn ngôn ngữ, cấu trúc, chỉ đạo người code | Không ai quyết kỹ thuật. `product` không được chọn giải pháp, `coder` tự quyết khi đang code | **+1 vai trò `cto`**: viết thiết kế kỹ thuật giữa spec và code |
+| 2 | **Tester** tách riêng với Reviewer | `reviewer` (Opus) làm cả soát code lẫn QA | **+1 vai trò `tester`**: viết ca kiểm thử từ spec, **trước khi** code |
+| 3 | **Cặp trao đổi nhiều lượt** tới khi chốt | Mỗi task 1 lần chạy. Hỏi qua phòng dự án (G9) được, nhưng không có vòng "chỉ đạo → sửa → chốt" trước khi tới Reviewer | **Để sau** (bước C): đo kết quả của #1 và #2 trước |
+
+**Không làm:** nhân vật pixel như trong hình. G10 đã chốt "không sprite, không avatar động" (G10 mục 1). 2 vai trò mới chỉ cần nhãn và màu như các vai trò khác.
+
+**Không thêm CEO, CPO AI:** CEO là anh. CPO là `product` đang có. Thêm 2 vai trò này chỉ tăng số prompt phải bảo trì, không thêm kỹ năng.
+
+## 2. Bản đồ: hình ChatDev → văn phòng
+
+| Bước ChatDev | Cặp trong hình (chỉ đạo ↔ làm) | Thứ trả ra | Trong văn phòng | Trạng thái |
+|---|---|---|---|---|
+| Thiết kế | CEO ↔ CPO | `{modality}`: làm sản phẩm dạng gì | CEO viết REQ → `pm` lập kế hoạch → `product × software` viết spec → ⛳ CEO duyệt | ✅ có |
+| Thiết kế | CEO ↔ CTO | `{language}`: ngôn ngữ, cấu trúc | `cto × software`: thiết kế kỹ thuật | 🆕 |
+| Code | CTO ↔ Programmer | `{code}` | `coder × software`. Hỏi CTO qua phòng dự án: `@T-<task cto>` (G9 đã có) | ✅ có |
+| Code | Programmer ↔ Designer | `{code}` (giao diện) | `designer × software`: mẫu giao diện HTML/CSS. Phòng `software` cho bối cảnh, không cần vai trò mới | ✅ có, cần thêm 1 dòng trong hồ sơ `designer` |
+| Kiểm thử | Programmer ↔ Reviewer | `{code}` | `reviewer` chấm task `coder`, trả lại tối đa 2 lần (`max_attempts = 2`) | ✅ có |
+| Kiểm thử | Programmer ↔ Tester | `{code}` | `tester × software`: ca kiểm thử viết trước. Coder phải qua hết. Chạy test thật khi có B6 | 🆕 |
+| Tài liệu | CTO ↔ Programmer | `{spec}` | Thiết kế của `cto` + `README.md` của `coder` | 🆕 (qua `cto`) |
+| Tài liệu | CEO ↔ CPO | `{manual}` | `writer × software`: release notes + bài giới thiệu | ✅ có |
+
+## 3. Chuỗi khối Phần mềm sau khi đổi
+
+Thay mục "Phần mềm" trong `office/knowledge/playbooks.md`:
+
+```
+REQ (CEO)
+ └─ pm: lập kế hoạch
+     └─ 1. product × software: spec (US-xx, edge case, câu hỏi mở)
+         └─ ⛳ CEO duyệt spec
+             └─ 2. cto × software: thiết kế kỹ thuật (stack, file, dữ liệu, chia việc theo US)
+                 ├─ 3a. tester × software: ca kiểm thử TC-xx cho từng US-xx      (song song)
+                 ├─ 3b. designer × software: mẫu giao diện (chỉ khi có màn hình) (song song)
+                 └─ 4. coder × software: code, depends_on [2, 3a, 3b]
+                     └─ reviewer: chấm theo AC + TC-xx của tester + Tiêu chí duyệt phòng software
+                         └─ ⛳ CEO chép sang repo, merge
+                             └─ 5. writer × software: release notes, bài giới thiệu
+```
+
+**Tính năng nhỏ** (1–2 user story, không đổi cấu trúc): bỏ bước 2 và 3a, đi như cũ `product → coder`. PM quyết theo số story, ghi lý do trong `project.md` (Q5).
+
+**Vì sao Tester viết test trước khi code, không phải sau:**
+- Hiện chưa ai chạy được code: `Bash` chỉ có `date`, `wc`, `grep`. Không gian repo thật là B6 (G11 mục 3.5), chưa làm. Tester đứng sau coder lúc này chỉ đọc code và đoán: trùng việc Reviewer.
+- Đứng trước, tester đọc spec và thiết kế, viết ca kiểm thử **độc lập với người code**. Coder biết trước "thế nào là xong". Reviewer chấm theo danh sách TC-xx có sẵn, không tự nghĩ ra.
+- Khi có B6: chính các ca kiểm thử này chạy được thật (bước B).
+
+## 4. Hai vai trò mới
+
+Bản đầy đủ ở thư mục [G13-doi-ngu/](G13-doi-ngu/). Tóm tắt:
+
+| | `cto` | `tester` |
+|---|---|---|
+| Làm ra | `thiet-ke.md`: stack lấy từ `knowledge/repos.md`, danh sách file, định dạng dữ liệu, hàm/điểm nối chính, chia việc theo US-xx, rủi ro kỹ thuật | `kiem-thu.md`: ca TC-xx cho từng US-xx (bước, dữ liệu vào, kết quả mong đợi), có thể kèm `tests.html` tự chạy kiểm tra trong trình duyệt |
+| Không được | Viết code sản phẩm (chỉ ví dụ ngắn), thêm thư viện/dịch vụ ngoài mà spec không cần, sửa spec | Viết code sản phẩm, sửa spec hay thiết kế, thêm yêu cầu mới ngoài spec |
+| Gặp chỗ mơ hồ | Hỏi `@pm` hoặc `@ceo` trong phòng dự án | Hỏi `@T-<task cto>` hoặc `@pm` |
+| Model | `sonnet` (Q3) | `sonnet` |
+| Ghi | `<outputs>`, `<task>` (như vai trò thực thi khác) | `<outputs>`, `<task>` |
+| Ngân sách tuần gợi ý | 800K | 1M |
+| Ngân sách 1 task gợi ý | 300K | 300K |
+
+Thêm vào hồ sơ có sẵn:
+- `coder.md`, mục "Cách làm": có task `cto` trong `depends_on` thì theo thiết kế. Có task `tester` thì đi qua từng TC-xx, ghi kết quả từng TC trong Bàn giao. Muốn lệch thiết kế thì hỏi `@T-<task cto>` trước, không tự đổi.
+- `reviewer.md`, mục "Đọc trước khi làm": task `coder` có task `tester` trong `depends_on` thì đọc `kiem-thu.md`, chấm thêm "mọi TC-xx có kết quả ghi trong Bàn giao". Không tự thêm ca kiểm thử mới để trả lại.
+- `designer.md`: thêm dòng "Với phòng `software`: mẫu giao diện HTML/CSS tĩnh cho từng màn hình trong spec, không có logic".
+- `pm.md`: thêm `cto`, `tester` vào danh sách `owner` hợp lệ và bảng "Chọn `owner`".
+
+## 5. Chi phí (ước tính, cần đo)
+
+Theo số liệu nền G11 (48 lần chạy, 22/12/2026): 1 lần chạy `sonnet` khoảng 25–30K token mới, quy đổi khoảng \$0,15–0,20. 1 lần chạy `reviewer` (Opus) khoảng \$0,30 và đang chiếm **58,5%** tổng chi phí.
+
+| | Trước | Sau (tính năng lớn) |
+|---|---|---|
+| Số lần chạy tối thiểu | 7: pm, product, coder, writer + 3 lần reviewer chấm 3 task đó | 11: thêm cto, tester + 2 lần reviewer chấm 2 task đó |
+| Chi phí thêm mỗi tính năng | — | khoảng **+\$1,0** (2 sonnet + 2 Opus) |
+| Ngân sách gợi ý 1 tính năng | 1,0–1,5M token | 1,5–2,0M token |
+
+Chi phí này chỉ đáng nếu **coder bị trả lại ít hơn**. Một lần trả lại = thêm 1 coder + 1 Opus ≈ \$0,5. Cách đo ở mục 7, bước A3. [CẦN ĐO: tỉ lệ task `coder` bị trả lại hiện nay. Mới có 5 lần chạy `coder`, chưa đủ để kết luận.]
+
+Giảm chi phí chấm (Q6): task `cto` và `tester` cho Reviewer chạy `sonnet` thay vì Opus. Cần Rust cho phép chọn model reviewer theo `owner` của task. Nếu G11 đã có cấu hình tương tự thì dùng lại.
+
+## 6. Việc cần sửa để bật vai trò
+
+| Chỗ | Sửa gì |
+|---|---|
+| `office/agents/roles/cto.md`, `tester.md` | Chép từ bản nháp |
+| `office/vo.toml` | Thêm `[agents.cto]`, `[agents.tester]` (mẫu ở mục 6.1) |
+| `office/CLAUDE.md` dòng 58 | Thêm `cto`, `tester` vào danh sách vai trò |
+| `office/agents/roles/pm.md`, `coder.md`, `reviewer.md`, `designer.md` | Như mục 4 |
+| `office/knowledge/playbooks.md` | Chuỗi Phần mềm mới (mục 3) |
+| `app/src/web/fmt.rs` (`fn agent`) | Nhãn, màu: `cto` → "CTO", `tester` → "Tester" |
+| `app/src/standup.rs:103`, `app/src/web/pages.rs:110` | Thêm vào mảng thứ tự vai trò. `grep` thêm mọi chỗ liệt kê cứng tên vai trò (`office_view.rs`, `report.rs`) |
+| `app/tests/fixtures/office-sample/` | Không bắt buộc. Thêm 1 vai trò mẫu nếu test cần |
+
+### 6.1 Mẫu `vo.toml`
+
+```toml
+# --- Đội theo chuỗi (DEC-00xx): 2 vai trò mới ---
+[agents.cto]              # thiết kế kỹ thuật giữa spec và code
+enabled = true
+model = "sonnet"
+weekly_tokens = 800_000
+allowed_tools = ["Read", "Glob", "Grep", "Write", "Edit", "Bash(date:*)", "Bash(wc:*)", "Bash(grep:*)"]
+write = ["<outputs>", "<task>"]
+
+[agents.tester]           # ca kiểm thử viết trước khi code. Chạy test thật: khi có B6
+enabled = true
+model = "sonnet"
+weekly_tokens = 1_000_000
+allowed_tools = ["Read", "Glob", "Grep", "Write", "Edit", "Bash(date:*)", "Bash(wc:*)", "Bash(grep:*)"]
+write = ["<outputs>", "<task>"]
+```
+
+## 7. Các bước
+
+| Bước | Việc | Cần Rust | Xong khi |
+|---|---|---|---|
+| **A0** | Spec này + bản nháp 2 vai trò | Không | ✅ 22/12/2026 |
+| **A1** | Bật vai trò: mục 6 | Ít (nhãn, màu, thứ tự) | ✅ 22/12/2026. `cargo test` xanh, `vo validate` trên `office/` thật không lỗi mới, trang Nhân viên hiện 2 vai trò mới |
+| **A2** | Sửa playbook và 4 hồ sơ vai trò (mục 3, 4) | Không | ✅ phần sửa file 22/12/2026. Kiểm PM lập kế hoạch ra đúng chuỗi, đúng `depends_on`: gộp vào A3 (cần 1 lần chạy PM thật) |
+| **A3** | Chạy thật 1 tính năng ≥ 3 user story | Không | Có số: token, số lần coder bị trả lại, số TC-xx coder đánh trượt rồi tự sửa. CEO đánh giá thiết kế `cto` có dùng được không |
+| **B** | Sau B6: tester chạy test thật, vòng tester → coder | Có (B6) | Tester ghi kết quả chạy thật cho từng TC-xx |
+| **C** | Tuỳ kết quả A3: cặp nhiều lượt (mục 8) | Có | Spec riêng |
+
+## 8. Bước C (phác thảo, chưa làm): cặp chỉ đạo ↔ làm nhiều lượt
+
+Đúng nghĩa "Chat Chain" trong hình. Chỉ làm nếu A3 cho thấy coder vẫn hay bị Reviewer trả lại vì **lệch thiết kế** (không phải vì lỗi nhỏ).
+
+- Task có thêm trường `pair: cto`.
+- Coder chuyển `review` → Dispatcher **chưa gọi Reviewer**, mà xếp 1 lượt cho `cto` (sonnet). CTO ghi mục `## Chỉ đạo` rồi chọn: `chốt` (đi tiếp tới Reviewer) hoặc `sửa` (về `todo`, **không** tăng `attempts`).
+- Tối đa `pair_rounds = 2` lượt `sửa`, rồi bắt buộc tới Reviewer.
+- Tốn thêm 1–2 lần chạy sonnet mỗi task, đổi lấy ít lần chạy Opus hơn.
+- Khác G9 "họp có chủ trì" (G9 mục 16): đây là 2 người, gắn với 1 task, trả ra sản phẩm sửa. Họp là nhiều người, trả ra quyết định.
+
+## 9. Câu hỏi CEO cần chốt
+
+| # | Câu hỏi | Đề xuất |
+|---|---|---|
+| Q1 | Tên vai trò | `cto` và `tester` (giống hình, dễ nhớ). Phương án khác: `architect`, `qa` |
+| Q2 | Tester viết test trước hay sau khi code | **Trước**, cho tới khi có B6. Có B6 thì thêm lượt chạy test sau code (bước B) |
+| Q3 | Model của `cto` | `sonnet`. Chỉ lên `opus` nếu A3 cho thấy thiết kế hay sai |
+| Q4 | Làm bước C (cặp nhiều lượt) không | Để sau A3 |
+| Q5 | Chuỗi đầy đủ áp dụng khi nào | Tính năng ≥ 3 user story hoặc có đổi cấu trúc dữ liệu. Nhỏ hơn đi như cũ |
+| Q6 | Reviewer chấm task `cto`, `tester` bằng model nào | `sonnet` nếu làm được rẻ. Không thì vẫn Opus trong A3, đo rồi tính |
+| Q7 | Ngân sách tuần | `cto` 800K, `tester` 1M. Cộng vào ngân sách phòng `software` |
+| Q8 | Có thêm vai trò CEO/CPO AI không | Không. CEO là anh, CPO là `product` |

@@ -35,7 +35,11 @@
       <h2>Cấu hình chạy</h2>
       <dl class="kv">
         <dt>Trạng thái</dt><dd>{% if cur.enabled %}Đang bật{% else %}Đã tắt{% endif %}</dd>
-        <dt>Công cụ được dùng</dt><dd>{% for t in cur.tools %}<code class="chip">{{ t }}</code>{% endfor %}</dd>
+        <dt>Bộ não</dt><dd>{{ cur.brain }}</dd>
+        <dt>Bộ não dự phòng</dt><dd>{{ cur.fallback }}
+          <div class="small muted">Dùng khi bộ não chính hết lượt gói. Đổi ở <code>brain</code> và <code>fallback</code> trong <code>[agents.{{ cur.a.name }}]</code> của <code>vo.toml</code>.</div></dd>
+        <dt>Công cụ được dùng</dt><dd>{% for t in cur.tools %}<code class="chip">{{ t }}</code>{% endfor %}
+          {% if !cur.tools_note.is_empty() %}<div class="small muted">{{ cur.tools_note }}</div>{% endif %}</dd>
         <dt>Được ghi vào</dt><dd>{% for w in cur.write %}<code class="chip">{{ w }}</code>{% endfor %}
           <div class="small muted"><code>&lt;task&gt;</code> = file task được giao. <code>&lt;outputs&gt;</code> = thư mục <code>outputs/&lt;mã task&gt;/</code> của dự án và các file ghi trong mục Output của task.</div></dd>
       </dl>

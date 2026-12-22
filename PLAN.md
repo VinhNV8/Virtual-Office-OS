@@ -631,7 +631,10 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 - Chỉ khi không vai trò nào chạy được thì cả Dispatcher tạm dừng như trước (`until`). Công ty chỉ dùng Claude chạy y như cũ.
 - Lượt `/reply` không chuyển sang bộ não chưa gắn được phòng dự án. CEO bấm Chạy tiếp thì bỏ mọi giới hạn. Chạy tay 1 việc thì vẫn dùng bộ não của vai trò.
 - **Test:** `tests/brains.rs` thêm 4 test (chuyển sang dự phòng; vai trò khác vẫn chạy; chỉ Claude thì dừng cả; luật chọn bộ não). fake-claude thêm kịch bản `ratelimit-claude`. `tests/dispatcher.rs`: test cũ giả lập hết giờ chờ ở cả 2 nơi.
-- **Chưa làm (để sau khi phần UI của session khác được commit, cùng file):** trang Nhân viên hiện bộ não và bộ não dự phòng của từng vai trò; hàng đợi trên web hiện "chờ hết giới hạn" cho từng việc (giờ chỉ ở dòng trạng thái Dispatcher).
+- **Phần web (làm sau, cùng ngày):**
+  - Trang Nhân viên, mục Cấu hình chạy, có dòng "Bộ não" và "Bộ não dự phòng". Bộ não đang hết lượt thì ghi "· hết lượt gói tới 14:30". Vai trò dùng Codex/Antigravity có ghi chú: danh sách công cụ không được lọc, phạm vi ghi do guard kiểm.
+  - Hàng đợi ở Tổng quan và màn Văn phòng: việc sẵn sàng mà bộ não hết lượt thì ghi "Chờ: Claude hết lượt gói tới …"; chạy bằng bộ não dự phòng thì ghi "chạy bằng Codex (dự phòng)". Cùng luật với Dispatcher (`AppState::brain_for` gọi `pick_brain`).
+  - Test: `tests/brains.rs` kiểm 3 trang trong 2 test giới hạn gói.
 
 **Kết quả 12.5 (22/12/2026), DEC-0041:**
 - **Codex:** `[codex] room = true` (mặc định `false`) thì Runner gắn `vo mcp` bằng `-c mcp_servers.vo.command/args/required/enabled_tools` (`Brain::attach_mcp`), giá trị viết dạng TOML. Danh tính lần chạy nằm trong `args`, như Claude. `required=true`: server lỗi thì Codex dừng. Vai trò dùng Codex khi đó nhận lượt `/reply`; khi tắt thì hàng đợi chỉ cách bật.
@@ -642,6 +645,21 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
   - Cờ `-c mcp_servers.vo.*` có được nhận không (`codex mcp list` không thấy vì chỉ có trong lần chạy).
   - Lệnh MCP có bị tự huỷ trong `codex exec` không (báo lỗi đã biết), có cần `default_tools_approval_mode` không.
   - Tên sự kiện `mcp_tool_call` và trường `server`/`tool`.
+
+### G13 · Đội ngũ theo chuỗi: CTO, Tester
+
+**Vì sao:** khối Phần mềm không có ai quyết kỹ thuật (`product` không chọn giải pháp, `coder` tự quyết khi đang code), và Reviewer (Opus) làm cả soát code lẫn QA. Lấy ý từ mô hình ChatDev (thiết kế → code → kiểm thử → tài liệu, mỗi bước 1 cặp chỉ đạo ↔ làm). Spec: [specs/G13-doi-ngu-chat-chain.md](specs/G13-doi-ngu-chat-chain.md). DEC-0043, DEC-0044, DEC-0045.
+
+**Kết quả A1–A2 (22/12/2026):**
+- 2 vai trò mới `cto` (thiết kế kỹ thuật `thiet-ke.md`) và `tester` (ca kiểm thử `TC-xx` viết trước khi code), đều `sonnet`. File `office/agents/roles/cto.md`, `tester.md`, mục `[agents.cto]`, `[agents.tester]` trong `vo.toml`.
+- Chuỗi Phần mềm mới trong `knowledge/playbooks.md`: `product → ⛳ → cto → (tester ∥ designer) → coder → reviewer → ⛳ → writer`. Chỉ cho tính năng ≥ 3 user story hoặc đổi cấu trúc dữ liệu.
+- Sửa hồ sơ `pm` (owner hợp lệ, bảng chọn owner), `coder` (theo thiết kế, ghi kết quả từng TC), `reviewer` (chấm thêm theo TC và thiết kế), `designer` (mẫu giao diện cho phòng `software`), `office/CLAUDE.md` (danh sách vai trò).
+- Rust: nhãn và màu cho `cto`, `tester` (`web/fmt.rs`). Gom 2 mảng thứ tự vai trò trùng nhau (`standup.rs`, `web/pages.rs`) thành `config::ROLE_ORDER`.
+
+**Còn lại:**
+- [ ] A3: chạy thật 1 tính năng ≥ 3 user story. Đo token, số lần coder bị trả lại, số TC coder tự sửa. CEO đánh giá thiết kế của `cto`
+- [ ] B (sau B6): `tester` chạy test thật sau code
+- [ ] C (tuỳ A3): cặp chỉ đạo ↔ làm nhiều lượt (`pair`, `pair_rounds`)
 
 ---
 
