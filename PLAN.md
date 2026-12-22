@@ -701,6 +701,18 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 - [ ] C · Sửa prompt (code xong 22/12/2026 trên nhánh `g15-c-sua-prompt`, **chưa triển khai**): đề xuất `sua_prompt`, `luat_may` từ giao ban (không tự duyệt), Duyệt = Rust áp đúng 1 chỗ + DEC, đo 5 việc sau, `kem_hon` vào hộp Cần quyết định, nút Hoàn tác, dọn bài học (`Đã chuyển`), mục "Bài học còn hiệu lực" trong hồ sơ `/work`, gợi ý đổi model rẻ hơn (`doi_model`, tối đa 1/tuần). Kết quả: spec mục 10.5. Triển khai: merge, đóng gói, khởi động lại, rồi sửa office theo [specs/G15-tu-cai-thien/office-buoc-c.md](specs/G15-tu-cai-thien/office-buoc-c.md). Xong hẳn khi 1 đề xuất `sua_prompt` thật từ giao ban được duyệt và có số đo sau 5 việc
 - [ ] D · Code app (khi B6 có ≥ 5 task repo xong và đã thử PR thật): `[repos.vo]` chỉ `approve = "branch"`, vùng cấm `protected`
 
+### G16 · Cấu hình trên giao diện
+
+**Vì sao:** mọi thiết lập phải sửa tay trong `vo.toml`; sửa tay lúc agent đang chạy thì guard đổ lỗi cho agent và hoàn tác cả lần chạy (22/12/2026). Một phần thiết lập (tên, màu vai trò, giới hạn) còn nằm cứng trong code. Spec: [specs/G16-cau-hinh-tren-giao-dien.md](specs/G16-cau-hinh-tren-giao-dien.md).
+
+**Nguyên tắc:** `vo.toml` vẫn là nơi lưu duy nhất; trang Cài đặt ghi qua `AppState::apply` (khoá ghi, guard biết file do CEO sửa, commit git), giữ ghi chú bằng `toml_edit`, kiểm tra trước khi ghi.
+
+**Còn lại:**
+- [x] Đợt 1 · Trang `/settings`: tab Chung, Mô-đun, Lịch sử (khôi phục). main aba6546, vo.exe đóng gói 22/12/2026 16:29
+- [ ] Đợt 2 · Vai trò, phòng ban: form, sửa prompt, tên/màu/thứ tự thay `fmt.rs` và `ROLE_ORDER`. Bỏ dòng "Sửa prompt trực tiếp trên UI" ở mục 9 khi làm
+- [ ] Đợt 3 · Repo (nút Kiểm tra), `agents/kiem-tra.toml`, `company/*.md`, `knowledge/*.md`
+- [ ] Đợt 4 · Hằng số ra `[limits]`, `[workflow] planner`/`reviewer`
+
 ---
 
 ## 6. Thư viện Rust dự kiến

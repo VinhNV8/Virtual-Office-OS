@@ -28,6 +28,7 @@ pub mod repo;
 pub mod room;
 pub mod rules;
 pub mod runner;
+pub mod settings;
 pub mod standup;
 pub mod store;
 pub mod watch;

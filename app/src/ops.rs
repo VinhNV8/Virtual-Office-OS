@@ -765,3 +765,21 @@ impl Ceo {
         self.commit(p, format!("ceo: từ chối đề xuất {id} · {}", one_line(&x.title)), reason.clone(), format!("Đã từ chối {id}."))
     }
 }
+
+// ---------- Cài đặt (G16) ----------
+
+impl Ceo {
+    /// Ghi `vo.toml` mới từ trang Cài đặt. `base` = [`crate::settings::hash`] của file lúc CEO mở trang: file đã khác
+    /// (sửa tay, tab khác vừa lưu) thì từ chối, không ghi đè. Kiểm tra lại dưới khoá ghi của `AppState::apply`.
+    pub fn save_config(&self, base: &str, text: &str, subject: String, body: String, flash: String) -> Result<Change> {
+        let rel = crate::settings::FILE;
+        let cur = normalize(&fs::read_to_string(self.root.join(rel)).with_context(|| format!("không đọc được {rel}"))?);
+        if crate::settings::hash(&cur) != base {
+            bail!("vo.toml vừa đổi (sửa tay hoặc tab khác vừa lưu). Tải lại trang rồi sửa lại.");
+        }
+        crate::config::Config::parse(text).map_err(|e| anyhow::anyhow!("vo.toml mới không đọc được: {e}"))?;
+        let mut p = Pending::default();
+        p.put(rel, text.to_string());
+        self.commit(p, subject, body, flash)
+    }
+}
