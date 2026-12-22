@@ -708,7 +708,7 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 **Nguyên tắc:** `vo.toml` vẫn là nơi lưu duy nhất; trang Cài đặt ghi qua `AppState::apply` (khoá ghi, guard biết file do CEO sửa, commit git), giữ ghi chú bằng `toml_edit`, kiểm tra trước khi ghi.
 
 **Còn lại:**
-- [ ] Đợt 1 · Trang `/settings`: tab Chung, Mô-đun, Lịch sử (khôi phục). Nhánh `g16-cau-hinh-ui`, chưa merge
+- [x] Đợt 1 · Trang `/settings`: tab Chung, Mô-đun, Lịch sử (khôi phục). main aba6546, vo.exe đóng gói 22/12/2026 16:29
 - [ ] Đợt 2 · Vai trò, phòng ban: form, sửa prompt, tên/màu/thứ tự thay `fmt.rs` và `ROLE_ORDER`. Bỏ dòng "Sửa prompt trực tiếp trên UI" ở mục 9 khi làm
 - [ ] Đợt 3 · Repo (nút Kiểm tra), `agents/kiem-tra.toml`, `company/*.md`, `knowledge/*.md`
 - [ ] Đợt 4 · Hằng số ra `[limits]`, `[workflow] planner`/`reviewer`
