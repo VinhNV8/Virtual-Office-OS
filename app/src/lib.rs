@@ -18,6 +18,7 @@ pub mod report;
 pub mod room;
 pub mod rules;
 pub mod runner;
+pub mod standup;
 pub mod store;
 pub mod watch;
 pub mod web;

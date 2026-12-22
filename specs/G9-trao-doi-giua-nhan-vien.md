@@ -1,6 +1,6 @@
 # G9 · Phòng dự án: nhân viên AI trao đổi như một team
 
-> Trạng thái: **CEO đã duyệt** (21/12/2026): cách B, đồng ý mọi đề xuất Q2–Q8 ở mục 15. **G9.0 xong** (mục 18). **G9.1 xong** (mục 19). **G9.2 xong** (mục 20). **G9.3 xong** (mục 21). **G9.4 xong** (mục 22). **G9.5 xong** (mục 23).
+> Trạng thái: **CEO đã duyệt** (21/12/2026): cách B, đồng ý mọi đề xuất Q2–Q8 ở mục 15. **G9.0 xong** (mục 18). **G9.1 xong** (mục 19). **G9.2 xong** (mục 20). **G9.3 xong** (mục 21). **G9.4 xong** (mục 22). **G9.5 xong** (mục 23). **G9.6 xong** (mục 24): G9 hoàn tất, đã thêm vào PLAN.md và app/README.md.
 > Nối tiếp [PLAN.md](../PLAN.md) (G0–G8). Khi duyệt xong: thêm mục G9 vào PLAN.md, ghi các quyết định ở mục 10 vào `office/memory/decisions.md`.
 >
 > Lần 1 → lần 2: bỏ cách "hỏi đáp ghi trong file task". Thay bằng **phòng dự án**: agent nhắn qua **công cụ** (MCP server của `vo`), tin nhắn lưu ở **nhật ký ghi thêm + SQLite** (CEO chọn cách B). Thêm việc phát sinh, họp đứng tự động.
@@ -568,3 +568,30 @@ Chưa commit. `office/` có thay đổi ở 6 file luật (agent dùng ngay ở 
 - Bỏ qua = CEO **chốt** (`quyet_dinh`) chủ đề, không chỉ đổi trạng thái task: nếu chỉ đổi `todo` thì câu hỏi còn mở, Dispatcher vẫn xếp lượt trả lời và lần sau task lại chờ.
 - CEO nhắn vào chủ đề nào cũng tính là trả lời mọi câu hỏi trước đó (như G9.3), nên một tin `tra_loi` đủ để giao lại task đang chờ.
 - Chưa có tin tự động "CEO chốt giúp" khi chủ đề quá dài: trang chủ đề hiện lời nhắc, CEO chốt bằng tay.
+
+## 24. Kết quả G9.6 (22/12/2026)
+
+| Phần | Đã làm |
+|---|---|
+| `app/src/standup.rs` (mới) | `due`: dự án `active` chưa có tin họp đứng hôm nay, đã qua `standup_at` (phòng tắt hoặc `standup_at = ""` thì không gửi). `text`: nội dung theo mẫu mục 10. `post_due`: ghi `thong_bao` gửi `@all` vào `room/system-<tháng>.jsonl`, chủ đề `TH-hop-dung-<dự án>` (tin đầu tiên mở chủ đề "Họp đứng hằng ngày · P-…") |
+| `app/src/web/mod.rs` | Việc định kỳ của `vo serve` (`chores`, cùng chỗ viết báo cáo) gửi họp đứng, commit `room: họp đứng dd/mm (P-…)`, ghi chú ở thanh bên |
+| `app/src/main.rs` | `vo standup`: in trước tin họp đứng hôm nay của mọi dự án đang chạy, không ghi gì |
+| `PLAN.md`, `app/README.md` | Thêm G9 |
+| Test | `tests/room.rs` thêm 3 test: nội dung (hôm qua / hôm nay / vướng / đang chờ / chờ CEO, lý do chờ của Dispatcher, dự án không có gì thì không gửi); gửi sau giờ kể cả mở máy muộn, mỗi ngày 1 lần, hôm sau ghi tiếp vào cùng kênh, có commit, office hợp lệ; tắt khi phòng tắt hoặc `standup_at` rỗng |
+
+Mẫu (từ test):
+
+```
+Họp đứng 23/12 · P-002
+- pm: hôm qua không chạy. Hôm nay: trả lời TH-20261222-094738-1. Vướng: không
+- marketing: hôm qua T-0002 (→ waiting). Hôm nay: T-0004. Vướng: T-0002 chờ @pm, T-0005 bị chặn
+- Đang chờ: TH-20261222-094738-1 chờ @pm (từ 09:47 hôm qua)
+- Chờ CEO: T-0005 bị chặn: "Chọn hosting nào?"
+```
+
+**Cách hiểu đã chọn:**
+- "Kênh của dự án" = 1 chủ đề cố định mỗi dự án (`TH-hop-dung-P-…`), không mở chủ đề mới mỗi ngày: danh sách `/room` gọn, cả lịch sử họp đứng nằm 1 chỗ. Kênh không dính task nào nên **không** được nạp vào hồ sơ agent (không tốn token).
+- "Ngày làm việc" = mọi ngày (nhân viên AI làm cả cuối tuần). Dự án không có gì để báo (không ai chạy hôm qua, không còn việc, không chờ ai) thì không gửi.
+- "Viết bù": mở máy sau giờ họp thì gửi ngay. Không gửi bù cho ngày đã qua: họp đứng của hôm qua đã cũ, báo cáo ngày đã có số liệu đó.
+- "Hôm qua" = các lần chạy **bắt đầu** trong ngày hôm qua của task trong dự án. Trạng thái sau mũi tên là trạng thái hiện tại của task.
+- Office thật lúc làm G9.6 không có dự án `active` (P-001 đến P-005 đã xong), nên `vo standup` in "Không có dự án nào đang chạy".

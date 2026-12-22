@@ -973,3 +973,77 @@ async fn report_has_a_room_line() {
     let y = d - chrono::Duration::days(1);
     assert!(vo::report::room_line(&o, y, y).starts_with("Phòng: 0 tin, 0 chủ đề mới"));
 }
+
+// ---------- G9.6: họp đứng ----------
+
+fn at(d: chrono::NaiveDate, hm: &str) -> NaiveDateTime {
+    NaiveDateTime::parse_from_str(&format!("{d} {hm}:00"), "%Y-%m-%d %H:%M:%S").unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn standup_summarises_yesterday_today_and_blockers() {
+    let (_t, root) = setup("ask-pm", true);
+    let (_, th) = waiting_on_pm(&root).await;
+    w(&root, &format!("{P2}/tasks/T-0005.md"), &task("T-0005", "P-002", "blocked", "ok").replace("blocked_reason: \"\"", "blocked_reason: \"Chọn hosting nào?\""));
+    let o = Office::load(&root);
+    let tomorrow = at(vo::runner::now().date() + chrono::Duration::days(1), "09:00");
+    let t = vo::standup::text(&o, "P-002", tomorrow).unwrap();
+    let lines: Vec<&str> = t.lines().collect();
+    assert_eq!(lines[0], format!("Họp đứng {} · P-002", tomorrow.format("%d/%m")), "{t}");
+    assert!(lines.contains(&format!("- pm: hôm qua không chạy. Hôm nay: trả lời {th}. Vướng: không").as_str()), "{t}");
+    assert!(lines.contains(&"- marketing: hôm qua T-0002 (→ waiting). Hôm nay: T-0004. Vướng: T-0002 chờ @pm, T-0005 bị chặn"), "{t}");
+    assert!(lines.iter().any(|l| l.starts_with(&format!("- Đang chờ: {th} chờ @pm (từ ")) && l.ends_with("hôm qua)")), "{t}");
+    assert!(lines.contains(&"- Chờ CEO: T-0005 bị chặn: \"Chọn hosting nào?\""), "{t}");
+    // Việc hôm nay chưa chạy được: ghi lý do chờ của Dispatcher, giữ nguyên mã task
+    w(&root, &format!("{P2}/tasks/T-0004.md"), &task("T-0004", "P-002", "todo", "ok").replace("depends_on: []", "depends_on: [T-0002]"));
+    let t = vo::standup::text(&Office::load(&root), "P-002", tomorrow).unwrap();
+    let l = t.lines().find(|l| l.starts_with("- marketing:")).unwrap();
+    assert!(l.contains("Hôm nay: T-0004 còn chờ T-0002 xong. Vướng:"), "{l}");
+    // Dự án không có gì để báo
+    w(&root, &format!("{P3}/tasks/T-0009.md"), &task("T-0009", "P-003", "done", "ok"));
+    assert_eq!(vo::standup::text(&Office::load(&root), "P-003", tomorrow), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn standup_posts_once_a_day_after_its_time() {
+    let (_t, root) = setup("ok", true);
+    let d = vo::runner::now().date();
+    let o = Office::load(&root);
+    assert_eq!(vo::standup::due(&o, at(d, "08:29")), Vec::<String>::new(), "chưa tới 08:30");
+    let active: Vec<String> = o.projects.iter().filter(|p| p.status == vo::model::ProjectStatus::Active).map(|p| p.id.clone()).collect();
+    assert_eq!(vo::standup::due(&o, at(d, "10:00")), active, "mở máy muộn vẫn gửi");
+
+    let s = web(&root);
+    let notes = s.chores(at(d, "10:00"));
+    assert!(notes.iter().any(|n| n.contains("họp đứng: P-002")), "{notes:?}");
+    let log = Command::new("git").arg("-C").arg(&root).args(["log", "--format=%s"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&log.stdout).lines().any(|l| l.starts_with("room: họp đứng ") && l.contains("P-002")), "có commit họp đứng");
+    git_clean(&root);
+    let ts = threads(&root);
+    let ch = ts.iter().find(|t| t.id == "TH-hop-dung-P-002").expect("kênh họp đứng");
+    assert_eq!((ch.title.as_str(), ch.opened_by.as_str(), ch.messages.len()), ("Họp đứng hằng ngày · P-002", "system", 1));
+    assert!(ch.waiting_on.is_empty() && !ch.closed);
+    assert_eq!(errors(&root), Vec::<String>::new());
+
+    // Cùng ngày: không gửi lần 2. Hôm sau: thêm 1 tin vào đúng kênh, không mở chủ đề mới
+    assert_eq!(vo::standup::post_due(&root, at(d, "17:00")).unwrap().1, Vec::<String>::new());
+    let (files, sent) = vo::standup::post_due(&root, at(d + chrono::Duration::days(1), "08:30")).unwrap();
+    assert!(sent.contains(&"P-002".to_string()) && files.len() == 1, "{sent:?} {files:?}");
+    let ts2 = threads(&root);
+    assert_eq!(ts2.len(), ts.len());
+    assert_eq!(ts2.iter().find(|t| t.id == "TH-hop-dung-P-002").unwrap().messages.len(), 2);
+    assert_eq!(errors(&root), Vec::<String>::new());
+    // Agent đang làm task không bị nạp kênh họp đứng vào hồ sơ (không dính task nào)
+    let o = Office::load(&root);
+    assert!(!room::linked(&o, ts2.iter().find(|t| t.id == "TH-hop-dung-P-002").unwrap(), "T-0002"));
+}
+
+#[test]
+fn standup_off_when_room_off_or_time_empty() {
+    let (_t, root) = setup("ok", false);
+    let d = vo::runner::now().date();
+    assert_eq!(vo::standup::due(&Office::load(&root), at(d, "12:00")), Vec::<String>::new(), "phòng tắt");
+    let (_t2, root2) = setup("ok", true);
+    w(&root2, "vo.toml", &(read(&root2, "vo.toml") + "standup_at = \"\"\n"));
+    assert_eq!(vo::standup::due(&Office::load(&root2), at(d, "12:00")), Vec::<String>::new(), "standup_at rỗng");
+}

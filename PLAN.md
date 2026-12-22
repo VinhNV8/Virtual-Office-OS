@@ -503,6 +503,33 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
   - `office/vo.toml`: `workers = "auto"`, `max_workers = 4`. Test thêm: 1 unit test, 2 test tích hợp (tăng khi có việc chờ, giảm một nửa và nhớ sau khi mở lại).
 - **Còn biết:** file sửa ngoài web (VS Code) trong lúc agent chạy vẫn bị tính cho agent, như trước G8. Test `web_run_button_live_page_and_stop` có thể lỗi khi máy rất bận: test đọc `/runs` trước khi index được dựng lại (có từ trước G8).
 
+### G9 · Phòng dự án: nhân viên AI trao đổi như một team
+
+**Vì sao:** mỗi nhân viên AI chỉ thấy file của task mình. Có câu hỏi thì chỉ có cách chuyển `blocked` chờ CEO, không hỏi được người làm task trước hay PM. Spec: [specs/G9-trao-doi-giua-nhan-vien.md](specs/G9-trao-doi-giua-nhan-vien.md).
+
+**Kết quả 21–22/12/2026:**
+- **Bàn giao (G9.1):** người làm viết mục `## Bàn giao` khi xong task. Hồ sơ của task phụ thuộc được nạp sẵn mục này.
+- **Phòng dự án (G9.2):**
+  - Tin nhắn lưu ở nhật ký ghi thêm `.jsonl` (gốc), gồm `runs/<tháng>/RUN-….room.jsonl` và `room/{ceo,system}-<tháng>.jsonl`. SQLite chỉ là index (bảng `messages`, `threads`).
+  - Agent nhắn qua MCP server của `vo` (`vo mcp`, 2 công cụ `room_read`, `room_post`). Người gửi do Rust điền, có trần tin và trần chủ đề.
+- **Trả lời theo lượt (G9.3):**
+  - Hỏi xong mà không làm tiếp được thì task chuyển `waiting`.
+  - Dispatcher xếp lượt `/reply` cho người được hỏi (PM, hoặc người làm `T-xxxx`). Có trả lời thì task tự về `todo`.
+  - Token của lượt trả lời trừ vào task người hỏi.
+- **Việc phát sinh (G9.4):**
+  - Agent gửi `de_xuat_task`. PM tạo task mới trong lượt `/reply`, trong giới hạn số chỗ và ngân sách dự án; vượt giới hạn thì task `blocked` chờ CEO duyệt.
+  - Rust nối task mới vào `depends_on` của task đề xuất.
+- **Web + CEO (G9.5):**
+  - Trang `/room` (danh sách chủ đề) và `/room/TH-…` (dòng tin, ô CEO nhắn).
+  - Nút **Bỏ qua, làm theo phương án mặc định** cho task đang chờ.
+  - Phần phòng ở trang task, lần chạy, tổng quan, dự án; huy hiệu "chờ CEO" trên thanh bên.
+  - Báo cáo có dòng "Phòng: …".
+- **Họp đứng (G9.6):**
+  - Sau `standup_at` mỗi ngày, `vo serve` gửi 1 tin vào kênh `TH-hop-dung-<dự án>` của mỗi dự án đang chạy, 0 token. Nội dung: hôm qua mỗi vai trò làm gì, hôm nay việc gì, vướng gì, đang chờ ai, việc chờ CEO.
+  - Mỗi ngày chỉ gửi 1 lần. `vo standup` xem trước, không ghi gì.
+- **Test:** `tests/room.rs` 28 test (+2 test với claude thật, chạy tay). fake-claude gọi `vo mcp` bằng JSON-RPC thật.
+- **Bật dùng:** đóng gói lại `bin/vo.exe` (`dong-goi.cmd`) rồi đặt `[room] enabled = true` trong `office/vo.toml`. Phòng tắt thì chạy y như trước G9.
+
 ### G10 · Văn phòng trực quan
 
 **Vì sao:** thông tin "đang kẹt ở đâu" nằm rải ở 4–5 trang (hàng đợi, trang task, Cần duyệt, thanh bên). Spec: [specs/G10-van-phong-truc-quan.md](specs/G10-van-phong-truc-quan.md).

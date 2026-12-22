@@ -39,6 +39,8 @@ enum Cmd {
         #[arg(long)]
         date: Option<String>,
     },
+    /// Xem trước tin họp đứng hôm nay của các dự án đang chạy (G9.6). Không ghi gì: `vo serve` tự gửi sau `standup_at`
+    Standup,
     /// Sao lưu toàn bộ lịch sử office/ thành 1 file git bundle (xem [backup] trong vo.toml)
     Backup,
     /// MCP server phòng dự án cho 1 lần chạy agent (claude tự chạy theo `--mcp-config` của Runner, G9.2)
@@ -136,6 +138,23 @@ fn run() -> Result<ExitCode> {
             };
             let p = vo::report::write(&o, &cfg, k, d, now)?;
             println!("Đã viết {p}");
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Standup => {
+            let o = Office::load(&root);
+            let now = vo::runner::now();
+            let mut any = false;
+            for p in o.projects.iter().filter(|p| p.status == vo::model::ProjectStatus::Active) {
+                let sent = if vo::standup::due(&o, now).contains(&p.id) { "" } else { " (hôm nay đã gửi, hoặc chưa tới giờ / phòng tắt)" };
+                match vo::standup::text(&o, &p.id, now) {
+                    Some(t) => println!("{t}{sent}\n"),
+                    None => println!("{}: không có gì để báo\n", p.id),
+                }
+                any = true;
+            }
+            if !any {
+                println!("Không có dự án nào đang chạy");
+            }
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Backup => {

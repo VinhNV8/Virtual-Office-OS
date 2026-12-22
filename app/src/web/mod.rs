@@ -435,6 +435,18 @@ impl AppState {
             }
             notes.push(n);
         }
+        // G9.6: họp đứng trong phòng dự án
+        match crate::standup::post_due(&self.0.root, now) {
+            Ok((files, sent)) if !sent.is_empty() => {
+                let mut n = format!("{} họp đứng: {}", now.format("%H:%M"), sent.join(", "));
+                if git::is_repo(&self.0.root) && let Err(e) = git::commit(&self.0.root, &files, &format!("room: họp đứng {} ({})", now.format("%d/%m"), sent.join(", ")), &g.name, &g.email) {
+                    n.push_str(&format!(" (chưa commit: {e})"));
+                }
+                notes.push(n);
+            }
+            Ok(_) => {}
+            Err(e) => notes.push(format!("Họp đứng lỗi: {e:#}")),
+        }
         let daily = written.iter().any(|(k, _)| *k == crate::report::Kind::Daily);
         if let Some(cfg) = &cfg
             && daily
