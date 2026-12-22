@@ -709,7 +709,7 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 
 **Còn lại:**
 - [x] Đợt 1 · Trang `/settings`: tab Chung, Mô-đun, Lịch sử (khôi phục). main aba6546, vo.exe đóng gói 22/12/2026 16:29
-- [ ] Đợt 2 · Vai trò, phòng ban: form, sửa prompt, tên/màu/thứ tự thay `fmt.rs` và `ROLE_ORDER`. Bỏ dòng "Sửa prompt trực tiếp trên UI" ở mục 9 khi làm
+- [ ] Đợt 2 · Vai trò, phòng ban: form, sửa prompt, tên/màu/thứ tự thay `fmt.rs` và `ROLE_ORDER`. (CEO đồng ý 22/12/2026, đã bỏ dòng "Sửa prompt trực tiếp trên UI" ở mục 9). Xong trên nhánh `g16-dot2`, chưa merge
 - [ ] Đợt 3 · Repo (nút Kiểm tra), `agents/kiem-tra.toml`, `company/*.md`, `knowledge/*.md`
 - [ ] Đợt 4 · Hằng số ra `[limits]`, `[workflow] planner`/`reviewer`
 
@@ -766,7 +766,6 @@ Không cần: ORM, framework frontend, Docker, message queue, Redis.
 
 - Nhiều người dùng, đăng nhập, phân quyền
 - Kéo thả thẻ trên Kanban (dùng nút đổi trạng thái là đủ)
-- Sửa prompt trực tiếp trên UI (sửa bằng VS Code)
 - Gọi API trả phí, MCP server riêng, tích hợp Slack/Email
 - App mobile (UI web vẫn xem được trên điện thoại)
 

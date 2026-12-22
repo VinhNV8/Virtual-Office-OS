@@ -100,8 +100,7 @@ pub fn text(o: &Office, project: &str, now: NaiveDateTime) -> Option<String> {
     let mut roles: Vec<String> = done.keys().cloned().collect();
     roles.extend(tasks.iter().filter(|t| !matches!(t.status, TaskStatus::Done | TaskStatus::Cancelled)).map(|t| t.owner.clone()));
     roles.extend(q.iter().map(|i| i.agent.clone()));
-    let order = crate::config::ROLE_ORDER;
-    roles.sort_by_key(|a| (order.iter().position(|o| o == a).unwrap_or(99), a.clone()));
+    roles.sort_by_key(|a| cfg.role_rank(a));
     roles.dedup();
 
     let all = room::threads(o);

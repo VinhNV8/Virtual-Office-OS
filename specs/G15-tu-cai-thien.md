@@ -1,6 +1,6 @@
 # G15 · Tự cải thiện: công ty học từ chính lỗi của mình
 
-> Trạng thái: **CEO đã duyệt** (22/12/2026): G15 theo đề xuất Q1–Q7 (DEC-0052, DEC-0053, DEC-0054). **Bước A xong, đang chạy** (main 173ea95, mục 10.3). **Bước B đang chạy** (main 4820926, office 1d82e9a, từ 16:13, mục 10.4). **Bước C xong trên nhánh** `g15-c-sua-prompt`, chưa triển khai (mục 10.5).
+> Trạng thái: **CEO đã duyệt** (22/12/2026): G15 theo đề xuất Q1–Q7 (DEC-0052, DEC-0053, DEC-0054). **Bước A xong, đang chạy** (main 173ea95, mục 10.3). **Bước B đang chạy** (main 4820926, office 1d82e9a, từ 16:13, mục 10.4). **Bước C đang chạy** (main 866597a, office 3b255c0, từ 16:56, mục 10.5).
 > Nguồn ý tưởng: đề xuất "3 cấp tự cải thiện" (prompt → code → kiến trúc) của CEO, đối chiếu với dữ liệu thật trong `office/` ngày 22/12/2026.
 > Nối tiếp [doi-nhan-su-ai-3-mang.md](doi-nhan-su-ai-3-mang.md) mục 13 (B2.5: hộp đề xuất, giao ban tuần, DEC-0037) và B6 (repo thật, DEC-0049, DEC-0050).
 > Đã ghi: DEC-0052 (G15, thứ tự A → D, nguyên tắc, điều kiện mở bước D), DEC-0053 (luật máy), DEC-0054 (sửa prompt, gợi ý đổi model). PLAN.md mục G15.
@@ -295,7 +295,10 @@ Nghiên cứu về agent tự sửa mình ghi nhận rủi ro agent tối ưu đ
 - File luật thật (K-001 designer README, K-002 tiêu đề, K-003 số từ) kiểm trên bản sao `office/`: `vo validate` 0 lỗi, 0 cảnh báo.
 - Test: `tests/checks.rs` (6: trượt → trả lại → chặn, không qua Reviewer, hồ sơ lần 2, số đo theo mã luật; đạt → giữ `review`; không có file luật / `enabled = false`; luật lỗi; guard; đề xuất sai phòng ban), 3 unit test trong `checks.rs`, thêm 1 trong `metrics.rs`. Toàn bộ `cargo test` xanh (1 lần `brains::limited_claude_falls_back_to_codex` hỏng ở kiểm tra trang Tổng quan khi chạy cả bộ, chạy lại 3/3 xanh), `clippy` không cảnh báo.
 
-### 10.5 Kết quả bước C (22/12/2026, nhánh `g15-c-sua-prompt`, chưa triển khai)
+### 10.5 Kết quả bước C (22/12/2026, chạy từ 16:56: main 866597a, office 3b255c0)
+
+- **Triển khai:** server PID 20156 (bản cũ giữ ở `bin/vo.exe.truoc-G15C`), office 3b255c0 (`de-xuat.md`, `lessons.md`). Ngay lần đầu chạy, Rust tạo **DX-0004**: gợi ý `writer` sonnet → haiku (12 việc, 11/12 đạt ngay lần đầu, 0.42 USD/việc), chờ CEO.
+- **Còn đo:** 1 đề xuất `sua_prompt` thật từ giao ban được duyệt và có số đo sau 5 việc.
 
 - **Loại đề xuất mới** (`ProposalKind`): `sua_prompt`, `luat_may`, `doi_model`. Đề xuất sửa file có thêm frontmatter `file`, `role`, `measure`, `baseline`, `applied` và 2 mục `## Tìm` / `## Thay bằng` (khối mã) **nằm sau `## Log`**, vì đoạn nguyên văn có thể chứa dòng `## Log` của hồ sơ vai trò, mà Log được ghi vào mục `## Log` đầu tiên. Đọc mục (`section_lines`) giờ bỏ qua dòng `## ` nằm trong khối mã.
 - **Agent viết** `#### Tìm` / `#### Thay bằng` + 1 khối mã ngay dưới đề xuất (`parse_ideas`). `sửa prompt` và `luật máy` không bắt buộc `Token`.

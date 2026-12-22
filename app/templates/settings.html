@@ -11,6 +11,8 @@
 <div class="tabs" role="tablist" aria-label="Nhóm cài đặt">
   <a role="tab" href="?tab=chung" aria-selected="{% if tab == "chung" %}true{% else %}false{% endif %}">Chung</a>
   <a role="tab" href="?tab=mo-dun" aria-selected="{% if tab == "mo-dun" %}true{% else %}false{% endif %}">Mô-đun</a>
+  <a role="tab" href="?tab=vai-tro" aria-selected="{% if tab == "vai-tro" %}true{% else %}false{% endif %}">Vai trò</a>
+  <a role="tab" href="?tab=phong-ban" aria-selected="{% if tab == "phong-ban" %}true{% else %}false{% endif %}">Phòng ban</a>
   <a role="tab" href="?tab=lich-su" aria-selected="{% if tab == "lich-su" %}true{% else %}false{% endif %}">Lịch sử</a>
 </div>
 
@@ -61,33 +63,93 @@
 {% else if !config_ok %}
 <section class="card pad"><p class="alert">vo.toml đang lỗi nên chưa sửa trên web được. Xem lỗi ở trang <a href="/decisions">Cần duyệt</a>, khôi phục bản tốt ở tab <a href="?tab=lich-su">Lịch sử</a>, hoặc sửa tay.</p></section>
 
+{% else if tab == "vai-tro" || tab == "phong-ban" %}
+<datalist id="models"><option value="haiku"><option value="sonnet"><option value="opus"></datalist>
+<div class="set-split">
+  <aside class="card pad set-list" aria-label="Danh sách {{ noun }}">
+    <ul>
+    {% for e in entries %}
+      <li><a href="?tab={{ tab }}&amp;name={{ e.name }}"{% if e.on %} class="on" aria-current="true"{% endif %}{% if !e.enabled %} title="Đang tắt"{% endif %}><i class="dot-c" style="background: {{ e.color }}"></i><span{% if !e.enabled %} class="muted"{% endif %}>{{ e.label }}</span> <code class="muted small">{{ e.name }}</code>{% if !e.enabled %} <span class="muted small">(tắt)</span>{% endif %}</a></li>
+    {% endfor %}
+    </ul>
+    <details class="set-add"{% if !new_name.is_empty() %} open{% endif %}>
+      <summary>+ Thêm {{ noun }}</summary>
+      <form method="post" action="/settings/{{ tab }}" class="act-form">
+        <label for="n-name">Tên (mã) <span class="red">*</span></label>
+        <input id="n-name" name="new_name" value="{{ new_name }}" required pattern="[a-z][a-z0-9_\-]{0,30}" placeholder="vd data-analyst">
+        <label for="n-label">Tên hiển thị</label>
+        <input id="n-label" name="new_label" value="{{ new_label }}" placeholder="vd Phân tích dữ liệu">
+        <label for="n-copy">Sao chép từ</label>
+        <select id="n-copy" name="copy"><option value="">(không, dùng prompt mẫu)</option>{% for (n, l) in copy_opts %}<option value="{{ n }}">{{ l }} ({{ n }})</option>{% endfor %}</select>
+        <span class="muted small">Mục mới luôn tắt. Đọc lại prompt và cấu hình rồi bật.</span>
+        <div class="actions"><button class="btn primary">Thêm</button></div>
+      </form>
+    </details>
+  </aside>
+  <div class="min0">
+  {% if let Some(c) = cur %}
+  {% for w in c.warnings %}<div class="alert warn">{{ w }}</div>{% endfor %}
+  <form method="post" action="/settings/{{ tab }}/{{ c.name }}" class="settings-form">
+    <input type="hidden" name="base" value="{{ base }}">
+    <input type="hidden" name="prompt_base" value="{{ c.prompt_base }}">
+    <section class="card pad">
+      <h2>{{ c.label }} <span class="muted small"><code>[{% if tab == "vai-tro" %}agents{% else %}depts{% endif %}.{{ c.name }}]</code></span></h2>
+      <div class="set-grid">
+      {% for f in c.fields %}
+      {% include "settings_field.html" %}
+      {% endfor %}
+      </div>
+    </section>
+    <section class="card pad act-form">
+      <label for="s-prompt">Prompt <code class="muted small">{{ c.prompt_path }}</code></label>
+      <textarea id="s-prompt" name="prompt" rows="22" class="mono" spellcheck="false">{{ c.prompt }}</textarea>
+      <span class="muted small">Nhân viên đọc file này mỗi lần chạy. Lần chạy đang diễn ra vẫn dùng bản cũ.</span>
+      <label for="s-note">Ghi chú <span class="muted small">(tuỳ chọn, ghi vào commit)</span></label>
+      <input id="s-note" name="note" value="{{ note }}" placeholder="Vì sao đổi?">
+      <div class="actions"><button class="btn primary">Lưu</button> <a href="?tab={{ tab }}&amp;name={{ c.name }}" class="muted">Huỷ thay đổi</a></div>
+    </section>
+  </form>
+  {% if tab == "vai-tro" %}
+  <section class="card pad">
+    <h2>Thử đường dẫn</h2>
+    <form method="get" action="/settings" class="act-form set-try">
+      <input type="hidden" name="tab" value="vai-tro"><input type="hidden" name="name" value="{{ c.name }}">
+      <label for="s-thu">Đường dẫn tính từ office/ <span class="muted small">(vd projects/P-001-x/project.md)</span></label>
+      <div class="row"><input id="s-thu" name="thu" value="{{ c.thu }}"><button class="btn">Thử</button></div>
+    </form>
+    {% if !c.thu_result.is_empty() %}
+    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Glob trong <code>write</code></th><th>Kết quả</th></tr></thead><tbody>
+    {% for (g, r) in c.thu_result %}<tr><td><code>{{ g }}</code></td><td>{{ r }}</td></tr>{% endfor %}
+    </tbody></table></div>
+    {% endif %}
+  </section>
+  {% endif %}
+  <section class="card pad">
+    <h2>Xoá {{ noun }}</h2>
+    {% if c.blockers.is_empty() %}
+    <form method="post" action="/settings/{{ tab }}/{{ c.name }}/xoa">
+      <input type="hidden" name="base" value="{{ base }}">
+      <p class="muted small">Xoá bảng <code>[{% if tab == "vai-tro" %}agents{% else %}depts{% endif %}.{{ c.name }}]</code> trong vo.toml và file <code>{{ c.prompt_path }}</code>, trong 1 commit.</p>
+      <button class="btn danger" data-confirm="Xoá {{ noun }} {{ c.name }}? Khôi phục được bằng git.">Xoá {{ c.name }}</button>
+    </form>
+    {% else %}
+    <ul class="muted small">{% for b in c.blockers %}<li>{{ b }}</li>{% endfor %}</ul>
+    {% endif %}
+  </section>
+  {% else %}
+  <section class="card pad"><p class="empty">Chưa có {{ noun }} nào. Thêm ở cột bên trái.</p></section>
+  {% endif %}
+  </div>
+</div>
+
 {% else %}
-<form method="post" action="/settings/{{ tab }}" class="settings-form">
-  <input type="hidden" name="base" value="{{ base }}">
+<form method="post" action="/settings/{{ tab }}" class="settings-form">  <input type="hidden" name="base" value="{{ base }}">
   {% for sec in sections %}
   <section class="card pad">
     <h2>{{ sec.title }} <span class="muted small"><code>[{{ sec.name }}]</code></span></h2>
     <div class="set-grid">
     {% for f in sec.fields %}
-      <div class="set-f act-form{% if !f.error.is_empty() %} bad{% endif %}">
-        {% if f.kind == "bool" %}
-        <label class="check"><input type="checkbox" name="{{ f.name }}" value="true"{% if f.checked %} checked{% endif %}> {{ f.label }}{% if f.restart %} <span class="tag st-review" title="Chỉ đọc lúc mở vo serve">cần khởi động lại</span>{% endif %}</label>
-        {% else %}
-        <label for="s-{{ f.name }}">{{ f.label }}{% if f.restart %} <span class="tag st-review">cần khởi động lại</span>{% endif %}</label>
-        {% if f.kind == "choice" %}
-        <select id="s-{{ f.name }}" name="{{ f.name }}">{% for o in f.options %}<option{% if *o == f.value %} selected{% endif %}>{{ o }}</option>{% endfor %}</select>
-        {% else if f.kind == "int" %}
-        <input id="s-{{ f.name }}" name="{{ f.name }}" value="{{ f.value }}" inputmode="numeric" title="Từ {{ f.min }} tới {{ f.max }}">
-        {% else if f.kind == "time" %}
-        <input id="s-{{ f.name }}" name="{{ f.name }}" value="{{ f.value }}" placeholder="HH:MM" pattern="([01][0-9]|2[0-3]):[0-5][0-9]">
-        {% else %}
-        <input id="s-{{ f.name }}" name="{{ f.name }}" value="{{ f.value }}">
-        {% endif %}
-        {% endif %}
-        {% if !f.error.is_empty() %}<span class="red small" role="alert">{{ f.error }}</span>{% endif %}
-        {% if !f.help.is_empty() %}<span class="muted small">{{ f.help }}</span>{% endif %}
-        <span class="muted small"><code>{{ f.name }}</code></span>
-      </div>
+      {% include "settings_field.html" %}
     {% endfor %}
     </div>
   </section>
@@ -98,6 +160,6 @@
     <div class="actions"><button class="btn primary">Lưu</button> <a href="?tab={{ tab }}" class="muted">Huỷ thay đổi</a></div>
   </section>
 </form>
-<p class="muted small">Vai trò, phòng ban và repo: sửa trên web từ G16 Đợt 2–3. Hiện vẫn sửa trong <code>vo.toml</code>.</p>
+<p class="muted small">Repo: sửa trên web từ G16 Đợt 3. Hiện vẫn sửa trong <code>vo.toml</code>.</p>
 {% endif %}
 {% endblock %}

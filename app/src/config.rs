@@ -6,6 +6,9 @@ use std::collections::BTreeMap;
 /// Thứ tự hiện vai trò trên web và trong họp đứng, theo chuỗi làm việc. Vai trò không có ở đây xếp cuối, theo tên.
 pub const ROLE_ORDER: [&str; 11] = ["pm", "product", "cto", "tester", "coder", "writer", "researcher", "designer", "producer", "analyst", "reviewer"];
 
+/// Thứ tự mặc định của phòng ban (G16: trước đây cứng trong `web/pages.rs`).
+pub const DEPT_ORDER: [&str; 7] = ["software", "engineering", "facebook", "youtube", "marketing", "sales", "finance"];
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
     pub office: OfficeCfg,
@@ -322,6 +325,18 @@ pub struct AgentCfg {
     /// Thiếu = không có, vai trò chờ hết giới hạn
     #[serde(default)]
     pub fallback: Option<crate::brain::Brain>,
+    /// G16: tên hiển thị trên web. Rỗng = bảng mặc định trong `web/fmt.rs`
+    #[serde(default)]
+    pub label: String,
+    /// G16: màu `#RRGGBB` trên web. Rỗng = bảng mặc định
+    #[serde(default)]
+    pub color: String,
+    /// G16: thứ tự hiện, số nhỏ đứng trước. Thiếu = theo [`ROLE_ORDER`]
+    #[serde(default)]
+    pub order: Option<i64>,
+    /// G16: 1 câu "làm việc gì", nạp cho PM ở mục Đội hiện có
+    #[serde(default)]
+    pub description: String,
 }
 
 /// Phòng ban: chỉ là bối cảnh (kiến thức, giọng văn, KPI). Quyền và công cụ thuộc về vai trò.
@@ -331,6 +346,56 @@ pub struct DeptCfg {
     /// Ngân sách tuần cho mọi lần chạy làm cho phòng này. 0 = không giới hạn (chỉ để thống kê).
     #[serde(default)]
     pub weekly_tokens: u64,
+    /// G16: như [`AgentCfg::label`], [`AgentCfg::color`], [`AgentCfg::order`] (thiếu = theo [`DEPT_ORDER`]), [`AgentCfg::description`]
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub order: Option<i64>,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// Thứ tự mặc định: vị trí trong `list` (bắt đầu 10, cách 10), không có thì 1000.
+fn default_rank(list: &[&str], name: &str) -> i64 {
+    list.iter().position(|r| *r == name).map(|i| (i as i64 + 1) * 10).unwrap_or(1000)
+}
+
+/// Thứ tự mặc định của 1 vai trò (G16: ô `order` để trống thì dùng số này).
+pub fn default_role_order(name: &str) -> i64 {
+    default_rank(&ROLE_ORDER, name)
+}
+
+/// Thứ tự mặc định của 1 phòng ban.
+pub fn default_dept_order(name: &str) -> i64 {
+    default_rank(&DEPT_ORDER, name)
+}
+
+impl Config {
+    /// Khoá sắp xếp của vai trò: `order` trong vo.toml, không có thì [`default_role_order`], rồi tới tên.
+    pub fn role_rank(&self, name: &str) -> (i64, String) {
+        (self.agents.get(name).and_then(|a| a.order).unwrap_or_else(|| default_role_order(name)), name.to_string())
+    }
+
+    /// Khoá sắp xếp của phòng ban.
+    pub fn dept_rank(&self, name: &str) -> (i64, String) {
+        (self.depts.get(name).and_then(|d| d.order).unwrap_or_else(|| default_dept_order(name)), name.to_string())
+    }
+
+    /// Tên vai trò theo thứ tự hiện.
+    pub fn roles_sorted(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.agents.keys().cloned().collect();
+        v.sort_by_key(|a| self.role_rank(a));
+        v
+    }
+
+    /// Tên phòng ban theo thứ tự hiện.
+    pub fn depts_sorted(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.depts.keys().cloned().collect();
+        v.sort_by_key(|d| self.dept_rank(d));
+        v
+    }
 }
 
 /// Phòng dự án (G9, spec mục 9): nhân viên nhắn nhau qua công cụ `room_read`, `room_post` (MCP server `vo mcp`).

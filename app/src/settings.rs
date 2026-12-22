@@ -18,8 +18,12 @@ pub enum Kind {
     /// `Mon`…`Sun`
     Weekday,
     Choice(&'static [&'static str]),
-    /// Chuỗi, cách nhau dấu phẩy
+    /// Chuỗi, cách nhau dấu phẩy, ít nhất 1 mục
     StrList,
+    /// Như `StrList` nhưng được để trống (G16 Đợt 2: `write`)
+    StrListOpt,
+    /// `#RRGGBB` (G16 Đợt 2)
+    Color,
     IntList { min: i64, max: i64 },
     /// `auto` hoặc 1–64
     Workers,
@@ -185,13 +189,13 @@ pub fn hash(text: &str) -> String {
 }
 
 /// Giá trị ô đã kiểm tra: dạng hiển thị chuẩn (so với [`Field::get`]) và giá trị TOML để ghi.
-fn parse(f: &Field, raw: &str) -> Result<(String, toml_edit::Value), String> {
+fn parse(kind: Kind, raw: &str) -> Result<(String, toml_edit::Value), String> {
     let s = raw.trim();
     let int_in = |s: &str, min: i64, max: i64| -> Result<i64, String> {
         let n: i64 = s.replace(['_', ' '], "").parse().map_err(|_| format!("cần 1 số nguyên, không phải \"{s}\""))?;
         if n < min || n > max { Err(format!("cần từ {min} tới {max}")) } else { Ok(n) }
     };
-    Ok(match f.kind {
+    Ok(match kind {
         Kind::Bool => {
             let v = matches!(s, "true" | "on" | "1");
             (v.to_string(), v.into())
@@ -226,12 +230,18 @@ fn parse(f: &Field, raw: &str) -> Result<(String, toml_edit::Value), String> {
             Some(o) => (o.to_string(), (*o).into()),
             None => return Err(format!("cần 1 trong {}", opts.join(", "))),
         },
-        Kind::StrList => {
-            let v: Vec<&str> = s.split(',').map(str::trim).filter(|x| !x.is_empty()).collect();
-            if v.is_empty() {
+        Kind::StrList | Kind::StrListOpt => {
+            let v: Vec<&str> = s.split([',', '\n']).map(str::trim).filter(|x| !x.is_empty()).collect();
+            if v.is_empty() && kind == Kind::StrList {
                 return Err("cần ít nhất 1 mục".into());
             }
             (v.join(", "), v.iter().copied().collect::<toml_edit::Array>().into())
+        }
+        Kind::Color => {
+            if !crate::web::fmt::is_color(s) {
+                return Err(format!("cần màu dạng #RRGGBB (vd #3B5BDB), không phải \"{s}\""));
+            }
+            (s.to_uppercase(), s.to_uppercase().into())
         }
         Kind::IntList { min, max } => {
             let v = s.split(',').map(str::trim).filter(|x| !x.is_empty()).map(|x| int_in(x, min, max)).collect::<Result<Vec<_>, _>>()?;
@@ -294,7 +304,7 @@ pub fn edit(text: &str, cfg: &Config, tab: Tab, form: &HashMap<String, String>) 
     for f in fields(tab) {
         let name = f.name();
         let raw = form.get(&name).map(String::as_str).unwrap_or(if f.kind == Kind::Bool { "false" } else { "" });
-        match parse(f, raw) {
+        match parse(f.kind, raw) {
             Err(e) => errs.push((name, e)),
             Ok((shown, v)) => {
                 let old = (f.get)(cfg);
@@ -331,6 +341,324 @@ pub fn commit_text(diffs: &[Diff], note: &str) -> (String, String) {
         body.push(note.to_string());
     }
     (subject, body.join("\n"))
+}
+
+// ---------- Đợt 2: vai trò, phòng ban (spec mục 4b) ----------
+
+use crate::brain::Brain;
+use crate::config::{AgentCfg, DeptCfg};
+
+/// Loại mục có nhiều bản: `[agents.<tên>]` (vai trò) hoặc `[depts.<tên>]` (phòng ban).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Group {
+    Roles,
+    Depts,
+}
+
+impl Group {
+    pub fn parse(s: &str) -> Option<Group> {
+        match s {
+            "vai-tro" => Some(Group::Roles),
+            "phong-ban" => Some(Group::Depts),
+            _ => None,
+        }
+    }
+    pub fn slug(self) -> &'static str {
+        match self {
+            Group::Roles => "vai-tro",
+            Group::Depts => "phong-ban",
+        }
+    }
+    /// Mục cha trong vo.toml.
+    pub fn section(self) -> &'static str {
+        match self {
+            Group::Roles => "agents",
+            Group::Depts => "depts",
+        }
+    }
+    pub fn noun(self) -> &'static str {
+        match self {
+            Group::Roles => "vai trò",
+            Group::Depts => "phòng ban",
+        }
+    }
+    /// File prompt, tương đối từ office/.
+    pub fn prompt_file(self, name: &str) -> String {
+        match self {
+            Group::Roles => crate::store::role_file(name),
+            Group::Depts => crate::store::dept_file(name),
+        }
+    }
+    /// Tên theo thứ tự hiện.
+    pub fn names(self, cfg: &Config) -> Vec<String> {
+        match self {
+            Group::Roles => cfg.roles_sorted(),
+            Group::Depts => cfg.depts_sorted(),
+        }
+    }
+    pub fn has(self, cfg: &Config, name: &str) -> bool {
+        match self {
+            Group::Roles => cfg.agents.contains_key(name),
+            Group::Depts => cfg.depts.contains_key(name),
+        }
+    }
+}
+
+/// 1 ô của form vai trò / phòng ban. `optional`: để trống thì xoá khoá khỏi vo.toml (dùng mặc định).
+pub struct Item<T: 'static> {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub help: &'static str,
+    pub kind: Kind,
+    pub optional: bool,
+    pub get: fn(&T) -> String,
+}
+
+pub fn brain_str(b: Brain) -> &'static str {
+    match b {
+        Brain::Claude => "claude",
+        Brain::Codex => "codex",
+        Brain::Antigravity => "antigravity",
+    }
+}
+
+const BRAINS: &[&str] = &["claude", "codex", "antigravity"];
+
+macro_rules! it {
+    ($key:literal, $label:literal, $help:literal, $kind:expr, $opt:expr, $get:expr) => {
+        Item { key: $key, label: $label, help: $help, kind: $kind, optional: $opt, get: $get }
+    };
+}
+
+fn opt_i64(v: Option<i64>) -> String {
+    v.map(|x| x.to_string()).unwrap_or_default()
+}
+
+pub const ROLE_ITEMS: &[Item<AgentCfg>] = &[
+    it!("enabled", "Đang bật", "Tắt: không giao việc mới cho vai trò này.", Kind::Bool, false, |a| b(a.enabled)),
+    it!("label", "Tên hiển thị", "Trống = tên mặc định.", TEXT_OPT, true, |a| a.label.clone()),
+    it!("description", "Làm việc gì", "1 câu. PM đọc ở mục Đội hiện có để biết giao việc gì cho vai trò này.", TEXT_OPT, true, |a| a.description.clone()),
+    it!("color", "Màu", "#RRGGBB. Trống = màu mặc định.", Kind::Color, true, |a| a.color.clone()),
+    it!("order", "Thứ tự", "Số nhỏ đứng trước. Trống = mặc định (pm 10, product 20, cto 30, …; vai trò mới 1000).", int(-100_000, 100_000), true, |a| opt_i64(a.order)),
+    it!("model", "Model", "haiku, sonnet, opus hoặc mã đầy đủ. Trống = mặc định của bộ não.", TEXT_OPT, true, |a| a.model.clone()),
+    it!("brain", "Bộ não", "CLI chạy vai trò này.", Kind::Choice(BRAINS), false, |a| brain_str(a.brain).into()),
+    it!("fallback", "Bộ não dự phòng", "Dùng khi bộ não chính bị giới hạn gói. Trống = chờ hết giới hạn.", Kind::Choice(BRAINS), true, |a| a.fallback.map(brain_str).unwrap_or_default().into()),
+    it!("weekly_tokens", "Ngân sách token mỗi tuần", "", int(0, 1_000_000_000_000), false, |a| a.weekly_tokens.to_string()),
+    it!("allowed_tools", "Công cụ được dùng", "Cách nhau dấu phẩy, vd Read, Glob, Bash(date:*). Chỉ có tác dụng với công cụ có trong [claude] tools.", Kind::StrList, false, |a| join(&a.allowed_tools)),
+    it!("write", "Phạm vi được ghi", "Glob tính từ office/, cách nhau dấu phẩy. <task> = file task đang làm, <outputs> = thư mục output riêng của task.", Kind::StrListOpt, false, |a| join(&a.write)),
+];
+
+pub const DEPT_ITEMS: &[Item<DeptCfg>] = &[
+    it!("enabled", "Đang bật", "Tắt: không giao việc mới cho phòng này (việc đang chờ duyệt vẫn được duyệt).", Kind::Bool, false, |d| b(d.enabled)),
+    it!("label", "Tên hiển thị", "Trống = tên mặc định.", TEXT_OPT, true, |d| d.label.clone()),
+    it!("description", "Làm việc gì", "1 câu. PM đọc ở mục Đội hiện có.", TEXT_OPT, true, |d| d.description.clone()),
+    it!("color", "Màu", "#RRGGBB. Trống = màu mặc định.", Kind::Color, true, |d| d.color.clone()),
+    it!("order", "Thứ tự", "Số nhỏ đứng trước. Trống = mặc định (software 10, …; phòng mới 1000).", int(-100_000, 100_000), true, |d| opt_i64(d.order)),
+    it!("weekly_tokens", "Ngân sách token mỗi tuần", "Của cả phòng. 0 = không giới hạn, chỉ thống kê.", int(0, 1_000_000_000_000), false, |d| d.weekly_tokens.to_string()),
+];
+
+/// Bảng ở `path` (vd `["agents", "pm"]`); thiếu thì tạo (bảng cha tạo dạng ẩn, không có dòng `[agents]` riêng).
+fn table_at<'a>(doc: &'a mut toml_edit::DocumentMut, path: &[&str]) -> Result<&'a mut toml_edit::Table, String> {
+    let mut t = doc.as_table_mut();
+    for (i, k) in path.iter().enumerate() {
+        if t.get(k).is_none() {
+            let mut n = toml_edit::Table::new();
+            n.set_implicit(i + 1 < path.len());
+            t.insert(k, toml_edit::Item::Table(n));
+        }
+        t = t[*k].as_table_mut().ok_or_else(|| format!("[{}] trong vo.toml không phải 1 bảng thường", path[..=i].join(".")))?;
+    }
+    Ok(t)
+}
+
+/// Đặt hoặc xoá (`None`) 1 khoá, giữ ghi chú cuối dòng của khoá cũ.
+fn put(t: &mut toml_edit::Table, key: &str, v: Option<toml_edit::Value>) {
+    match v {
+        None => {
+            t.remove(key);
+        }
+        Some(mut v) => match t.get_mut(key).and_then(|i| i.as_value_mut()) {
+            Some(old) => {
+                *v.decor_mut() = old.decor().clone();
+                *old = v;
+            }
+            None => {
+                t.insert(key, toml_edit::Item::Value(v));
+            }
+        },
+    }
+}
+
+fn edit_items<T>(t: &mut toml_edit::Table, prefix: &str, items: &[Item<T>], cur: &T, form: &HashMap<String, String>, diffs: &mut Vec<Diff>, errs: &mut Vec<(String, String)>) {
+    for it in items {
+        let raw = form.get(it.key).map(String::as_str).unwrap_or(if it.kind == Kind::Bool { "false" } else { "" });
+        let old = (it.get)(cur);
+        let parsed = if it.optional && raw.trim().is_empty() { Ok((String::new(), None)) } else { parse(it.kind, raw).map(|(s, v)| (s, Some(v))) };
+        match parsed {
+            Err(e) => errs.push((it.key.to_string(), e)),
+            Ok((shown, v)) if shown != old => {
+                put(t, it.key, v);
+                diffs.push(Diff { name: format!("{prefix}.{}", it.key), old, new: shown, restart: false });
+            }
+            Ok(_) => {}
+        }
+    }
+}
+
+/// Áp form của 1 vai trò / phòng ban lên văn bản vo.toml. Tên ô = tên khoá (`model`, `write`…).
+pub fn edit_entry(text: &str, cfg: &Config, g: Group, name: &str, form: &HashMap<String, String>) -> Result<Edited, Vec<(String, String)>> {
+    let one = |e: String| vec![(String::new(), e)];
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| one(format!("vo.toml lỗi cú pháp: {e}")))?;
+    let prefix = format!("{}.{name}", g.section());
+    let t = table_at(&mut doc, &[g.section(), name]).map_err(one)?;
+    let (mut diffs, mut errs) = (vec![], vec![]);
+    match g {
+        Group::Roles => edit_items(t, &prefix, ROLE_ITEMS, cfg.agents.get(name).ok_or_else(|| one(format!("không có vai trò `{name}`")))?, form, &mut diffs, &mut errs),
+        Group::Depts => edit_items(t, &prefix, DEPT_ITEMS, cfg.depts.get(name).ok_or_else(|| one(format!("không có phòng ban `{name}`")))?, form, &mut diffs, &mut errs),
+    }
+    if !errs.is_empty() {
+        return Err(errs);
+    }
+    let text = doc.to_string();
+    if !diffs.is_empty()
+        && let Err(e) = Config::parse(&text)
+    {
+        return Err(one(format!("vo.toml mới không đọc được: {e}")));
+    }
+    Ok(Edited { text, diffs })
+}
+
+/// Tên mới hợp lệ cho 1 vai trò / phòng ban. `file_exists`: đã có file prompt cùng tên.
+pub fn check_name(cfg: &Config, g: Group, name: &str, file_exists: bool) -> Result<(), String> {
+    let mut c = name.chars();
+    let ok = name.len() <= 31 && c.next().is_some_and(|f| f.is_ascii_lowercase()) && c.all(|x| x.is_ascii_lowercase() || x.is_ascii_digit() || x == '-' || x == '_');
+    if !ok {
+        return Err(format!("tên `{name}` cần bắt đầu bằng chữ thường a–z, chỉ gồm a–z, 0–9, - và _, tối đa 31 ký tự"));
+    }
+    if matches!(name, "ceo" | "system" | "dispatcher" | "all") {
+        return Err(format!("`{name}` là tên dành riêng của hệ thống"));
+    }
+    if g.has(cfg, name) {
+        return Err(format!("đã có {} `{name}`", g.noun()));
+    }
+    if file_exists {
+        return Err(format!("đã có file `{}` (không có trong vo.toml). Xoá hoặc đổi tên file đó trước", g.prompt_file(name)));
+    }
+    Ok(())
+}
+
+/// Đẩy mọi bảng có vị trí sau `after` lùi 1 chỗ (để chèn bảng mới ngay sau `after`).
+fn bump(t: &mut toml_edit::Table, after: isize) {
+    if let Some(p) = t.position()
+        && p > after
+    {
+        t.set_position(Some(p + 1));
+    }
+    for (_, it) in t.iter_mut() {
+        if let Some(c) = it.as_table_mut() {
+            bump(c, after);
+        }
+    }
+}
+
+/// Thêm `[<mục>.<name>]`: sao chép từ `copy` (cấu hình, trừ tên hiển thị, màu, thứ tự, mô tả) hoặc từ mặc định.
+/// Mục mới luôn tắt. Đặt ngay sau các mục cùng loại.
+pub fn add_entry(text: &str, g: Group, name: &str, copy: Option<&str>, label: &str) -> Result<String, String> {
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| format!("vo.toml lỗi cú pháp: {e}"))?;
+    let parent = table_at(&mut doc, &[g.section()])?;
+    let mut t = match copy {
+        Some(src) => {
+            let mut t = parent.get(src).and_then(|i| i.as_table()).cloned().ok_or_else(|| format!("không có {} `{src}` để sao chép", g.noun()))?;
+            t.decor_mut().clear();
+            for k in ["label", "color", "order", "description"] {
+                t.remove(k);
+            }
+            t
+        }
+        None => {
+            let mut t = toml_edit::Table::new();
+            t.insert("enabled", toml_edit::value(false));
+            match g {
+                Group::Roles => {
+                    t.insert("model", toml_edit::value("sonnet"));
+                    t.insert("weekly_tokens", toml_edit::value(1_000_000));
+                    let tools: toml_edit::Array = ["Read", "Glob", "Grep", "Write", "Edit", "Bash(date:*)", "Bash(wc:*)", "Bash(grep:*)"].iter().copied().collect();
+                    t.insert("allowed_tools", toml_edit::value(tools));
+                    t.insert("write", toml_edit::value(["<outputs>", "<task>"].iter().copied().collect::<toml_edit::Array>()));
+                }
+                Group::Depts => {
+                    t.insert("weekly_tokens", toml_edit::value(0));
+                }
+            }
+            t
+        }
+    };
+    put(&mut t, "enabled", Some(false.into()));
+    if !label.trim().is_empty() {
+        put(&mut t, "label", Some(label.trim().into()));
+    }
+    let last = parent.iter().filter_map(|(_, i)| i.as_table()?.position()).max();
+    t.set_position(None);
+    if let Some(p) = last {
+        bump(doc.as_table_mut(), p);
+        t.set_position(Some(p + 1));
+    }
+    table_at(&mut doc, &[g.section()])?.insert(name, toml_edit::Item::Table(t));
+    let text = doc.to_string();
+    Config::parse(&text).map_err(|e| format!("vo.toml mới không đọc được: {e}"))?;
+    Ok(text)
+}
+
+/// Xoá `[<mục>.<name>]`.
+pub fn remove_entry(text: &str, g: Group, name: &str) -> Result<String, String> {
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| format!("vo.toml lỗi cú pháp: {e}"))?;
+    table_at(&mut doc, &[g.section()])?.remove(name).ok_or_else(|| format!("không có {} `{name}`", g.noun()))?;
+    let text = doc.to_string();
+    Config::parse(&text).map_err(|e| format!("vo.toml mới không đọc được: {e}"))?;
+    Ok(text)
+}
+
+/// Lý do không xoá được 1 vai trò / phòng ban. Rỗng = xoá được.
+pub fn delete_blockers(o: &crate::store::Office, g: Group, name: &str) -> Vec<String> {
+    use crate::model::TaskStatus;
+    let mut v = vec![];
+    if g == Group::Roles && matches!(name, "pm" | "reviewer") {
+        v.push(format!("`{name}` là vai trò quy trình cần (lập kế hoạch / chấm bài), không xoá được. Muốn ngừng thì tắt"));
+    }
+    let open: Vec<&str> = o
+        .tasks
+        .iter()
+        .filter(|t| !matches!(t.status, TaskStatus::Done | TaskStatus::Cancelled))
+        .filter(|t| match g {
+            Group::Roles => t.owner == name,
+            Group::Depts => t.dept == name,
+        })
+        .map(|t| t.id.as_str())
+        .collect();
+    if !open.is_empty() {
+        v.push(format!("còn {} việc chưa xong: {}. Xong hoặc huỷ các việc đó trước", open.len(), open.join(", ")));
+    }
+    v
+}
+
+/// Prompt mẫu cho mục mới không sao chép từ đâu.
+pub fn prompt_template(g: Group, name: &str, label: &str) -> String {
+    let label = if label.trim().is_empty() { name } else { label.trim() };
+    match g {
+        Group::Roles => format!(
+            "# {label}: <mô tả ngắn>\n\n## Kỹ năng\n<Vai trò này làm ra cái gì, tiêu chuẩn chất lượng.>\n\n## Đọc trước khi làm\n- File task được giao\n\n\
+             ## Được phép ghi\n- Thư mục riêng của task: `projects/<P>/outputs/<mã task>/`, và các file ghi trong mục `## Output` của task\n\
+             - File task được giao: trường `status`, `blocked_reason`, đánh dấu `[x]` ở Acceptance Criteria, thêm dòng mới vào `## Log`\n\n\
+             ## KHÔNG được\n- Bịa số liệu. Thiếu thì ghi `[CẦN XÁC NHẬN: ...]`\n- Sửa task khác, `project.md`, `company/`, `agents/`, `memory/`, `knowledge/`\n\n\
+             ## Cách làm\n1. Nếu task có `attempts` > 0: đọc kỹ dòng Log `[reviewer]` gần nhất, sửa đúng các điểm bị trả lại trước.\n2. <Các bước.>\n\n\
+             ## Tiêu chí duyệt\nReviewer dùng các tiêu chí này cùng với Acceptance Criteria của task:\n- <Tiêu chí.>\n\n\
+             ## Khi xong\n1. Viết mục `## Bàn giao` (2–5 gạch đầu dòng: kết quả, giả định, việc còn lại).\n2. Chuyển `status` sang `review`, thêm dòng Log `[{name}]`.\n"
+        ),
+        Group::Depts => format!(
+            "# Phòng {label}\n\n## Phục vụ việc gì\n<Phòng này làm cho ai, việc gì.>\n\n## Mục tiêu & KPI\n- <KPI.>\n\n\
+             ## Khán giả & giọng văn\n- <Người đọc, giọng văn.>\n\n## Kiến thức cần đọc\n- `knowledge/products.md`\n\n## Lưu ý riêng\n- <Lưu ý.>\n"
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -435,5 +763,78 @@ mod tests {
         for f in FIELDS {
             assert!(!section_title(f.section).is_empty(), "{}", f.name());
         }
+    }
+
+    // ---------- Đợt 2 ----------
+
+    const TEAM: &str = "[office]\nname = \"VO\"\ntimezone = \"x\"\n[claude]\nbin = \"claude\"\nmax_turns = 30\ntimeout_minutes = 20\ntools = [\"Read\"]\n[budget]\ndaily_tokens = 1\n[dispatcher]\nworkers = 1\npoll_seconds = 30\nmax_attempts = 2\nrate_limit_pause_minutes = 30\n[reports]\ndaily_at = \"18:00\"\nweekly_on = \"Fri\"\nai_comment = false\n\n# ---- Vai trò ----\n[agents.pm]\nenabled = true\nmodel = \"sonnet\"   # ghi chú model\nweekly_tokens = 1\nallowed_tools = [\"Read\"]\nwrite = [\"inbox/REQ-*.md\"]\n\n[agents.coder]           # người viết code\nenabled = true\nweekly_tokens = 2\nallowed_tools = [\"Read\", \"Edit\"]\nwrite = [\"<outputs>\", \"<task>\"]\nlabel = \"Lập trình\"\n\n# ---- Phòng ban ----\n[depts.software]\nenabled = true\nweekly_tokens = 0\n\n[room]\nenabled = false\n";
+
+    fn entry_form<T>(items: &[Item<T>], cur: &T) -> HashMap<String, String> {
+        items.iter().filter(|i| !(i.kind == Kind::Bool && (i.get)(cur) == "false")).map(|i| (i.key.to_string(), (i.get)(cur))).collect()
+    }
+
+    #[test]
+    fn edit_role_keeps_comments_and_drops_empty_optional() {
+        let c = Config::parse(TEAM).unwrap();
+        let mut f = entry_form(ROLE_ITEMS, &c.agents["pm"]);
+        assert!(edit_entry(TEAM, &c, Group::Roles, "pm", &f).unwrap().diffs.is_empty(), "form không đổi = không có thay đổi");
+        f.insert("model".into(), "opus".into());
+        f.insert("color".into(), "#3b5bdb".into());
+        f.insert("fallback".into(), "codex".into());
+        let e = edit_entry(TEAM, &c, Group::Roles, "pm", &f).unwrap();
+        assert!(e.text.contains("model = \"opus\"   # ghi chú model"), "{}", e.text);
+        let n = Config::parse(&e.text).unwrap();
+        assert_eq!((n.agents["pm"].color.as_str(), n.agents["pm"].fallback), ("#3B5BDB", Some(Brain::Codex)));
+        // Ô tuỳ chọn để trống = xoá khoá
+        let mut f = entry_form(ROLE_ITEMS, &c.agents["coder"]);
+        f.insert("label".into(), "".into());
+        let e = edit_entry(TEAM, &c, Group::Roles, "coder", &f).unwrap();
+        assert_eq!(e.diffs.len(), 1);
+        assert!(!e.text.contains("Lập trình") && e.text.contains("[agents.coder]           # người viết code"), "{}", e.text);
+        // Ô sai
+        let mut f = entry_form(ROLE_ITEMS, &c.agents["pm"]);
+        f.insert("color".into(), "xanh".into());
+        f.insert("brain".into(), "gpt".into());
+        let errs = edit_entry(TEAM, &c, Group::Roles, "pm", &f).unwrap_err();
+        assert_eq!(errs.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["color", "brain"]);
+    }
+
+    #[test]
+    fn every_entry_reads_real_sample() {
+        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/office-sample/vo.toml")).unwrap();
+        let c = Config::parse(&text).unwrap();
+        for (name, a) in &c.agents {
+            assert!(edit_entry(&text, &c, Group::Roles, name, &entry_form(ROLE_ITEMS, a)).unwrap().diffs.is_empty(), "{name}");
+        }
+        for (name, d) in &c.depts {
+            assert!(edit_entry(&text, &c, Group::Depts, name, &entry_form(DEPT_ITEMS, d)).unwrap().diffs.is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn add_copy_and_remove() {
+        let c = Config::parse(TEAM).unwrap();
+        let t = add_entry(TEAM, Group::Roles, "tester", Some("coder"), "Kiểm thử").unwrap();
+        let n = Config::parse(&t).unwrap();
+        let a = &n.agents["tester"];
+        assert!(!a.enabled, "mục mới luôn tắt");
+        assert_eq!((a.label.as_str(), a.weekly_tokens, a.write.clone()), ("Kiểm thử", 2, vec!["<outputs>".to_string(), "<task>".into()]));
+        let (i_new, i_dept) = (t.find("[agents.tester]").unwrap(), t.find("# ---- Phòng ban ----").unwrap());
+        assert!(t.find("[agents.coder]").unwrap() < i_new && i_new < i_dept, "nằm ngay sau các vai trò:\n{t}");
+        assert!(!t.contains("[agents.tester]           # người viết code"), "không chép ghi chú tiêu đề");
+        let t2 = add_entry(TEAM, Group::Depts, "hr", None, "").unwrap();
+        let n2 = Config::parse(&t2).unwrap();
+        assert!(!n2.depts["hr"].enabled);
+        assert!(t2.find("[depts.hr]").unwrap() < t2.find("[room]").unwrap(), "{t2}");
+        let back = remove_entry(&t, Group::Roles, "tester").unwrap();
+        assert!(!Config::parse(&back).unwrap().agents.contains_key("tester"));
+        assert!(remove_entry(TEAM, Group::Roles, "khong-co").is_err());
+        assert!(add_entry(TEAM, Group::Roles, "x", Some("khong-co"), "").is_err());
+        // Tên
+        assert!(check_name(&c, Group::Roles, "data-1", false).is_ok());
+        for bad in ["Data", "1a", "a b", "ceo", "all", "coder", ""] {
+            assert!(check_name(&c, Group::Roles, bad, false).is_err(), "{bad}");
+        }
+        assert!(check_name(&c, Group::Roles, "moi", true).unwrap_err().contains("đã có file"));
     }
 }

@@ -216,6 +216,7 @@ impl AppState {
         let busy = self.busy();
         *self.0.queue.lock().unwrap() = o.config.as_ref().map(|cfg| dispatcher::queue(&o, cfg, runner::now(), &busy)).unwrap_or_default();
         *self.0.issues.lock().unwrap() = issues;
+        fmt::set_display(o.config.as_ref());
         *self.0.config.lock().unwrap() = o.config;
         let fp = fingerprint(&self.0.root);
         let mut last = self.0.fingerprint.lock().unwrap();
@@ -812,6 +813,8 @@ pub fn router(state: AppState) -> Router {
         .route("/settings", get(settings::get))
         .route("/settings/restore", post(settings::restore))
         .route("/settings/{tab}", post(settings::post))
+        .route("/settings/{tab}/{name}", post(settings::post_entry))
+        .route("/settings/{tab}/{name}/xoa", post(settings::delete))
         .route("/file", get(file))
         .route("/api/version", get(version))
         .route("/static/app.css", get(css))
