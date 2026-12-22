@@ -1,6 +1,6 @@
 # G15 · Tự cải thiện: công ty học từ chính lỗi của mình
 
-> Trạng thái: **CEO đã duyệt** (22/12/2026): G15 theo đề xuất Q1–Q7 (DEC-0052, DEC-0053, DEC-0054). **Bước A xong, đang chạy** (main 173ea95, mục 10.3). **Bước B xong trên nhánh** `g15-b-luat-may`, chưa triển khai (mục 10.4).
+> Trạng thái: **CEO đã duyệt** (22/12/2026): G15 theo đề xuất Q1–Q7 (DEC-0052, DEC-0053, DEC-0054). **Bước A xong, đang chạy** (main 173ea95, mục 10.3). **Bước B đang chạy** (main 4820926, office 1d82e9a, từ 16:13, mục 10.4).
 > Nguồn ý tưởng: đề xuất "3 cấp tự cải thiện" (prompt → code → kiến trúc) của CEO, đối chiếu với dữ liệu thật trong `office/` ngày 22/12/2026.
 > Nối tiếp [doi-nhan-su-ai-3-mang.md](doi-nhan-su-ai-3-mang.md) mục 13 (B2.5: hộp đề xuất, giao ban tuần, DEC-0037) và B6 (repo thật, DEC-0049, DEC-0050).
 > Đã ghi: DEC-0052 (G15, thứ tự A → D, nguyên tắc, điều kiện mở bước D), DEC-0053 (luật máy), DEC-0054 (sửa prompt, gợi ý đổi model). PLAN.md mục G15.
