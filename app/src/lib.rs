@@ -15,6 +15,7 @@ pub mod git;
 pub mod guard;
 pub mod index;
 pub mod live;
+pub mod lessons;
 pub mod lock;
 pub mod mcp;
 pub mod metrics;

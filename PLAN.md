@@ -698,7 +698,7 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 **Còn lại:**
 - [x] A · Số đo (22/12/2026, nhánh `g15-a-so-do`): `metrics.rs` (`role_quality`), bảng "Chất lượng theo vai trò (28 ngày)" trong báo cáo tuần, ô "Đạt ngay lần đầu" trên trang Nhân viên. Khớp đếm tay trên bản sao `office/` thật (31 task, 4 lần trả lại). Kết quả: spec mục 10.3
 - [x] B · Luật máy (22/12/2026, chạy từ 16:13: main 4820926, office 1d82e9a): `checks.rs`, chạy `agents/kiem-tra.toml` (K-001 → K-003) khi task sang `review`, trượt thì `[system] Kiểm tra máy: trả lại` như test đỏ B6. Đề xuất có phòng ban không có file trong `agents/depts/` bị bỏ. `vo validate` kiểm file luật. Kết quả: spec mục 10.4
-- [ ] C · Sửa prompt: đề xuất `sua_prompt`, `luat_may` (không tự duyệt), diff trên trang Đề xuất, đo sau 5 task, nút Hoàn tác, dọn bài học, mục "Bài học còn hiệu lực". Gợi ý đổi model rẻ hơn
+- [ ] C · Sửa prompt (code xong 22/12/2026 trên nhánh `g15-c-sua-prompt`, **chưa triển khai**): đề xuất `sua_prompt`, `luat_may` từ giao ban (không tự duyệt), Duyệt = Rust áp đúng 1 chỗ + DEC, đo 5 việc sau, `kem_hon` vào hộp Cần quyết định, nút Hoàn tác, dọn bài học (`Đã chuyển`), mục "Bài học còn hiệu lực" trong hồ sơ `/work`, gợi ý đổi model rẻ hơn (`doi_model`, tối đa 1/tuần). Kết quả: spec mục 10.5. Triển khai: merge, đóng gói, khởi động lại, rồi sửa office theo [specs/G15-tu-cai-thien/office-buoc-c.md](specs/G15-tu-cai-thien/office-buoc-c.md). Xong hẳn khi 1 đề xuất `sua_prompt` thật từ giao ban được duyệt và có số đo sau 5 việc
 - [ ] D · Code app (khi B6 có ≥ 5 task repo xong và đã thử PR thật): `[repos.vo]` chỉ `approve = "branch"`, vùng cấm `protected`
 
 ### G16 · Cấu hình trên giao diện

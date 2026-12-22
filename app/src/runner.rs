@@ -758,7 +758,7 @@ pub fn prepare_as(root: &Path, opts: &Options, target: &str, now: NaiveDateTime,
     let extra = match cmd {
         Cmd::Work => o.tasks.iter().find(|t| t.id == target).and_then(|t| {
             let checks = cfg.checks.enabled.then(|| crate::checks::profile_part(root, t)).flatten();
-            let parts: Vec<String> = [handoffs(&o, t), room_on.then(|| room_context(&o, t, true)).flatten(), crate::proposal::profile_part(&o, cfg, t), checks].into_iter().flatten().collect();
+            let parts: Vec<String> = [handoffs(&o, t), room_on.then(|| room_context(&o, t, true)).flatten(), crate::proposal::profile_part(&o, cfg, t), checks, crate::lessons::profile_part(root, &t.owner, &t.dept)].into_iter().flatten().collect();
             (!parts.is_empty()).then(|| parts.join("\n\n---\n\n"))
         }),
         Cmd::Review => o.tasks.iter().find(|t| t.id == target).and_then(|t| room_on.then(|| room_context(&o, t, false)).flatten()),

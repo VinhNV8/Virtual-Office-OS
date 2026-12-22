@@ -63,7 +63,7 @@ str_enum!(ProjectStatus default Proposed { Proposed = "proposed", Active = "acti
 str_enum!(RequestStatus default New { New = "new", Planning = "planning", AwaitingApproval = "awaiting_approval", Approved = "approved", Rejected = "rejected", Done = "done" });
 str_enum!(Priority default Medium { Urgent = "urgent", High = "high", Medium = "medium", Low = "low" });
 str_enum!(ProposalStatus default New { New = "new", Approved = "approved", Rejected = "rejected" });
-str_enum!(ProposalKind default CanDuyet { NoiBo = "noi_bo", CanDuyet = "can_duyet" });
+str_enum!(ProposalKind default CanDuyet { NoiBo = "noi_bo", CanDuyet = "can_duyet", SuaPrompt = "sua_prompt", LuatMay = "luat_may", DoiModel = "doi_model" });
 str_enum!(RunExit default Error { Ok = "ok", Error = "error", Timeout = "timeout", Killed = "killed", RateLimited = "rate_limited", MaxTurns = "max_turns", Transient = "transient" });
 
 /// Vai trò được phép xuất hiện trong `[...]` của dòng Log, ngoài các vai trò/phòng ban có file trong `agents/roles/`, `agents/depts/` (G7.5: thêm
@@ -168,6 +168,19 @@ pub struct Proposal {
     pub reason: String,
     pub outcome: String,
     pub kpi: String,
+    /// G15 bước C (`sua_prompt`, `doi_model`): file được sửa (`agents/roles/coder.md`, `vo.toml`)
+    pub file: String,
+    /// `doi_model`: vai trò đổi model
+    pub role: String,
+    /// Đo sau khi áp: rỗng | `dang_do` | `xong` | `kem_hon` | `hoan_tac`
+    pub measure: String,
+    /// Đạt ngay lần đầu lúc duyệt (28 ngày), `x/y`
+    pub baseline: String,
+    /// Lúc áp bản sửa (`YYYY-MM-DD HH:MM`): đo các việc xong sau mốc này
+    pub applied: String,
+    /// Mục `## Tìm` / `## Thay bằng` (nội dung khối mã, nguyên văn)
+    pub find: String,
+    pub replace: String,
     pub log: Vec<LogEntry>,
     pub path: String,
     pub lines: Lines,
@@ -475,12 +488,34 @@ pub fn review_last(doc: &Doc) -> String {
     format!("{head}: Đạt {}, Không đạt {}", count("[Đạt]"), count("[Không đạt]"))
 }
 
-/// Các dòng (kèm số dòng) thuộc mục `## name`.
+/// Đầu khối mã (```` ``` ```` hoặc `~~~`, từ 3 ký tự): (ký tự, độ dài).
+pub fn fence_of(line: &str) -> Option<(char, usize)> {
+    let t = line.trim_start();
+    let c = t.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let n = t.chars().take_while(|x| *x == c).count();
+    (n >= 3).then_some((c, n))
+}
+
+/// Dòng đóng khối mã đang mở `open`: chỉ gồm ký tự đó, ít nhất cùng độ dài.
+pub fn closes_fence(line: &str, open: (char, usize)) -> bool {
+    let t = line.trim();
+    t.chars().count() >= open.1 && t.chars().all(|x| x == open.0)
+}
+
+/// Các dòng (kèm số dòng) thuộc mục `## name`. G15 bước C: dòng `## …` nằm trong khối mã không phải tiêu đề mục (đoạn "Tìm" của đề xuất
+/// sửa prompt thường chép cả tiêu đề của hồ sơ vai trò).
 fn section_lines<'a>(doc: &'a Doc, name: &str) -> Vec<(usize, &'a str)> {
     let mut inside = false;
+    let mut fence: Option<(char, usize)> = None;
     let mut out = vec![];
     for (i, l) in doc.body.lines().enumerate() {
-        if let Some(h) = l.strip_prefix("## ") {
+        match fence {
+            Some(f) if closes_fence(l, f) => fence = None,
+            Some(_) => {}
+            None => fence = fence_of(l),
+        }
+        let in_code = fence.is_some() || fence_of(l).is_some();
+        if let Some(h) = l.strip_prefix("## ").filter(|_| !in_code) {
             inside = h.trim() == name;
             continue;
         }

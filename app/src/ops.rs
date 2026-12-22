@@ -6,7 +6,7 @@
 
 use crate::edit::{append_log, one_line, set_field, yaml_str};
 use crate::frontmatter::normalize;
-use crate::model::{Priority, Project, ProjectStatus, Request, RequestStatus, Task, TaskStatus};
+use crate::model::{Priority, Project, ProjectStatus, Proposal, ProposalKind, ProposalStatus, Request, RequestStatus, Task, TaskStatus};
 use crate::store::{Office, write_atomic};
 use anyhow::{Context, Result, bail};
 use chrono::{Local, NaiveDate, NaiveDateTime};
@@ -620,6 +620,11 @@ impl Ceo {
     pub fn approve_proposal(&self, id: &str, priority: &str, needs_plan_approval: bool) -> Result<Change> {
         let o = self.load();
         let x = self.find_proposal(&o, id)?;
+        match x.kind {
+            ProposalKind::SuaPrompt | ProposalKind::DoiModel => return self.approve_edit(&o, &x),
+            ProposalKind::LuatMay => return self.approve_rule(&x),
+            ProposalKind::NoiBo | ProposalKind::CanDuyet => {}
+        }
         let r = NewRequest {
             title: x.title.clone(),
             priority: priority.to_string(),
@@ -646,6 +651,105 @@ impl Ceo {
             format!("Đề xuất của {} (task {}). Ưu tiên: {priority}. Duyệt kế hoạch: {}.", x.from, x.source, if needs_plan_approval { "có" } else { "không" }),
             format!("Đã duyệt {id}, tạo {req}. PM sẽ lập kế hoạch."),
         )
+    }
+
+    /// G15 bước C: duyệt `sua_prompt` / `doi_model` = Rust áp bản sửa ngay (thay đúng 1 chỗ), ghi DEC, bắt đầu đo
+    /// [`crate::proposal::MEASURE_N`] việc. Bài học `LES-…` nhắc trong Lý do được đánh dấu `Đã chuyển`.
+    fn approve_edit(&self, o: &Office, x: &Proposal) -> Result<Change> {
+        use crate::proposal::{MEASURING, Target, apply_edit, pass_rate, prompt_file_ok};
+        let ok_file = match x.kind {
+            ProposalKind::DoiModel => x.file == "vo.toml" && !x.role.is_empty() && x.role != "reviewer",
+            _ => prompt_file_ok(&x.file),
+        };
+        if !ok_file {
+            bail!("{} sửa `{}`: file này không được sửa qua đề xuất.", x.id, x.file);
+        }
+        let target = Target::of(x).with_context(|| format!("{} không rõ vai trò / phòng để đo", x.id))?;
+        let mut p = Pending::default();
+        let cur = self.read(&p, &x.file)?;
+        let new = apply_edit(x, &cur, false)?;
+        if x.kind == ProposalKind::DoiModel {
+            crate::config::Config::parse(&new).map_err(|e| anyhow::anyhow!("vo.toml sau khi sửa không hợp lệ: {e}"))?;
+        }
+        p.put(&x.file, new);
+        let (a, b) = pass_rate(o, &target, self.now);
+        let ts = self.now.format("%Y-%m-%d %H:%M").to_string();
+        let what = match x.kind {
+            ProposalKind::DoiModel => format!("đổi `{}` → `{}` cho `{}` trong vo.toml", x.find, x.replace, x.role),
+            _ => format!("sửa `{}` (thay 1 đoạn)", x.file),
+        };
+        let dec = self.decide(
+            &mut p,
+            &format!("Duyệt {} ({}): {what}. Đo {} việc xong tiếp theo của {}.", x.id, x.kind, crate::proposal::MEASURE_N, target.label()),
+            &x.reason,
+            &[&x.id, &x.source, &x.file],
+        )?;
+        self.edit(
+            &mut p,
+            &x.path,
+            &[("status", "approved".into()), ("measure", MEASURING.into()), ("baseline", yaml_str(&format!("{a}/{b}"))), ("applied", yaml_str(&ts))],
+            &format!("Duyệt, đã áp vào {} ({dec}). Lúc duyệt đạt ngay lần đầu {a}/{b} (28 ngày), bắt đầu đo", x.file),
+        )?;
+        let les = crate::lessons::cited(&x.reason);
+        let mut moved = vec![];
+        if !les.is_empty() && self.root.join(crate::lessons::FILE).exists() {
+            let (t, done) = crate::lessons::mark_moved(&self.read(&p, crate::lessons::FILE)?, &les, &x.id);
+            if !done.is_empty() {
+                p.put(crate::lessons::FILE, t);
+                moved = done;
+            }
+        }
+        let moved_note = if moved.is_empty() { String::new() } else { format!(" Bài học {} đánh dấu đã chuyển.", moved.join(", ")) };
+        self.commit(
+            p,
+            format!("ceo: duyệt {} {} · {}", x.kind, x.id, one_line(&x.title)),
+            format!("{what}. {dec}. Lúc duyệt: {a}/{b}.{moved_note}"),
+            format!("Đã duyệt {}: {what}. Hệ thống đo {} việc tiếp theo.{moved_note}", x.id, crate::proposal::MEASURE_N),
+        )
+    }
+
+    /// `luat_may`: CEO duyệt ý, luật do CEO / Claude Code thêm vào `agents/kiem-tra.toml` (agent không ghi được file này).
+    fn approve_rule(&self, x: &Proposal) -> Result<Change> {
+        let mut p = Pending::default();
+        let dec = self.decide(&mut p, &format!("Duyệt luật máy {}: {}", x.id, one_line(&x.title)), &x.reason, &[&x.id, &x.source])?;
+        self.edit(
+            &mut p,
+            &x.path,
+            &[("status", "approved".into())],
+            &format!("Duyệt ({dec}). Việc còn lại: CEO hoặc Claude Code thêm luật vào {}", crate::checks::FILE),
+        )?;
+        self.commit(
+            p,
+            format!("ceo: duyệt luật máy {} · {}", x.id, one_line(&x.title)),
+            dec.clone(),
+            format!("Đã duyệt {}. Thêm luật vào {} (nhân viên AI không sửa được file này).", x.id, crate::checks::FILE),
+        )
+    }
+
+    /// Hoàn tác bản sửa đã áp (`sua_prompt` / `doi_model`): đổi ngược đúng 1 chỗ, ghi DEC, `measure: hoan_tac`.
+    pub fn undo_proposal(&self, id: &str, note: &str) -> Result<Change> {
+        use crate::proposal::{UNDONE, apply_edit, edits_file};
+        let o = self.load();
+        let x = o.proposals.iter().find(|p| p.id == id).cloned().with_context(|| format!("không có đề xuất {id}"))?;
+        if !edits_file(x.kind) || x.status != ProposalStatus::Approved || x.measure.is_empty() || x.measure == UNDONE {
+            bail!("{id} không có bản sửa đang áp để hoàn tác.");
+        }
+        let mut p = Pending::default();
+        let cur = self.read(&p, &x.file)?;
+        let new = apply_edit(&x, &cur, true)?;
+        if x.kind == ProposalKind::DoiModel {
+            crate::config::Config::parse(&new).map_err(|e| anyhow::anyhow!("vo.toml sau khi hoàn tác không hợp lệ: {e}"))?;
+        }
+        p.put(&x.file, new);
+        let note = one_line(note);
+        let dec = self.decide(
+            &mut p,
+            &format!("Hoàn tác {} ({}): trả `{}` về như trước khi duyệt.", x.id, x.kind, x.file),
+            if note.is_empty() { "Kết quả đo sau khi áp không như mong muốn." } else { &note },
+            &[&x.id, &x.file],
+        )?;
+        self.edit(&mut p, &x.path, &[("measure", UNDONE.into())], &format!("Hoàn tác ({dec}){}", if note.is_empty() { String::new() } else { format!(": {note}") }))?;
+        self.commit(p, format!("ceo: hoàn tác {id} · {}", one_line(&x.title)), dec, format!("Đã hoàn tác {id}, {} như trước khi duyệt.", x.file))
     }
 
     /// Từ chối đề xuất: bắt buộc lý do (agent đọc lại để đề xuất lần sau đúng ý hơn).
