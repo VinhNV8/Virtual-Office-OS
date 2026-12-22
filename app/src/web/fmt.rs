@@ -86,6 +86,8 @@ pub fn priority_rank(p: &str) -> u8 {
 pub fn agent(name: &str) -> (String, String, &'static str) {
     let (label, color) = match name {
         "pm" => ("PM", "#3B5BDB"),
+        "cto" => ("CTO", "#344054"),
+        "tester" => ("Tester", "#DC6803"),
         "coder" => ("Coder", "#0E7C86"),
         "writer" => ("Writer", "#C4320A"),
         "analyst" => ("Analyst", "#027A48"),

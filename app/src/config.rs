@@ -3,6 +3,9 @@
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
+/// Thứ tự hiện vai trò trên web và trong họp đứng, theo chuỗi làm việc. Vai trò không có ở đây xếp cuối, theo tên.
+pub const ROLE_ORDER: [&str; 11] = ["pm", "product", "cto", "tester", "coder", "writer", "researcher", "designer", "producer", "analyst", "reviewer"];
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
     pub office: OfficeCfg,

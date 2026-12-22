@@ -646,6 +646,21 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
   - Lệnh MCP có bị tự huỷ trong `codex exec` không (báo lỗi đã biết), có cần `default_tools_approval_mode` không.
   - Tên sự kiện `mcp_tool_call` và trường `server`/`tool`.
 
+### G13 · Đội ngũ theo chuỗi: CTO, Tester
+
+**Vì sao:** khối Phần mềm không có ai quyết kỹ thuật (`product` không chọn giải pháp, `coder` tự quyết khi đang code), và Reviewer (Opus) làm cả soát code lẫn QA. Lấy ý từ mô hình ChatDev (thiết kế → code → kiểm thử → tài liệu, mỗi bước 1 cặp chỉ đạo ↔ làm). Spec: [specs/G13-doi-ngu-chat-chain.md](specs/G13-doi-ngu-chat-chain.md). DEC-0043, DEC-0044, DEC-0045.
+
+**Kết quả A1–A2 (22/12/2026):**
+- 2 vai trò mới `cto` (thiết kế kỹ thuật `thiet-ke.md`) và `tester` (ca kiểm thử `TC-xx` viết trước khi code), đều `sonnet`. File `office/agents/roles/cto.md`, `tester.md`, mục `[agents.cto]`, `[agents.tester]` trong `vo.toml`.
+- Chuỗi Phần mềm mới trong `knowledge/playbooks.md`: `product → ⛳ → cto → (tester ∥ designer) → coder → reviewer → ⛳ → writer`. Chỉ cho tính năng ≥ 3 user story hoặc đổi cấu trúc dữ liệu.
+- Sửa hồ sơ `pm` (owner hợp lệ, bảng chọn owner), `coder` (theo thiết kế, ghi kết quả từng TC), `reviewer` (chấm thêm theo TC và thiết kế), `designer` (mẫu giao diện cho phòng `software`), `office/CLAUDE.md` (danh sách vai trò).
+- Rust: nhãn và màu cho `cto`, `tester` (`web/fmt.rs`). Gom 2 mảng thứ tự vai trò trùng nhau (`standup.rs`, `web/pages.rs`) thành `config::ROLE_ORDER`.
+
+**Còn lại:**
+- [ ] A3: chạy thật 1 tính năng ≥ 3 user story. Đo token, số lần coder bị trả lại, số TC coder tự sửa. CEO đánh giá thiết kế của `cto`
+- [ ] B (sau B6): `tester` chạy test thật sau code
+- [ ] C (tuỳ A3): cặp chỉ đạo ↔ làm nhiều lượt (`pair`, `pair_rounds`)
+
 ---
 
 ## 6. Thư viện Rust dự kiến
