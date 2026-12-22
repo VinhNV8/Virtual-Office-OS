@@ -60,6 +60,7 @@ Kết quả khác cần lưu ý:
 - **Vấn đề:** `app/src/store.rs` tạo file tạm dạng `.{name}.tmp-{pid}`, không có bộ đếm/nonce. Nếu 2 luồng trong cùng tiến trình ghi cùng file thì có nguy cơ ghi đè nhau.
 - **Thiết kế:** thêm `AtomicU64` counter vào tên tạm: `.{name}.tmp-{pid}-{seq}`.
 - **Xong khi:** unit test ghi đồng thời nhiều luồng vào cùng file không lỗi, không để lại file `.tmp-*`.
+- **Kết quả (22/12/2026):** đạt. Tên tạm `.{name}.tmp-{pid}-{seq}`, `seq` là `AtomicU64` dùng chung cả tiến trình. Test `store::tests::atomic_write_concurrent_threads` (8 luồng × 40 lần ghi cùng 1 file): không lỗi, file đích trọn vẹn 1 bản, không sót `.tmp-*`. Với tên cũ (chỉ có `pid`), test này lỗi vì các luồng đụng cùng 1 file tạm.
 
 ### 1.4 Củng cố `same_origin()` cho route ghi
 - **Vấn đề:** `app/src/web/mod.rs` trả `true` khi request POST thiếu header `Origin` (`(None, _) => true`).
@@ -286,7 +287,7 @@ events = ["blocked", "approval", "room_ceo", "rate_limited"]
 ### Đợt 1 · Ổn định & chẩn đoán
 - [ ] 1.1 File lock chống mở 2 `vo serve` (`.vo/server.lock`)
 - [x] 1.2 Fallback đường dẫn `git`: xong 22/12/2026, `git::find_bin()` + `[git] bin`
-- [ ] 1.3 Atomic counter cho tên file tạm `write_atomic()`
+- [x] 1.3 Atomic counter cho tên file tạm `write_atomic()`: xong 22/12/2026, test `atomic_write_concurrent_threads`
 - [ ] 1.4 Củng cố `same_origin()` / CSRF token
 - [x] 1.5 Auto-retry backoff cho lỗi mạng tạm thời (`ENOTFOUND`, 5xx…): xong 22/12/2026, test `transient_*`
 - [ ] 1.6 Ghi `model` vào `RUN-*.json` + bổ sung cache đọc & USD quy đổi vào báo cáo tuần

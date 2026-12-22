@@ -6,6 +6,7 @@ use crate::model::*;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Toàn bộ dữ liệu công ty đọc từ file, kèm các vấn đề gặp khi đọc.
 #[derive(Debug, Default)]
@@ -346,7 +347,10 @@ pub fn stem(p: &Path) -> String {
 pub fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!(".{}.tmp-{}", file_name(path), std::process::id()));
+    // G11 1.3: thêm số thứ tự trong tiến trình, để 2 luồng ghi cùng file không dùng chung 1 file tạm
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".{}.tmp-{}-{seq}", file_name(path), std::process::id()));
     let result = (|| {
         let mut f = fs::File::create(&tmp)?;
         f.write_all(content)?;
@@ -372,5 +376,27 @@ mod tests {
         write_atomic(&p, "mới".as_bytes()).unwrap();
         assert_eq!(fs::read_to_string(&p).unwrap(), "mới");
         assert_eq!(fs::read_dir(p.parent().unwrap()).unwrap().count(), 1, "không còn file tạm");
+    }
+
+    #[test]
+    fn atomic_write_concurrent_threads() {
+        // G11 1.3: nhiều luồng cùng ghi 1 file: không lỗi, file đích là 1 bản trọn vẹn, không sót `.tmp-*`
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.md");
+        std::thread::scope(|s| {
+            for t in 0..8 {
+                let p = &p;
+                s.spawn(move || {
+                    for i in 0..40 {
+                        write_atomic(p, format!("luồng {t} lần {i}\n").repeat(200).as_bytes()).unwrap();
+                    }
+                });
+            }
+        });
+        let text = fs::read_to_string(&p).unwrap();
+        let first = text.lines().next().unwrap();
+        assert!(text.lines().all(|l| l == first) && text.lines().count() == 200, "không bị trộn nội dung");
+        let names: Vec<String> = fs::read_dir(d.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["a.md"], "không còn file tạm");
     }
 }
