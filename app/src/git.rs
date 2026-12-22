@@ -65,6 +65,11 @@ pub fn is_repo(root: &Path) -> bool {
 /// Commit đúng các file `files` (đường dẫn tương đối từ office/). Trả mã commit ngắn.
 /// Repo chưa đặt `user.name`/`user.email` thì dùng `name`/`email` (mặc định "CEO" trong vo.toml `[git]`).
 pub fn commit(root: &Path, files: &[String], message: &str, name: &str, email: &str) -> Result<String> {
+    let files = not_ignored(root, files);
+    if files.is_empty() {
+        bail!("không có file nào để commit (các file đều bị .gitignore bỏ qua)");
+    }
+    let files = &files[..];
     let mut add = git(root);
     add.args(["add", "--"]).args(files);
     run(add)?;
@@ -84,6 +89,24 @@ pub fn commit(root: &Path, files: &[String], message: &str, name: &str, email: &
     let mut h = git(root);
     h.args(["rev-parse", "--short", "HEAD"]);
     run(h)
+}
+
+/// Bỏ các file bị `.gitignore` bỏ qua (G11 1.7): `git add` gặp 1 file như vậy là lỗi cả lệnh.
+/// File git đang theo dõi thì `check-ignore` không báo, nên vẫn được commit.
+fn not_ignored(root: &Path, files: &[String]) -> Vec<String> {
+    if files.is_empty() {
+        return vec![];
+    }
+    let mut c = git(root);
+    c.args(["-c", "core.quotepath=false", "check-ignore", "--"]).args(files);
+    // Mã 0 = có file bị bỏ qua; 1 = không file nào; khác = lỗi (giữ nguyên danh sách, để `git add` báo lỗi thật)
+    let Ok(out) = c.output() else { return files.to_vec() };
+    if out.status.code() != Some(0) {
+        return files.to_vec();
+    }
+    let norm = |s: &str| s.replace('\\', "/");
+    let ignored: std::collections::HashSet<String> = String::from_utf8_lossy(&out.stdout).lines().filter(|s| !s.is_empty()).map(norm).collect();
+    files.iter().filter(|f| !ignored.contains(&norm(f))).cloned().collect()
 }
 
 /// Các dòng `git log --oneline` mới nhất (dùng cho test và trang xem).

@@ -146,11 +146,13 @@ pub struct BackupCfg {
     pub keep: usize,
     /// Tên remote git (ví dụ `origin`). Rỗng = không đẩy.
     pub remote: String,
+    /// G11 1.7: commit cả log thô của lần chạy (`RUN-*.log`, `.stderr`, `.profile.md`, `.reverted/`). Mặc định không: chỉ giữ trên đĩa
+    pub include_raw_logs: bool,
 }
 
 impl Default for BackupCfg {
     fn default() -> Self {
-        BackupCfg { dir: "../backups".into(), keep: 14, remote: String::new() }
+        BackupCfg { dir: "../backups".into(), keep: 14, remote: String::new(), include_raw_logs: false }
     }
 }
 

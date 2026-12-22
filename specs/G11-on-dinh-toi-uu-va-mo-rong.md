@@ -111,6 +111,7 @@ Kết quả khác cần lưu ý:
   - Cân nhắc dọn lịch sử/archive log cũ quá 90 ngày sang thư mục ngoài `office/` (`../archives/`).
   - **Lưu ý:** cập nhật `runner::finalize()` và `recover()` để chỉ `git add` các file không bị ignore (tránh lỗi `git add` trên path bị ignore).
 - **Xong khi:** commit của 1 run mới chỉ gồm file task/output + `RUN-*.json` (+ `.room.jsonl` nếu có), không còn kéo theo `.log` 100 KB vào git bundle.
+- **Kết quả (22/12/2026):** đạt (theo Q1: có). Mặc định `[backup] include_raw_logs = false`: `runner::finalize()` và `recover()` bỏ `RUN-*.log`, `.stderr`, `.profile.md`, `RUN-*.reverted/` khỏi danh sách commit (`backup::drop_raw_logs`); `RUN-*.json`, `.room.jsonl`, `.mcp.json` vẫn commit. `vo serve` khi mở tự thêm 4 mẫu `runs/**/RUN-*.log|.stderr|.profile.md|.reverted/` vào `office/.gitignore` nếu còn thiếu, rồi commit `.gitignore` (`backup::ignore_raw_logs`; `include_raw_logs = true` thì không thêm). `git::commit` lọc file bị ignore bằng `git check-ignore` trước `git add`, nên `.gitignore` bỏ qua file nào cũng không làm hỏng cả commit. Không viết lại lịch sử, không xoá file: log cũ đã commit vẫn nằm trong git, log thô vẫn trên đĩa. Chưa làm: dọn/archive log quá 90 ngày ra `../archives/`. Test: `backup::tests::raw_logs`, `tests/runner.rs` `work_ok_moves_task_to_review_and_commits` (commit không có `.log`/`.profile.md`, `git status` sạch) và `raw_logs_committed_when_enabled`.
 
 ### 1.8 Lệnh chẩn đoán `vo doctor`
 - **Vấn đề:** người dùng gặp lỗi môi trường (đường dẫn `git`, `claude` bản `.ps1`/`.cmd` thay vì native `.exe`, cảnh báo workspace chưa trusted ở 48/48 lần chạy, `bin/vo.exe` cũ hơn source, file chưa commit) nhưng chưa có chỗ kiểm tra 1 lần.
@@ -257,7 +258,7 @@ default_model = "sonnet"      # dùng khi strategy = "tiered"
 escalate_model = "opus"       # nâng lên khi high/urgent, coder, hoặc attempts >= 1
 
 [backup]
-include_raw_logs = false      # mục 1.7: chỉ commit RUN-*.json, bỏ qua .log/.stderr/.profile.md
+include_raw_logs = false      # mục 1.7: chỉ commit RUN-*.json (+ .room.jsonl, .mcp.json), bỏ qua .log/.stderr/.profile.md/.reverted/
 
 [notify]
 enabled = false               # mục 2.5
@@ -291,7 +292,7 @@ events = ["blocked", "approval", "room_ceo", "rate_limited"]
 - [ ] 1.4 Củng cố `same_origin()` / CSRF token
 - [x] 1.5 Auto-retry backoff cho lỗi mạng tạm thời (`ENOTFOUND`, 5xx…): xong 22/12/2026, test `transient_*`
 - [ ] 1.6 Ghi `model` vào `RUN-*.json` + bổ sung cache đọc & USD quy đổi vào báo cáo tuần
-- [ ] 1.7 Tách file log thô khỏi git `office/`
+- [x] 1.7 Tách file log thô khỏi git `office/`: xong 22/12/2026, `[backup] include_raw_logs = false` + `.gitignore` tự thêm
 - [ ] 1.8 Lệnh `vo doctor`
 
 ### Đợt 2 · Tối ưu token, hiệu năng & UX CEO

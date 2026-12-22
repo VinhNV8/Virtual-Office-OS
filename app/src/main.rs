@@ -221,6 +221,7 @@ fn run() -> Result<ExitCode> {
 fn serve(root: PathBuf, port: u16) -> Result<ExitCode> {
     let state = vo::web::AppState::new(std::path::absolute(&root).unwrap_or(root));
     state.refresh()?;
+    ignore_raw_logs(&state);
     let recovered = state.recover()?;
     let n = state.refresh()?;
     let errors = state.error_count();
@@ -255,6 +256,24 @@ fn serve(root: PathBuf, port: u16) -> Result<ExitCode> {
         anyhow::Ok(())
     })?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// G11 1.7: `office/.gitignore` chưa có mẫu bỏ log thô (và `[backup] include_raw_logs` không bật) thì thêm vào rồi commit.
+fn ignore_raw_logs(state: &vo::web::AppState) {
+    let root = &state.0.root;
+    match vo::backup::ignore_raw_logs(root) {
+        Ok(false) => {}
+        Ok(true) => {
+            println!("Đã thêm vào office/.gitignore: log thô của lần chạy (RUN-*.log, .stderr, .profile.md, .reverted/) giữ trên đĩa, không commit nữa.");
+            if vo::git::is_repo(root) {
+                let g = state.config().map(|c| c.git).unwrap_or_default();
+                if let Err(e) = vo::git::commit(root, &[".gitignore".into()], "system: không commit log thô của lần chạy (G11 1.7)", &g.name, &g.email) {
+                    println!("(Chưa commit được .gitignore: {e})");
+                }
+            }
+        }
+        Err(e) => println!("(Không sửa được office/.gitignore: {e:#})"),
+    }
 }
 
 fn reindex(root: &std::path::Path) -> Result<index::Counts> {

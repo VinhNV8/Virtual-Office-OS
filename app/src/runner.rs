@@ -1455,6 +1455,8 @@ pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external
     let mut seen = BTreeSet::new();
     // File agent tạo rồi bị hoàn tác không còn nữa: `git add` sẽ lỗi cả commit. Giữ file đã có trước lần chạy (xoá thật)
     files.retain(|f| seen.insert(f.clone()) && (root.join(f).exists() || before.0.contains_key(f)));
+    // G11 1.7: log thô (.log, .stderr, .profile.md, .reverted/) giữ trên đĩa, không commit (trừ khi [backup] include_raw_logs = true)
+    crate::backup::drop_raw_logs(root, &mut files);
     out.files = files;
     let head: String = one_line(summary.lines().next().unwrap_or("")).chars().take(72).collect();
     out.commit_subject = format!("{} {} {}: {}", spec.run_id, spec.target, spec.agent, head);
@@ -1584,6 +1586,7 @@ pub fn recover(root: &Path, now: NaiveDateTime) -> Result<Recovered> {
             }
         }
     }
+    crate::backup::drop_raw_logs(root, &mut out.files);
     Ok(out)
 }
 
