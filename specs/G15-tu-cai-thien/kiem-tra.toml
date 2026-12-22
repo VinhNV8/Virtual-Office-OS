@@ -1,0 +1,39 @@
+# Luật máy chạy trước Reviewer (G15 bước B, DEC-0053). CEO sửa file này, agent không ghi được.
+#
+# Khi người làm chuyển task sang `review`, hệ thống (Rust, 0 token) chạy các luật khớp vai trò và phòng của task.
+# Trượt thì task về `todo` cho người làm sửa (tính 1 lần trả lại, tới `max_attempts` thì chặn), không tốn lượt Reviewer.
+# Log task ghi `[system] Kiểm tra máy: …`. Tắt hẳn: `[checks] enabled = false` trong vo.toml.
+#
+# Mỗi luật:
+#   ma        = "K-001"           mã luật, không trùng
+#   tu        = "LES-0007"        bài học sinh ra luật
+#   vai_tro   = ["designer"]      rỗng = mọi vai trò
+#   phong     = ["software"]      rỗng = mọi phòng
+#   loai      = co_file | co_tieu_de | so_tu
+#   duong_dan = "outputs/{task}/README.md"   chỉ cho co_file, tính từ thư mục dự án; {task}, {project} = mã thật
+#   thong_bao = "…"               câu hiện trong Log khi trượt
+#
+# co_tieu_de, so_tu đọc khai báo trên dòng `## Output` của task, sau dấu `: ` (PM ghi, xem agents/roles/pm.md):
+#   - projects/P-004-blog/outputs/T-0012/bai.md: 300–600 từ; ## Mở đầu, ## Liên hệ
+# Task không khai thì 2 luật này bỏ qua. Số từ đếm cả file, tách theo khoảng trắng (như `wc -w`).
+# Tiêu đề so cả dòng (bỏ khoảng trắng 2 đầu), nên "## Liên hệ" khác "### Liên hệ". Tiêu đề có dấu phẩy chưa khai được.
+
+[[luat]]
+ma = "K-001"
+tu = "LES-0007"
+vai_tro = ["designer"]
+loai = "co_file"
+duong_dan = "outputs/{task}/README.md"
+thong_bao = "Thiếu README.md liệt kê từng file màn hình/ảnh, kích thước và chữ chính (Tiêu chí duyệt của designer)"
+
+[[luat]]
+ma = "K-002"
+tu = "LES-0002"
+loai = "co_tieu_de"
+thong_bao = "File output thiếu tiêu đề bắt buộc (so với `grep -n \"^## \" <file>`)"
+
+[[luat]]
+ma = "K-003"
+tu = "LES-0001"
+loai = "so_tu"
+thong_bao = "Số từ ngoài khoảng yêu cầu (đếm bằng `wc -w <file>`)"

@@ -9,6 +9,7 @@
 //! - **Token / chi phí mỗi task xong**: tổng mọi lần chạy có `task` = task xong đó (người làm, Reviewer…), chia số task.
 //! - **Lần chạy**: lần chạy của vai trò bắt đầu trong khoảng; lỗi = `exit` khác `ok`, có file bị hoàn tác, có công cụ bị từ chối.
 
+use crate::checks::{BLOCK_LOG, RETURN_LOG};
 use crate::config::{Config, ROLE_ORDER};
 use crate::model::{LogEntry, TaskStatus};
 use crate::repo::TEST_RED_LOG;
@@ -71,11 +72,31 @@ impl RoleQuality {
 /// Dòng Log này có phải 1 lần trả lại không, và từ nguồn nào.
 /// - `[reviewer] Trả lại…`: Reviewer trả lại
 /// - `[dispatcher] Test đỏ…`: B6, lệnh test của repo đỏ (trả lại hoặc chặn task)
+/// - `[system] Kiểm tra máy: trả lại…` / `…: chặn task…`: G15 bước B, luật máy trượt
 pub fn return_source(e: &LogEntry) -> Option<&'static str> {
     match e.actor.as_str() {
         "reviewer" if e.message.starts_with("Trả lại") => Some("Reviewer"),
         "dispatcher" if e.message.starts_with(TEST_RED_LOG) => Some("Test đỏ"),
+        "system" if e.message.starts_with(RETURN_LOG) || e.message.starts_with(BLOCK_LOG) => Some("Kiểm tra máy"),
         _ => None,
+    }
+}
+
+/// Nhóm trả lại để đếm: nguồn, riêng luật máy tách theo mã luật (`Kiểm tra máy K-001`), 1 dòng trượt nhiều luật thì
+/// tính cho từng luật.
+pub fn return_keys(e: &LogEntry) -> Vec<String> {
+    match return_source(e) {
+        Some("Kiểm tra máy") => {
+            let mut v: Vec<String> = vec![];
+            for w in e.message.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
+                if w.len() == 5 && w.starts_with("K-") && w[2..].chars().all(|c| c.is_ascii_digit()) && !v.iter().any(|x| x.ends_with(w)) {
+                    v.push(format!("Kiểm tra máy {w}"));
+                }
+            }
+            if v.is_empty() { vec!["Kiểm tra máy".into()] } else { v }
+        }
+        Some(s) => vec![s.to_string()],
+        None => vec![],
     }
 }
 
@@ -98,9 +119,9 @@ pub fn role_quality(o: &Office, cfg: &Config, from: NaiveDate, to: NaiveDate) ->
     let mut m: BTreeMap<String, RoleQuality> = BTreeMap::new();
     for task in o.tasks.iter().filter(|x| !x.owner.is_empty()) {
         for e in task.log.iter().filter(|e| inr(&e.ts)) {
-            if let Some(src) = return_source(e) {
+            for key in return_keys(e) {
                 let q = m.entry(task.owner.clone()).or_default();
-                let r = q.returns.entry(src.to_string()).or_default();
+                let r = q.returns.entry(key).or_default();
                 r.0 += 1;
                 if !r.1.contains(&task.id) {
                     r.1.push(task.id.clone());
@@ -154,6 +175,10 @@ mod tests {
         assert_eq!(return_source(&e("dispatcher", "Test xanh (`node --test`, 1 giây): chờ Reviewer")), None);
         assert_eq!(return_source(&e("reviewer", "Duyệt: đạt 5/5")), None);
         assert_eq!(return_source(&e("coder", "Trả lại cho mình: sửa tiếp")), None, "chỉ Reviewer trả lại được");
+        let k = e("system", "Kiểm tra máy: trả lại designer (lần 1/2), không qua Reviewer: K-001 Thiếu README: …; K-003 Số từ: …");
+        assert_eq!(return_keys(&k), vec!["Kiểm tra máy K-001".to_string(), "Kiểm tra máy K-003".into()]);
+        assert_eq!(return_keys(&e("system", "Kiểm tra máy: chặn task (lần 2/2): K-002 x")), vec!["Kiểm tra máy K-002".to_string()]);
+        assert!(return_keys(&e("system", "Kiểm tra máy: đạt 3 luật, chờ Reviewer")).is_empty());
     }
 
     #[test]

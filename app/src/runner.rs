@@ -757,7 +757,8 @@ pub fn prepare_as(root: &Path, opts: &Options, target: &str, now: NaiveDateTime,
     let room_on = cfg.room.enabled && brain.supports_room(cfg);
     let extra = match cmd {
         Cmd::Work => o.tasks.iter().find(|t| t.id == target).and_then(|t| {
-            let parts: Vec<String> = [handoffs(&o, t), room_on.then(|| room_context(&o, t, true)).flatten(), crate::proposal::profile_part(&o, cfg, t)].into_iter().flatten().collect();
+            let checks = cfg.checks.enabled.then(|| crate::checks::profile_part(root, t)).flatten();
+            let parts: Vec<String> = [handoffs(&o, t), room_on.then(|| room_context(&o, t, true)).flatten(), crate::proposal::profile_part(&o, cfg, t), checks].into_iter().flatten().collect();
             (!parts.is_empty()).then(|| parts.join("\n\n---\n\n"))
         }),
         Cmd::Review => o.tasks.iter().find(|t| t.id == target).and_then(|t| room_on.then(|| room_context(&o, t, false)).flatten()),
@@ -1505,6 +1506,50 @@ fn repo_after_work(root: &Path, spec: &Spec, r: &RepoRun, ex: &Exec, exit: RunEx
     Ok((commit, Some((note, rec))))
 }
 
+/// G15 bước B (DEC-0053): luật máy trong `agents/kiem-tra.toml` khi task vừa sang `review`. Đạt: Log 1 dòng, giữ `review`
+/// cho Reviewer. Trượt: như test đỏ B6, `todo` + `attempts` + 1 (tới `max_attempts` thì `blocked`), không qua Reviewer.
+/// Log ghi `[system]` (Dispatcher không coi là "không tiến triển", tự giao lại). Không có luật áp cho task = không làm gì.
+/// Trả (câu báo kết quả, `true` = thay câu cũ vì task đã đổi trạng thái).
+fn checks_after_work(root: &Path, spec: &Spec, now: NaiveDateTime) -> Result<Option<(String, bool)>> {
+    let cur = fs::read(root.join(&spec.target_path)).ok().and_then(|b| field(&b, "status")).unwrap_or_default();
+    if cur != "review" {
+        return Ok(None);
+    }
+    let o = Office::load(root);
+    let Some(cfg) = o.config.as_ref().filter(|c| c.checks.enabled) else { return Ok(None) };
+    let Some(t) = o.tasks.iter().find(|t| t.id == spec.target) else { return Ok(None) };
+    let rules = crate::checks::load(root).rules;
+    let (n, fails) = crate::checks::check(root, t, &rules);
+    if n == 0 {
+        return Ok(None);
+    }
+    let log = |m: &str| format!("- {} [system] {} ({})", ts(now), one_line(m), spec.run_id);
+    if fails.is_empty() {
+        set_status(root, &spec.target_path, &[], &log(&format!("{}: đạt {n} luật, chờ Reviewer", crate::checks::LOG)))?;
+        return Ok(Some((format!("{}: đạt {n} luật.", crate::checks::LOG), false)));
+    }
+    let what = fails.iter().map(|f| f.to_string()).collect::<Vec<_>>().join("; ");
+    let attempts = t.attempts + 1;
+    let max = cfg.dispatcher.max_attempts;
+    if attempts >= max {
+        let reason = format!("{} lần {attempts}/{max}: {what} ({})", crate::checks::LOG, spec.run_id);
+        set_status(
+            root,
+            &spec.target_path,
+            &[("status", "blocked".into()), ("attempts", attempts.to_string()), ("blocked_reason", yaml_str(&reason))],
+            &log(&format!("{} (lần {attempts}/{max}): {what}", crate::checks::BLOCK_LOG)),
+        )?;
+        return Ok(Some((format!("{}: trượt {} luật. {} bị trả lại {attempts} lần (tối đa {max}): chặn, chờ CEO.", crate::checks::LOG, fails.len(), spec.target), true)));
+    }
+    set_status(
+        root,
+        &spec.target_path,
+        &[("status", "todo".into()), ("attempts", attempts.to_string())],
+        &log(&format!("{} {} (lần {attempts}/{max}), không qua Reviewer: {what}", crate::checks::RETURN_LOG, spec.agent)),
+    )?;
+    Ok(Some((format!("{}: trượt {} luật. {} quay về Cần làm cho {} sửa (lần {attempts}/{max}).", crate::checks::LOG, fails.len(), spec.target, spec.agent), true)))
+}
+
 pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external: &BTreeSet<String>, peers: &[Peer], now: NaiveDateTime) -> Result<Outcome> {
     let has_result = spec.brain.has_result(&ex.stream);
     let mut res = spec.brain.parse_stream(&ex.stream);
@@ -1652,6 +1697,14 @@ pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external
             }
             if let Some(h) = &repo_commit {
                 out.note.push_str(&format!(" Code: commit {h} trên nhánh {}.", r.branch));
+            }
+        }
+        // G15 bước B: task đã sang `review` (test repo xanh hoặc không có) thì chạy luật máy trước Reviewer
+        if spec.cmd == Cmd::Work && exit == RunExit::Ok {
+            match checks_after_work(root, spec, now)? {
+                Some((note, true)) => out.note = note,
+                Some((note, false)) => out.note = format!("{} {note}", out.note.trim_end()),
+                None => {}
             }
         }
     }

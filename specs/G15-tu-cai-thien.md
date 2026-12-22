@@ -1,6 +1,6 @@
 # G15 · Tự cải thiện: công ty học từ chính lỗi của mình
 
-> Trạng thái: **CEO đã duyệt** (22/12/2026): G15 theo đề xuất Q1–Q7 (DEC-0052, DEC-0053, DEC-0054). **Bước A xong** (22/12/2026, nhánh `g15-a-so-do`, mục 10.3).
+> Trạng thái: **CEO đã duyệt** (22/12/2026): G15 theo đề xuất Q1–Q7 (DEC-0052, DEC-0053, DEC-0054). **Bước A xong, đang chạy** (main 173ea95, mục 10.3). **Bước B xong trên nhánh** `g15-b-luat-may`, chưa triển khai (mục 10.4).
 > Nguồn ý tưởng: đề xuất "3 cấp tự cải thiện" (prompt → code → kiến trúc) của CEO, đối chiếu với dữ liệu thật trong `office/` ngày 22/12/2026.
 > Nối tiếp [doi-nhan-su-ai-3-mang.md](doi-nhan-su-ai-3-mang.md) mục 13 (B2.5: hộp đề xuất, giao ban tuần, DEC-0037) và B6 (repo thật, DEC-0049, DEC-0050).
 > Đã ghi: DEC-0052 (G15, thứ tự A → D, nguyên tắc, điều kiện mở bước D), DEC-0053 (luật máy), DEC-0054 (sửa prompt, gợi ý đổi model). PLAN.md mục G15.
@@ -281,6 +281,19 @@ Nghiên cứu về agent tự sửa mình ghi nhận rủi ro agent tối ưu đ
 - Lần chạy G1 chỉ có `.log` (không có `task`) không cộng vào token / task xong; vai trò của lần chạy đó vẫn ghép qua Log như báo cáo cũ.
 - Đối chiếu trên bản sao `office/` thật (báo cáo W52, 25/11 → 22/12): 31 task, số task xong theo vai trò khớp đếm tay (analyst 8, coder 7, writer 12, cto/designer/product/tester 1), 4 lần trả lại khớp (T-0001 writer, T-0011 coder, T-0020 analyst, T-0028 designer). Đạt ngay lần đầu: coder 6/7, writer 11/12, analyst 7/8, designer 0/1.
 - Test: `tests/metrics.rs` (3), `tests/web.rs` thêm 1, 2 unit test trong `metrics.rs`. Toàn bộ `cargo test` xanh, `clippy` không cảnh báo.
+
+### 10.4 Kết quả bước B (22/12/2026)
+
+- `app/src/checks.rs`: đọc `agents/kiem-tra.toml` (luật lỗi bị bỏ, ghi vào `problems`), 3 loại luật, đọc khai báo `- <file>: 300–600 từ; ## A, ## B` trong `## Output`. `duong_dan` của `co_file` tính từ thư mục dự án, như `outputs/…` ở mục Output.
+- `runner.rs` `checks_after_work`: chạy sau khối test B6, chỉ khi lần `/work` kết thúc ổn và task ở `review`. Đạt: `[system] Kiểm tra máy: đạt n luật, chờ Reviewer`. Trượt: `[system] Kiểm tra máy: trả lại <vai trò> (lần a/max), không qua Reviewer: K-001 …; K-003 …`, lần cuối `[system] Kiểm tra máy: chặn task (lần a/max): …`. Dispatcher chỉ coi dòng `[dispatcher]` là "không tiến triển", nên dòng `[system]` không làm task kẹt.
+- Hồ sơ `/work` có mục "Kiểm tra máy": các luật áp cho task, và "Kiểm tra máy trượt ở lần trước" nếu dòng Kiểm tra máy cuối là trượt.
+- Số đo (bước A) đếm luật máy là 1 nguồn trả lại, tách theo mã luật (`Kiểm tra máy K-001`).
+- `guard::NEVER`: agent không bao giờ ghi được `agents/kiem-tra.toml`, kể cả khi `write` trong vo.toml khớp. Trước đó `output_scope` đã chỉ nhận đường dẫn trong `projects/<P>/outputs/`, nên đây là chốt thứ 2.
+- `[checks] enabled` (thiếu = bật). `vo validate`: luật lỗi là lỗi, `vai_tro`/`phong` lạ là cảnh báo.
+- Đề xuất có `Phòng ban` không có trong `[depts]` hoặc không có file `agents/depts/<tên>.md`: bỏ, ghi lý do vào Log task. Trước đây chỉ xoá trống trường rồi vẫn lấy.
+- **Lỗi tìm ra khi viết test:** `model::outputs` lấy đường dẫn đến khoảng trắng đầu tiên, nên `- outputs/a.md: 300–600 từ` thành `outputs/a.md:` và guard chặn task vì ghi ngoài phạm vi. Đã sửa (bỏ `:` cuối). Hệ quả: **`pm.md` chỉ được dạy cách khai mới khi server đã chạy bản này**, bản cũ sẽ chặn task.
+- File luật thật (K-001 designer README, K-002 tiêu đề, K-003 số từ) kiểm trên bản sao `office/`: `vo validate` 0 lỗi, 0 cảnh báo.
+- Test: `tests/checks.rs` (6: trượt → trả lại → chặn, không qua Reviewer, hồ sơ lần 2, số đo theo mã luật; đạt → giữ `review`; không có file luật / `enabled = false`; luật lỗi; guard; đề xuất sai phòng ban), 3 unit test trong `checks.rs`, thêm 1 trong `metrics.rs`. Toàn bộ `cargo test` xanh (1 lần `brains::limited_claude_falls_back_to_codex` hỏng ở kiểm tra trang Tổng quan khi chạy cả bộ, chạy lại 3/3 xanh), `clippy` không cảnh báo.
 
 ## 11. Chi phí (ước tính, cần đo)
 

@@ -40,6 +40,22 @@ pub struct Config {
     /// Repo code thật (B6): `[repos.<tên>]`. Task ghi `repo: <tên>` thì coder làm trong 1 git worktree riêng của repo đó.
     #[serde(default)]
     pub repos: BTreeMap<String, RepoCfg>,
+    /// Luật máy trước Reviewer (G15 bước B, DEC-0053): `[checks]`. Thiếu = bật (luật ở `agents/kiem-tra.toml`).
+    #[serde(default)]
+    pub checks: ChecksCfg,
+}
+
+/// `[checks]` (G15 bước B). `enabled = false` = không chạy luật máy, task sang Reviewer như trước.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ChecksCfg {
+    pub enabled: bool,
+}
+
+impl Default for ChecksCfg {
+    fn default() -> Self {
+        ChecksCfg { enabled: true }
+    }
 }
 
 /// 1 repo code thật (B6, G11 mục 3.5). Mỗi task `repo: <tên>` có 1 `git worktree` riêng ở `office/.vo/worktrees/<mã task>`,
