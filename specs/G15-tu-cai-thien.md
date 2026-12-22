@@ -1,6 +1,6 @@
 # G15 · Tự cải thiện: công ty học từ chính lỗi của mình
 
-> Trạng thái: **CEO đã duyệt** (22/12/2026): G15 theo đề xuất Q1–Q7 (DEC-0052, DEC-0053, DEC-0054). **Bước A xong, đang chạy** (main 173ea95, mục 10.3). **Bước B đang chạy** (main 4820926, office 1d82e9a, từ 16:13, mục 10.4).
+> Trạng thái: **CEO đã duyệt** (22/12/2026): G15 theo đề xuất Q1–Q7 (DEC-0052, DEC-0053, DEC-0054). **Bước A xong, đang chạy** (main 173ea95, mục 10.3). **Bước B đang chạy** (main 4820926, office 1d82e9a, từ 16:13, mục 10.4). **Bước C xong trên nhánh** `g15-c-sua-prompt`, chưa triển khai (mục 10.5).
 > Nguồn ý tưởng: đề xuất "3 cấp tự cải thiện" (prompt → code → kiến trúc) của CEO, đối chiếu với dữ liệu thật trong `office/` ngày 22/12/2026.
 > Nối tiếp [doi-nhan-su-ai-3-mang.md](doi-nhan-su-ai-3-mang.md) mục 13 (B2.5: hộp đề xuất, giao ban tuần, DEC-0037) và B6 (repo thật, DEC-0049, DEC-0050).
 > Đã ghi: DEC-0052 (G15, thứ tự A → D, nguyên tắc, điều kiện mở bước D), DEC-0053 (luật máy), DEC-0054 (sửa prompt, gợi ý đổi model). PLAN.md mục G15.
@@ -294,6 +294,25 @@ Nghiên cứu về agent tự sửa mình ghi nhận rủi ro agent tối ưu đ
 - **Lỗi tìm ra khi viết test:** `model::outputs` lấy đường dẫn đến khoảng trắng đầu tiên, nên `- outputs/a.md: 300–600 từ` thành `outputs/a.md:` và guard chặn task vì ghi ngoài phạm vi. Đã sửa (bỏ `:` cuối). Hệ quả: **`pm.md` chỉ được dạy cách khai mới khi server đã chạy bản này**, bản cũ sẽ chặn task.
 - File luật thật (K-001 designer README, K-002 tiêu đề, K-003 số từ) kiểm trên bản sao `office/`: `vo validate` 0 lỗi, 0 cảnh báo.
 - Test: `tests/checks.rs` (6: trượt → trả lại → chặn, không qua Reviewer, hồ sơ lần 2, số đo theo mã luật; đạt → giữ `review`; không có file luật / `enabled = false`; luật lỗi; guard; đề xuất sai phòng ban), 3 unit test trong `checks.rs`, thêm 1 trong `metrics.rs`. Toàn bộ `cargo test` xanh (1 lần `brains::limited_claude_falls_back_to_codex` hỏng ở kiểm tra trang Tổng quan khi chạy cả bộ, chạy lại 3/3 xanh), `clippy` không cảnh báo.
+
+### 10.5 Kết quả bước C (22/12/2026, nhánh `g15-c-sua-prompt`, chưa triển khai)
+
+- **Loại đề xuất mới** (`ProposalKind`): `sua_prompt`, `luat_may`, `doi_model`. Đề xuất sửa file có thêm frontmatter `file`, `role`, `measure`, `baseline`, `applied` và 2 mục `## Tìm` / `## Thay bằng` (khối mã) **nằm sau `## Log`**, vì đoạn nguyên văn có thể chứa dòng `## Log` của hồ sơ vai trò, mà Log được ghi vào mục `## Log` đầu tiên. Đọc mục (`section_lines`) giờ bỏ qua dòng `## ` nằm trong khối mã.
+- **Agent viết** `#### Tìm` / `#### Thay bằng` + 1 khối mã ngay dưới đề xuất (`parse_ideas`). `sửa prompt` và `luật máy` không bắt buộc `Token`.
+- **Lấy đề xuất** (luật 5.2): chỉ từ task giao ban; Lý do dẫn ≥ 2 task (khác task nguồn) có dòng trả lại (`metrics::return_source`); với `sua_prompt` thêm: file `agents/roles/*.md` hoặc `agents/depts/*.md`, không phải file cấm (`proposal::NEVER_EDIT`), Tìm xuất hiện đúng 1 lần, Thay bằng khác Tìm, file không có bản sửa khác đang chờ hoặc đang đo. Không bao giờ tự duyệt.
+- **Duyệt** (`Ceo::approve_proposal` theo loại): `sua_prompt` / `doi_model` áp ngay (thay đúng 1 chỗ; `vo.toml` sau khi sửa phải đọc được), ghi DEC, `measure: dang_do`, `baseline` = đạt ngay lần đầu 28 ngày của đối tượng lúc duyệt, `applied` = giờ duyệt. Bài học `LES-…` nhắc trong Lý do được ghi `- Đã chuyển: DX-…`. `luat_may` chỉ đánh dấu duyệt + DEC, Log nhắc CEO thêm luật vào `agents/kiem-tra.toml`. Lỗi (file đã đổi, Tìm không còn) thì không ghi gì.
+- **Đo** (`proposal::measure`, chạy cùng việc định kỳ): đối tượng = vai trò (`agents/roles/X.md`, `doi_model`) hoặc phòng (`agents/depts/D.md`). Đủ 5 việc xong sau `applied` thì ghi `[system] Sau 5 việc (…): đạt ngay lần đầu x/5 (lúc duyệt: a/b), …` và `measure: xong` hoặc `kem_hon`. `kem_hon` hiện trong hộp "Cần quyết định" trên trang Tổng quan, dẫn tới trang Đề xuất. Rust không tự hoàn tác.
+- **Hoàn tác** (`Ceo::undo_proposal`, nút trong mục "Bản sửa đang áp"): đổi ngược đúng 1 chỗ (Thay bằng → Tìm), ghi DEC, `measure: hoan_tac`.
+- **Gợi ý đổi model** (`proposal::model_hint`): tối đa 1/tuần ISO, sau giờ giao ban, nguồn = task giao ban tuần đó. Vai trò Claude, không phải reviewer, ≥ 10 việc xong 28 ngày, đạt ngay lần đầu ≥ 90%, model `opus` → `sonnet` hoặc `sonnet` → `haiku`; bỏ vai trò có gợi ý đang chờ, đang đo, hoặc bị từ chối trong 28 ngày. Duyệt thì chỉ sửa dòng `model = "…"` trong bảng `[agents.<vai trò>]`, giữ chú thích.
+- **Bài học còn hiệu lực** (`lessons.rs`): hồ sơ `/work` có tối đa 10 bài học khớp vai trò, phòng hoặc `[tất cả]`, chưa `Đã chuyển`, mới nhất trước.
+- **Khác spec (cố ý):**
+  - Hoàn tác là đổi ngược đoạn văn, không phải `git revert <commit>`: mã commit chỉ có sau khi web commit, còn thao tác CEO ghi file trước. Vì vậy không có trường `commit:`; mốc đo là `applied` (giờ duyệt).
+  - Gợi ý đổi model là loại riêng `doi_model` (spec ghi `can_duyet`): duyệt thì áp vào `vo.toml` chứ không tạo REQ.
+  - Tiết kiệm ước tính: `runs/*.json` chưa ghi model của lần chạy, nên chỉ ghi chi phí mỗi việc hiện tại (hoặc "chưa đủ số liệu giá"). Đo sau 5 việc vẫn so đạt ngay lần đầu.
+  - Trang Đề xuất hiện "Đoạn hiện tại" và "Thay bằng" thành 2 khối, chưa tô đỏ/xanh từng dòng.
+- `vo validate`: `approved` không cần `request` với loại sửa file / luật máy; `from: system` hợp lệ; loại sửa file phải có `file`, Tìm, Thay bằng; `measure` lạ là cảnh báo. Bản này trên `office/` thật: 0 lỗi, 0 cảnh báo.
+- Sửa `office/` lúc triển khai: [G15-tu-cai-thien/office-buoc-c.md](G15-tu-cai-thien/office-buoc-c.md) (luật viết `sửa prompt` trong `de-xuat.md`; `Đã chuyển: K-00x` cho LES-0001, LES-0002, LES-0007).
+- Test: `tests/prompt_edits.rs` (5: luật lấy đề xuất; duyệt → đo kém hơn → hoàn tác; duyệt khi file đã đổi; gợi ý đổi model 1/tuần và chỉ sửa đúng bảng; trang web + nút), 4 unit test trong `proposal.rs`, 2 trong `lessons.rs`. Toàn bộ `cargo test --no-fail-fast` xanh.
 
 ## 11. Chi phí (ước tính, cần đo)
 

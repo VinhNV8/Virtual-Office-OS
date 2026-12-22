@@ -383,6 +383,16 @@ fn decision_items(c: &Ctx) -> Vec<DecisionItem> {
             since: String::new(),
         });
     }
+    for (id, title) in crate::proposal::worse_edits(&c.s.0.root) {
+        v.push(DecisionItem {
+            tag: "Bản sửa kém hơn",
+            tag_class: "st-blocked",
+            title: format!("{id} · {title}"),
+            meta: "Đo 5 việc sau khi áp: đạt ngay lần đầu thấp hơn lúc duyệt. Xem và cân nhắc Hoàn tác".into(),
+            href: format!("/proposals#{id}"),
+            since: String::new(),
+        });
+    }
     let errors = c.s.error_count();
     if errors > 0 {
         v.push(DecisionItem {

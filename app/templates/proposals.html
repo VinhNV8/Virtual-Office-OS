@@ -18,21 +18,30 @@
     <h2><code>{{ p.id }}</code> {{ p.title }}</h2>
     <span class="tag {{ p.kind_class }}">{{ p.kind }}</span>
   </div>
-  <p class="muted small">{{ p.from }} đề xuất từ <a href="/tasks/{{ p.source }}"><code>{{ p.source }}</code></a>{% if !p.dept.is_empty() %} · {{ p.dept }}{% endif %} · ước tính {{ p.tokens }} token · {{ p.created }}</p>
+  <p class="muted small">{{ p.from }} đề xuất từ <a href="/tasks/{{ p.source }}"><code>{{ p.source }}</code></a>{% if !p.dept.is_empty() %} · {{ p.dept }}{% endif %}{% if !p.edit %} · ước tính {{ p.tokens }} token{% endif %} · {{ p.created }}</p>
   <dl class="kv">
     <dt>Lý do</dt><dd>{{ p.reason }}</dd>
     <dt>Kết quả mong muốn</dt><dd>{{ p.outcome }}</dd>
     {% if !p.kpi.is_empty() %}<dt>KPI</dt><dd>{{ p.kpi }}</dd>{% endif %}
   </dl>
+  {% if p.edit %}
+  <p class="small">Sửa <code>{{ p.file }}</code>, thay đúng 1 đoạn. Duyệt là áp ngay, rồi hệ thống đo 5 việc tiếp theo; kém hơn thì bấm Hoàn tác.</p>
+  <dl class="kv">
+    <dt>Đoạn hiện tại</dt><dd><pre class="raw">{{ p.find }}</pre></dd>
+    <dt>Thay bằng</dt><dd><pre class="raw">{{ p.replace }}</pre></dd>
+  </dl>
+  {% endif %}
   <div class="actions">
     <form method="post" action="/proposals/{{ p.id }}/approve" class="act-form">
+      {% if !p.edit && p.kind != "Luật máy" %}
       <label class="sel"><span class="sr">Ưu tiên</span>
         <select name="priority">
           <option value="urgent">Khẩn</option><option value="high">Cao</option><option value="medium" selected>Vừa</option><option value="low">Thấp</option>
         </select>
       </label>
       <label><input type="checkbox" name="plan" value="1" checked> PM lập kế hoạch xong chờ tôi duyệt</label>
-      <button class="btn primary">Duyệt → tạo yêu cầu</button>
+      {% endif %}
+      <button class="btn primary">{{ p.approve_label }}</button>
     </form>
     <form method="post" action="/proposals/{{ p.id }}/reject" class="act-form">
       <label for="rj-{{ p.id }}" class="sr">Lý do từ chối</label>
@@ -44,6 +53,29 @@
 {% else %}
 {% if enabled %}<section class="card"><p class="empty">Không có đề xuất nào đang chờ.</p></section>{% endif %}
 {% endfor %}
+
+{% if !applied.is_empty() %}
+<section class="card" id="ban-sua">
+  <h2>Bản sửa đang áp</h2>
+  <p class="muted small">Sửa prompt và đổi model đã duyệt. Hệ thống so đạt ngay lần đầu của 5 việc xong sau khi áp với lúc duyệt (28 ngày).</p>
+  <div class="tbl-wrap"><table class="tbl">
+    <thead><tr><th>Mã</th><th>Bản sửa</th><th>File</th><th>Lúc duyệt</th><th>Kết quả đo</th><th>Ghi chú</th><th></th></tr></thead>
+    <tbody>
+    {% for p in applied %}
+      <tr id="{{ p.id }}">
+        <td><code>{{ p.id }}</code></td>
+        <td>{{ p.title }}</td>
+        <td><code>{{ p.file }}</code></td>
+        <td class="small">{{ p.applied }} · {{ p.baseline }}</td>
+        <td><span class="tag {{ p.measure_class }}">{{ p.measure }}</span></td>
+        <td class="muted small">{{ p.note }}</td>
+        <td>{% if p.can_undo %}<form method="post" action="/proposals/{{ p.id }}/undo" class="act-form"><input name="note" placeholder="Lý do (không bắt buộc)" aria-label="Lý do hoàn tác"><button class="btn">Hoàn tác</button></form>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% endif %}
 
 {% if !history.is_empty() %}
 <section class="card">

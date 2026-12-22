@@ -45,7 +45,7 @@ pub fn dept_file(dept: &str) -> String {
 pub const REQUEST_KEYS: &[&str] = &["id", "title", "status", "priority", "needs_plan_approval", "created", "deadline", "project"];
 pub const PROJECT_KEYS: &[&str] = &["id", "title", "status", "goal", "deadline", "budget_tokens", "request", "requests", "ongoing"];
 pub const PROPOSALS_DIR: &str = "proposals";
-pub const PROPOSAL_KEYS: &[&str] = &["id", "title", "status", "kind", "from", "dept", "source", "tokens", "auto", "created", "request"];
+pub const PROPOSAL_KEYS: &[&str] = &["id", "title", "status", "kind", "from", "dept", "source", "tokens", "auto", "created", "request", "file", "role", "measure", "baseline", "applied"];
 pub const TASK_KEYS: &[&str] = &[
     "id", "project", "title", "owner", "dept", "status", "priority", "depends_on", "attempts",
     "budget_tokens", "created", "deadline", "blocked_reason", "repo", "pr", "merged", "request",
@@ -274,12 +274,18 @@ impl Office {
             auto: f.req_bool("auto"),
             created: f.date("created", true),
             request: f.present_str("request"),
+            file: f.opt_str("file"),
+            role: f.opt_str("role"),
+            measure: f.opt_str("measure"),
+            baseline: f.opt_str("baseline"),
+            applied: f.opt_str("applied"),
             lines: f.lines(),
             ..Default::default()
         };
         let (reason, outcome, kpi) = (section_text(d, "Lý do"), section_text(d, "Kết quả mong muốn"), section_text(d, "KPI"));
+        let (find, replace) = (crate::proposal::unfence(&section_text(d, "Tìm")), crate::proposal::unfence(&section_text(d, "Thay bằng")));
         let log = log(d, &path, &self.log_names, &mut self.issues);
-        Proposal { reason, outcome, kpi, log, path, ..x }
+        Proposal { reason, outcome, kpi, find, replace, log, path, ..x }
     }
 
     fn load_run(&mut self, p: &Path) {

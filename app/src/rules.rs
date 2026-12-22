@@ -348,14 +348,23 @@ fn check_proposals(o: &Office, v: &mut Vec<Issue>) {
         if !p.source.is_empty() && !o.tasks.iter().any(|t| t.id == p.source) {
             v.push(Issue::error(&p.path, p.lines.of("source"), format!("`source: {}`: task không tồn tại", p.source)));
         }
-        if p.status == ProposalStatus::Approved && p.request.is_empty() {
+        if p.status == ProposalStatus::Approved && p.request.is_empty() && matches!(p.kind, ProposalKind::NoiBo | ProposalKind::CanDuyet) {
             v.push(Issue::error(&p.path, p.lines.of("request"), "đề xuất `approved` phải ghi `request` (REQ tạo ra khi duyệt)"));
+        }
+        if crate::proposal::edits_file(p.kind) {
+            use crate::proposal::{MEASURED, MEASURING, UNDONE, WORSE};
+            if !["", MEASURING, MEASURED, WORSE, UNDONE].contains(&p.measure.as_str()) {
+                v.push(Issue::warning(&p.path, p.lines.of("measure"), format!("`measure: {}` lạ. Chọn: {MEASURING}, {MEASURED}, {WORSE}, {UNDONE}", p.measure)));
+            }
+            if p.file.is_empty() || p.find.trim().is_empty() || p.replace.trim().is_empty() {
+                v.push(Issue::error(&p.path, p.lines.of("file"), format!("đề xuất `{}` cần `file`, mục `## Tìm` và `## Thay bằng`", p.kind)));
+            }
         }
         if !p.request.is_empty() && !o.requests.iter().any(|r| r.id == p.request) {
             v.push(Issue::error(&p.path, p.lines.of("request"), format!("yêu cầu `{}` không tồn tại", p.request)));
         }
         if let Some(c) = &o.config {
-            if !p.from.is_empty() && !c.agents.contains_key(&p.from) {
+            if !p.from.is_empty() && p.from != "system" && !c.agents.contains_key(&p.from) {
                 v.push(Issue::warning(&p.path, p.lines.of("from"), format!("`from: {}` không phải vai trò", p.from)));
             }
             if !p.dept.is_empty() && !c.depts.contains_key(&p.dept) {
