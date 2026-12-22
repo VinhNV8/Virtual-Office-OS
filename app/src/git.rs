@@ -54,7 +54,8 @@ fn run(mut c: Command) -> Result<String> {
     if !out.status.success() {
         bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    // Chỉ cắt cuối: `status --porcelain` có cột đầu là dấu cách (" M file")
+    Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
 }
 
 /// `office/` có phải git repo không.

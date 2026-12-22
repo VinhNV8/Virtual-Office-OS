@@ -125,6 +125,7 @@ Kết quả khác cần lưu ý:
   6. Trạng thái khoá `.vo/server.lock` (có server đang chạy không).
   7. Gợi ý nếu `app/src/` mới hơn `bin/vo.exe` (chưa chạy `dong-goi.cmd`).
 - **Xong khi:** `vo doctor` chạy trên `office/` thật chỉ ra đúng cảnh báo trust `.claude.json` và tình trạng `git`, mã thoát 0 nếu không có `LỖI`, mã thoát 1 nếu có `LỖI`.
+- **Kết quả (22/12/2026):** đạt. Module `doctor.rs`, lệnh `vo doctor` (0 token) in đủ 7 mục, mỗi dòng `OK` / `CẢNH BÁO` / `LỖI` kèm "→ Cách sửa", cuối có dòng tổng; mã thoát 1 nếu có `LỖI`. Thêm: báo `office/.gitignore` thiếu mẫu bỏ log thô (mục 1.7). Thiếu file (`vo.toml` hỏng, không có `.git`, không có `~/.claude.json`, không có `bin/vo.exe`) vẫn chạy hết. Workspace trust chỉ tính đúng thư mục `office/` (thư mục cha được tin cậy không đủ, khớp với cảnh báo `.stderr` thật). Chạy trên `office/` thật: `CẢNH BÁO` chưa tin cậy `D:/Projects/AI Project/22.Virtual Office OS/office`, `CẢNH BÁO` claude là bản npm `claude.cmd` (2.1.353), `OK` git tại `C:\Program Files\Git\cmd\git.exe` (không có trong PATH, app tự tìm được), `CẢNH BÁO` số file chưa commit kèm 3 tên đầu (sửa luôn lỗi cũ `git::dirty` cắt mất chữ đầu tên file đầu tiên), `CẢNH BÁO` `.gitignore` thiếu mẫu log thô, `CẢNH BÁO` `app/src` mới hơn `bin/vo.exe`; mã thoát 0. Test: `doctor::tests::*` (trust, loại claude, bản sao lưu mới nhất, mã nguồn so với exe, thiếu hết file), `tests/operations.rs` `doctor_reports_and_exit_code` và `second_serve_on_same_office_is_refused` (doctor thấy PID/cổng server đang chạy).
 
 ---
 
@@ -294,7 +295,7 @@ events = ["blocked", "approval", "room_ceo", "rate_limited"]
 - [x] 1.5 Auto-retry backoff cho lỗi mạng tạm thời (`ENOTFOUND`, 5xx…): xong 22/12/2026, test `transient_*`
 - [ ] 1.6 Ghi `model` vào `RUN-*.json` + bổ sung cache đọc & USD quy đổi vào báo cáo tuần
 - [x] 1.7 Tách file log thô khỏi git `office/`: xong 22/12/2026, `[backup] include_raw_logs = false` + `.gitignore` tự thêm
-- [ ] 1.8 Lệnh `vo doctor`
+- [x] 1.8 Lệnh `vo doctor`: xong 22/12/2026, `doctor.rs`
 
 ### Đợt 2 · Tối ưu token, hiệu năng & UX CEO
 - [ ] 2.1 Tiền kiểm tra `preflight.rs` (0 token) trước Reviewer

@@ -7,6 +7,7 @@ pub mod claude_output;
 pub mod codex_output;
 pub mod config;
 pub mod dispatcher;
+pub mod doctor;
 pub mod edit;
 pub mod frontmatter;
 pub mod git;

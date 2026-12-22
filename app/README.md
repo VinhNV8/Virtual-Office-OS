@@ -11,6 +11,7 @@ vo list tasks --status todo        # cũng có: projects, requests; lọc --owne
 vo report daily [--date 2026-12-03] # viết reports/daily/<ngày>.md (weekly: reports/weekly/<năm>-W<tuần>.md)
 vo standup                         # xem trước tin họp đứng hôm nay (G9.6), không ghi gì
 vo backup                          # git bundle toàn bộ lịch sử office/ vào [backup] dir (mặc định ../backups)
+vo doctor                          # kiểm tra môi trường: claude, git, tin cậy thư mục, sao lưu, bản đóng gói (G11 1.8), có LỖI thì mã thoát 1
 cargo test                         # test nhanh
 cargo test --release --test office -- --ignored   # đo 500 file
 ```
@@ -33,6 +34,8 @@ cargo test --release --test office -- --ignored   # đo 500 file
 | `src/live.rs` | Đổi stream-json thành dòng dễ đọc cho màn Live |
 | `src/report.rs` | Báo cáo ngày/tuần từ file (không dùng AI), lịch tự viết và viết bù (G7) |
 | `src/backup.rs` | Sao lưu `git bundle`, giữ N bản mới nhất, tuỳ chọn đẩy remote (G7) |
+| `src/lock.rs` | Khoá đơn phiên `.vo/server.lock`: mỗi `office/` chỉ 1 `vo serve` (G11 1.1) |
+| `src/doctor.rs` | `vo doctor`: kiểm tra môi trường, in OK / CẢNH BÁO / LỖI kèm cách sửa (G11 1.8) |
 | `src/room.rs` | Phòng dự án (G9): đọc/ghi nhật ký `.jsonl`, luật gửi tin, trạng thái chủ đề (ai đang được chờ) |
 | `src/mcp.rs` | MCP server stdio `vo mcp` cho 1 lần chạy agent: công cụ `room_read`, `room_post` |
 | `src/standup.rs` | Họp đứng tự động mỗi ngày (G9.6), 0 token |

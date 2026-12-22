@@ -43,6 +43,8 @@ enum Cmd {
     Standup,
     /// Sao lưu toàn bộ lịch sử office/ thành 1 file git bundle (xem [backup] trong vo.toml)
     Backup,
+    /// Kiểm tra môi trường (claude, git, tin cậy thư mục, sao lưu, bản đóng gói), không dùng AI. Có LỖI thì trả mã thoát 1
+    Doctor,
     /// MCP server phòng dự án cho 1 lần chạy agent (claude tự chạy theo `--mcp-config` của Runner, G9.2)
     #[command(hide = true)]
     Mcp {
@@ -162,6 +164,22 @@ fn run() -> Result<ExitCode> {
             let cfg = o.config.clone().context("vo.toml lỗi")?;
             println!("{}", vo::backup::run(&root, &cfg, vo::runner::now())?.message());
             Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Doctor => {
+            use vo::doctor::Status;
+            let checks = vo::doctor::run(&root);
+            let width = 9; // "CẢNH BÁO" + 1
+            for c in &checks {
+                let l = c.status.label();
+                println!("{l}{} {}", " ".repeat(width - l.chars().count()), c.text);
+                if !c.fix.is_empty() {
+                    println!("{}  → Cách sửa: {}", " ".repeat(width), c.fix);
+                }
+            }
+            let n = |s: Status| checks.iter().filter(|c| c.status == s).count();
+            let errors = n(Status::Err);
+            println!("\nTổng: {} OK, {} cảnh báo, {errors} lỗi.", n(Status::Ok), n(Status::Warn));
+            Ok(if errors > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
         }
         Cmd::Reindex => {
             let t = Instant::now();

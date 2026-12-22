@@ -328,6 +328,10 @@ fn second_serve_on_same_office_is_refused() {
     assert!(!o.status.success(), "{err}");
     assert!(err.contains(&format!("PID {}", first.id())) && err.contains(&format!("cổng {p1}")), "{err}");
     assert_eq!(vo::lock::held(&root).flatten().map(|h| h.pid), Some(first.id()));
+    // G11 1.8: `vo doctor` thấy server đang chạy
+    let d = Command::new(env!("CARGO_BIN_EXE_vo")).arg("--office").arg(&root).arg("doctor").output().unwrap();
+    let out = String::from_utf8_lossy(&d.stdout);
+    assert!(out.contains(&format!("`vo serve` đang chạy: PID {}, http://127.0.0.1:{p1}", first.id())), "{out}");
 
     first.kill().unwrap(); // tắt đột ngột, không dọn gì
     first.wait().unwrap();
@@ -337,6 +341,26 @@ fn second_serve_on_same_office_is_refused() {
     assert_eq!(vo::lock::held(&root).flatten().map(|h| h.pid), Some(second.id()));
     second.kill().unwrap();
     second.wait().unwrap();
+}
+
+#[test]
+fn doctor_reports_and_exit_code() {
+    // G11 1.8: office mẫu đủ file: không có LỖI về dữ liệu/git; claude giả qua VO_CLAUDE_BIN
+    let (_tmp, root, _s) = setup(&[]);
+    let d = Command::new(env!("CARGO_BIN_EXE_vo")).arg("--office").arg(&root).arg("doctor").env("VO_CLAUDE_BIN", FAKE).output().unwrap();
+    let out = String::from_utf8_lossy(&d.stdout);
+    for s in ["OK        Dữ liệu office/ hợp lệ", "OK        Claude CLI: ", "OK        git: ", "OK        Mọi file trong office/ đã commit", "Chưa có bản sao lưu nào", "Không có `vo serve` nào", "Tổng: "] {
+        assert!(out.contains(s), "thiếu {s:?}:\n{out}");
+    }
+    assert_eq!(d.status.code(), Some(0), "{out}");
+
+    // Thiếu gần hết: vẫn in đủ, mã thoát 1
+    w(&root, "vo.toml", "[office\nhỏng");
+    fs::remove_dir_all(root.join(".git")).unwrap();
+    let d = Command::new(env!("CARGO_BIN_EXE_vo")).arg("--office").arg(&root).arg("doctor").env("VO_CLAUDE_BIN", root.join("khong-co.exe")).output().unwrap();
+    let out = String::from_utf8_lossy(&d.stdout);
+    assert_eq!(d.status.code(), Some(1), "{out}");
+    assert!(out.contains("vo.toml lỗi") && out.contains("chưa là git repo") && out.contains("Tổng: "), "{out}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
