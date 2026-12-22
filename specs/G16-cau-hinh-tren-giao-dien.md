@@ -1,6 +1,6 @@
 # G16 · Cấu hình trên giao diện
 
-> Trạng thái: **CEO đã duyệt hướng làm** (22/12/2026, trong phiên Claude Code). **Đợt 1 đang chạy** (main aba6546). **Đợt 2 đang làm** trên nhánh `g16-dot2`. CEO đồng ý Đợt 2 ngày 22/12/2026, tức là bỏ dòng "Sửa prompt trực tiếp trên UI" khỏi danh sách ngoài phạm vi của PLAN.md mục 9.
+> Trạng thái: **CEO đã duyệt hướng làm** (22/12/2026, trong phiên Claude Code). **Đợt 1 đang chạy** (main aba6546). **Đợt 2 đang chạy** (main ac560c7). CEO đồng ý Đợt 2 ngày 22/12/2026, tức là bỏ dòng "Sửa prompt trực tiếp trên UI" khỏi danh sách ngoài phạm vi của PLAN.md mục 9.
 > Lý do: mọi thiết lập phải sửa tay trong `office/vo.toml`. Sửa tay lúc có agent đang chạy thì bộ kiểm tra phạm vi ghi (`guard.rs`) đổ lỗi cho agent và hoàn tác cả lần chạy. Việc này đã xảy ra ngày 22/12/2026 (RUN-20261222-122704, office 260315d).
 > Chưa có DEC. Ghi DEC khi CEO nghiệm thu Đợt 1.
 
@@ -147,7 +147,7 @@ Không ghi DEC cho mỗi lần sửa: commit git đã là bản ghi. Ô **Ghi ch
 - 22/12/2026: viết spec, bắt đầu Đợt 1 trên nhánh `g16-cau-hinh-ui`.
 - 22/12/2026: **Đợt 1 xong**, merge vào main aba6546, đóng gói `bin/vo.exe` lúc 16:29 (bản cũ giữ ở `bin/vo.exe.truoc-G16`). Server đang chạy vẫn là bản cũ cho tới khi mở lại. Gồm `src/settings.rs` (bảng 53 khoá, kiểm tra ô, sửa bằng `toml_edit`), `Ceo::save_config`, `git::file_log`/`show_file`/`show_diff`, `src/web/settings.rs`, `templates/settings.html`, mục **Hệ thống → Cài đặt** trên thanh bên. Test: 7 test đơn vị trong `settings.rs`, 5 test web trong `tests/settings.rs`; cả bộ test qua. Đã thử bảng khoá với `office/vo.toml` thật: mở form rồi lưu không đổi gì = 0 thay đổi. Chưa xem giao diện trên trình duyệt.
 - Mâu thuẫn cần CEO chốt: PLAN.md mục 9 ghi "Sửa prompt trực tiếp trên UI" là ngoài phạm vi. Đợt 2 làm việc này.
-- 22/12/2026: **Đợt 2 xong trên nhánh `g16-dot2`**, chưa merge, chưa đóng gói. Gồm:
+- 22/12/2026: **Đợt 2 xong**, merge vào main ac560c7, đóng gói `bin/vo.exe` (bản cũ ở `bin/vo.exe.truoc-G16-dot2`), server chạy bản mới từ khoảng 17:15. Gồm:
   - `config.rs`: `label`, `color`, `order`, `description` cho `[agents.*]` và `[depts.*]`; `DEPT_ORDER`; `Config::role_rank`, `dept_rank`, `roles_sorted`, `depts_sorted` thay cho `ROLE_ORDER` ở `metrics.rs`, `standup.rs` và thứ tự cứng trong `pages.rs`.
   - `web/fmt.rs`: bảng tên/màu dựng lại mỗi lần `refresh` (`set_display`), bảng cứng cũ làm mặc định.
   - `runner.rs`: `team_context`, mục "Đội hiện có" trong hồ sơ PM (lượt `/plan` và `/reply`).
