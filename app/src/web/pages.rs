@@ -355,13 +355,20 @@ pub struct DecisionItem {
 fn decision_items(c: &Ctx) -> Vec<DecisionItem> {
     let mut v = vec![];
     for r in c.requests.iter().filter(|r| r.status == "awaiting_approval") {
-        let tasks = r.project_id.as_str();
-        let n = c.tasks.iter().filter(|t| t.project_id == tasks).count();
+        let p = c.projects.iter().find(|p| p.id == r.project_id);
+        let n = p.map(|p| c.tasks.iter().filter(|t| t.project_id == p.id && wave_of(p, t) == r.id).count()).unwrap_or(0);
+        let extends = p.is_some_and(|p| p.ongoing || p.requests.iter().any(|x| x != &r.id));
         v.push(DecisionItem {
             tag: "Duyệt kế hoạch",
             tag_class: "st-doing",
             title: format!("{} · {}", r.id, r.title),
-            meta: if r.project_id.is_empty() { "PM đã lập kế hoạch".into() } else { format!("PM đề xuất {} ({n} task)", r.project_id) },
+            meta: if r.project_id.is_empty() {
+                "PM đã lập kế hoạch".into()
+            } else if extends {
+                format!("PM thêm đợt vào {} ({n} việc)", r.project_id)
+            } else {
+                format!("PM đề xuất {} ({n} task)", r.project_id)
+            },
             href: format!("/decisions#{}", r.id),
             since: format!("cập nhật {}", r.updated.get(..16).map(fmt::hhmm).unwrap_or_default()),
         });
@@ -966,6 +973,8 @@ fn run_button(c: &Ctx, t: &TaskRow) -> (String, String, String) {
                 (String::new(), format!("Chờ {} xong mới chạy được.", open.join(", ")), String::new())
             } else if !active {
                 (String::new(), format!("Dự án {} chưa được duyệt.", t.project_id), String::new())
+            } else if !t.request.is_empty() && !c.requests.iter().any(|r| r.id == t.request && matches!(r.status.as_str(), "approved" | "done")) {
+                (String::new(), format!("Đợt {} chưa được duyệt kế hoạch.", t.request), String::new())
             } else {
                 (format!("▶ Giao {who} làm"), format!("Chạy /work {} bằng Claude. Task chuyển sang Đang làm.", t.id), String::new())
             }
@@ -1073,40 +1082,135 @@ pub struct TaskLine {
     pub tok: String,
 }
 
+/// G14: 1 đợt của dự án = 1 yêu cầu (REQ) và các việc của nó.
+pub struct Wave {
+    /// Mã REQ, rỗng = nhóm "Việc khác" (task cũ không ghi đợt, giao ban...)
+    pub id: String,
+    pub title: String,
+    pub href: String,
+    pub status_label: &'static str,
+    pub status_class: &'static str,
+    pub done: usize,
+    pub total: usize,
+    pub pct: i64,
+    pub tok: String,
+    /// Mở sẵn khi đợt còn việc chưa xong
+    pub open: bool,
+    pub tasks: Vec<TaskLine>,
+}
+
 pub struct ProjectDetail {
     pub p: ProjectProgress,
     pub goal: String,
-    pub request_id: String,
-    pub request_href: String,
+    pub ongoing: bool,
     pub used: String,
     pub budget: String,
     pub used_pct: i64,
     pub mix: Vec<MixSeg>,
-    pub tasks: Vec<TaskLine>,
+    pub waves: Vec<Wave>,
     pub sections: Vec<Section>,
     pub events: Vec<EventItem>,
     pub path_href: String,
+}
+
+/// Mục trong danh sách dự án, kèm tiêu đề nhóm khi bắt đầu 1 nhóm mới.
+pub struct ProjectListItem {
+    pub p: ProjectProgress,
+    /// Tiêu đề nhóm (Thường trực / Đang mở / Đã xong), rỗng nếu cùng nhóm với mục trước
+    pub group: &'static str,
+    pub ongoing: bool,
+    pub waves: usize,
 }
 
 #[derive(Template)]
 #[template(path = "projects.html")]
 struct ProjectsPage {
     nav: Nav,
-    list: Vec<ProjectProgress>,
+    list: Vec<ProjectListItem>,
     cur: Option<ProjectDetail>,
+}
+
+/// Nhóm của dự án trong danh sách: 0 thường trực, 1 đang mở, 2 đã xong / huỷ.
+fn project_group(p: &ProjectRow) -> u8 {
+    if p.ongoing {
+        0
+    } else if matches!(p.status.as_str(), "active" | "proposed") {
+        1
+    } else {
+        2
+    }
+}
+
+/// Đợt của task: `request` nếu có; task cũ trong dự án chỉ có 1 yêu cầu thì thuộc yêu cầu đó; còn lại là "Việc khác".
+fn wave_of<'a>(p: &'a ProjectRow, t: &'a TaskRow) -> &'a str {
+    if !t.request.is_empty() {
+        &t.request
+    } else if p.requests.len() == 1 {
+        &p.requests[0]
+    } else {
+        ""
+    }
+}
+
+fn task_line(c: &Ctx, t: &TaskRow) -> TaskLine {
+    let (owner, _, color) = fmt::agent(&t.owner);
+    let (l, cl) = fmt::status(&t.status);
+    TaskLine { id: t.id.clone(), title: t.title.clone(), owner, color, status_label: l, status_class: cl, tok: fmt::tok(c.used_by(&[t.id.as_str()]).0) }
+}
+
+fn project_waves(c: &Ctx, p: &ProjectRow, ts: &[&TaskRow]) -> Vec<Wave> {
+    let mut keys: Vec<&str> = p.requests.iter().map(String::as_str).collect();
+    for t in ts {
+        let w = wave_of(p, t);
+        if !keys.contains(&w) {
+            keys.push(w);
+        }
+    }
+    // Đợt mới nhất lên trên; "Việc khác" cuối cùng
+    let (named, other): (Vec<&str>, Vec<&str>) = keys.into_iter().partition(|k| !k.is_empty());
+    named
+        .into_iter()
+        .rev()
+        .chain(other)
+        .map(|k| {
+            let wt: Vec<&&TaskRow> = ts.iter().filter(|t| wave_of(p, t) == k).collect();
+            let live: Vec<&&&TaskRow> = wt.iter().filter(|t| t.status != "cancelled").collect();
+            let done = live.iter().filter(|t| t.status == "done").count();
+            let mut ids: Vec<&str> = wt.iter().map(|t| t.id.as_str()).collect();
+            if !k.is_empty() {
+                ids.push(k);
+            }
+            let req = c.requests.iter().find(|r| r.id == k);
+            let (sl, sc) = req.map(|r| fmt::status(&r.status)).unwrap_or(("", ""));
+            Wave {
+                id: k.to_string(),
+                title: if k.is_empty() { "Việc khác (không ghi đợt)".into() } else { req.map(|r| r.title.clone()).unwrap_or_default() },
+                href: if k.is_empty() { String::new() } else { ref_href(c, k) },
+                status_label: sl,
+                status_class: sc,
+                done,
+                total: live.len(),
+                pct: fmt::pct(done as i64, live.len() as i64),
+                tok: fmt::tok(c.used_by(&ids).0),
+                open: done < live.len() || live.is_empty(),
+                tasks: wt.iter().map(|t| task_line(c, t)).collect(),
+            }
+        })
+        .collect()
 }
 
 pub fn projects(s: &AppState, id: Option<&str>) -> R {
     let c = Ctx::load(s)?;
     let pick = id
         .and_then(|id| c.projects.iter().find(|p| p.id == id))
+        .or_else(|| c.projects.iter().rev().find(|p| p.status == "active" && !p.ongoing))
         .or_else(|| c.projects.iter().find(|p| p.status == "active"))
         .or_else(|| c.projects.last());
     let cur = pick.map(|p| {
         let ts: Vec<&TaskRow> = c.tasks.iter().filter(|t| t.project_id == p.id).collect();
         let mut ids: Vec<&str> = ts.iter().map(|t| t.id.as_str()).collect();
         ids.push(&p.id);
-        ids.push(&p.request_id);
+        ids.extend(p.requests.iter().map(String::as_str));
         let (used, _) = c.used_by(&ids);
         let total = ts.iter().filter(|t| t.status != "cancelled").count();
         let mix = ["done", "review", "doing", "todo", "blocked"]
@@ -1119,33 +1223,34 @@ pub fn projects(s: &AppState, id: Option<&str>) -> R {
             .filter(|m| m.count > 0)
             .collect();
         let (sections, _) = file_sections(&c, &p.path, &["Log"]);
+        let mut ev_ids: Vec<&str> = vec![p.id.as_str()];
+        ev_ids.extend(p.requests.iter().map(String::as_str));
         ProjectDetail {
             p: project_progress(&c, p),
             goal: p.goal.clone(),
-            request_href: ref_href(&c, &p.request_id),
-            request_id: p.request_id.clone(),
+            ongoing: p.ongoing,
             used: fmt::tok(used),
             budget: fmt::tok(p.budget_tokens),
             used_pct: fmt::pct(used, p.budget_tokens),
             mix,
-            tasks: ts
-                .iter()
-                .map(|t| {
-                    let (owner, _, color) = fmt::agent(&t.owner);
-                    let (l, cl) = fmt::status(&t.status);
-                    TaskLine { id: t.id.clone(), title: t.title.clone(), owner, color, status_label: l, status_class: cl, tok: fmt::tok(c.used_by(&[t.id.as_str()]).0) }
-                })
-                .collect(),
+            waves: project_waves(&c, p, &ts),
             sections,
-            events: event_items(&c, data::events(&c.c, &[p.id.as_str(), p.request_id.as_str()], 50).unwrap_or_default()),
+            events: event_items(&c, data::events(&c.c, &ev_ids, 50).unwrap_or_default()),
             path_href: file_href(&p.path),
         }
     });
-    let list = c
-        .projects
-        .iter()
-        .rev()
-        .map(|p| ProjectProgress { selected: pick.is_some_and(|x| x.id == p.id), ..project_progress(&c, p) })
+    // Thường trực → đang mở → đã xong; trong nhóm, mới nhất trước
+    let mut ps: Vec<&ProjectRow> = c.projects.iter().collect();
+    ps.sort_by(|a, b| project_group(a).cmp(&project_group(b)).then(b.id.cmp(&a.id)));
+    let mut last = u8::MAX;
+    let list = ps
+        .into_iter()
+        .map(|p| {
+            let g = project_group(p);
+            let group = if g == last { "" } else { ["Thường trực", "Đang mở", "Đã xong"][g as usize] };
+            last = g;
+            ProjectListItem { p: ProjectProgress { selected: pick.is_some_and(|x| x.id == p.id), ..project_progress(&c, p) }, group, ongoing: p.ongoing, waves: p.requests.len() }
+        })
         .collect();
     Ok(ProjectsPage { list, cur, nav: c.nav("projects") }.render())
 }
@@ -1489,6 +1594,10 @@ pub struct PlanCard {
     pub budget: String,
     pub deadline: String,
     pub tasks: Vec<PlanTask>,
+    /// G14: kế hoạch thêm 1 đợt vào dự án đang có (không phải dự án mới)
+    pub extends: bool,
+    /// Tổng `budget_tokens` các việc của đợt
+    pub wave_budget: String,
 }
 
 /// Task bị chặn chờ CEO gỡ.
@@ -1541,9 +1650,14 @@ pub fn decisions(s: &AppState) -> R {
         .iter()
         .filter(|r| r.status == "awaiting_approval")
         .map(|r| {
-            let p = c.projects.iter().find(|p| p.id == r.project_id).or_else(|| c.projects.iter().find(|p| p.request_id == r.id));
+            let p = c.projects.iter().find(|p| p.id == r.project_id).or_else(|| c.projects.iter().find(|p| p.requests.contains(&r.id)));
             let (pl, pc) = fmt::priority(&r.priority);
+            // G14: chỉ các việc của đợt này; dự án đã có đợt khác thì là "thêm đợt"
+            let wave: Vec<&TaskRow> = p.map(|p| c.tasks.iter().filter(|t| t.project_id == p.id && wave_of(p, t) == r.id).collect()).unwrap_or_default();
+            let extends = p.is_some_and(|p| p.ongoing || p.requests.iter().any(|x| x != &r.id));
             PlanCard {
+                extends,
+                wave_budget: fmt::tok(wave.iter().map(|t| t.budget_tokens).sum()),
                 req_id: r.id.clone(),
                 req_title: r.title.clone(),
                 req_href: file_href(&r.path),
@@ -1555,25 +1669,20 @@ pub fn decisions(s: &AppState) -> R {
                 goal: p.map(|p| p.goal.clone()).unwrap_or_default(),
                 budget: p.map(|p| fmt::tok(p.budget_tokens)).unwrap_or_default(),
                 deadline: p.map(|p| if p.deadline.is_empty() { "Không đặt".into() } else { fmt::date_vn(&p.deadline) }).unwrap_or_default(),
-                tasks: p
-                    .map(|p| {
-                        c.tasks
-                            .iter()
-                            .filter(|t| t.project_id == p.id)
-                            .map(|t| {
-                                let (owner, _, color) = fmt::agent(&t.owner);
-                                PlanTask {
-                                    id: t.id.clone(),
-                                    title: t.title.clone(),
-                                    owner,
-                                    owner_color: color,
-                                    deps: if t.depends_on.is_empty() { "—".into() } else { t.depends_on.join(", ") },
-                                    budget: fmt::tok(t.budget_tokens),
-                                }
-                            })
-                            .collect()
+                tasks: wave
+                    .iter()
+                    .map(|t| {
+                        let (owner, _, color) = fmt::agent(&t.owner);
+                        PlanTask {
+                            id: t.id.clone(),
+                            title: t.title.clone(),
+                            owner,
+                            owner_color: color,
+                            deps: if t.depends_on.is_empty() { "—".into() } else { t.depends_on.join(", ") },
+                            budget: fmt::tok(t.budget_tokens),
+                        }
                     })
-                    .unwrap_or_default(),
+                    .collect(),
             }
         })
         .collect();

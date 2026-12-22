@@ -153,9 +153,20 @@ pub fn harvested(t: &Task) -> bool {
     t.log.iter().any(|e| e.actor == "system" && e.message.starts_with(MARK))
 }
 
-/// Task thuộc dự án giao ban.
+/// Đầu tiêu đề task giao ban (G14: nhận ra task giao ban nằm trong dự án thường trực).
+const MEETING_TITLE: &str = "Giao ban tuần ";
+
+/// Task giao ban: thuộc dự án giao ban riêng (cách cũ), hoặc task giao ban trong dự án thường trực (G14).
 pub fn is_meeting(o: &Office, t: &Task) -> bool {
-    o.projects.iter().find(|p| p.id == t.project).is_some_and(|p| p.dir.contains(&format!("-{MEETING_SLUG}")))
+    o.projects
+        .iter()
+        .find(|p| p.id == t.project)
+        .is_some_and(|p| p.dir.contains(&format!("-{MEETING_SLUG}")) || (p.ongoing && t.title.starts_with(MEETING_TITLE)))
+}
+
+/// G14: dự án thường trực đang mở (nhận giao ban tuần). Nhiều dự án thì lấy mã nhỏ nhất.
+pub fn ongoing_project(o: &Office) -> Option<&crate::model::Project> {
+    o.projects.iter().filter(|p| p.ongoing && p.status == crate::model::ProjectStatus::Active).min_by(|a, b| a.id.cmp(&b.id))
 }
 
 /// Phần hồ sơ thêm vào lần chạy `work` (Runner): luật đề xuất + số đề xuất tối đa của task này.
@@ -204,8 +215,14 @@ pub fn auto_this_week(o: &Office, now: NaiveDateTime) -> usize {
 
 /// Task `t` nằm trong REQ do 1 đề xuất tự duyệt tạo ra (chặn chuỗi tự đẻ việc).
 fn in_auto_chain(o: &Office, t: &Task) -> bool {
-    let Some(p) = o.projects.iter().find(|p| p.id == t.project) else { return false };
-    !p.request.is_empty() && o.proposals.iter().any(|x| x.auto && x.request == p.request)
+    // G14: task ghi đợt thì xét đúng đợt đó; task cũ thì xét mọi yêu cầu của dự án
+    let reqs: Vec<&str> = if !t.request.is_empty() {
+        vec![t.request.as_str()]
+    } else {
+        let Some(p) = o.projects.iter().find(|p| p.id == t.project) else { return false };
+        p.requests.iter().map(String::as_str).collect()
+    };
+    o.proposals.iter().any(|x| x.auto && !x.request.is_empty() && reqs.contains(&x.request.as_str()))
 }
 
 /// Nội dung file đề xuất.
@@ -399,7 +416,9 @@ pub fn meeting_due(o: &Office, now: NaiveDateTime) -> bool {
         return false;
     }
     let slug = format!("-{}", meeting_slug(now));
-    !o.projects.iter().any(|p| p.dir.ends_with(&slug))
+    let w = now.date().iso_week();
+    let title = format!("{MEETING_TITLE}{}-W{:02}:", w.year(), w.week());
+    !o.projects.iter().any(|p| p.dir.ends_with(&slug)) && !o.tasks.iter().any(|t| t.title.starts_with(&title) && is_meeting(o, t))
 }
 
 /// Tạo dự án + task giao ban của tuần nếu đến hạn.
@@ -412,13 +431,15 @@ pub fn meeting(root: &Path, now: NaiveDateTime) -> Result<Chores> {
     let a = &cfg.autonomy;
     let w = now.date().iso_week();
     let week = format!("{}-W{:02}", w.year(), w.week());
-    let pid = format!("P-{:03}", max_num(&root.join("projects"), "P-") + 1);
     let tid = format!("T-{:04}", o.tasks.iter().filter_map(|t| t.id.strip_prefix("T-")?.parse::<u32>().ok()).max().unwrap_or(0) + 1);
-    let dir = format!("projects/{pid}-{}", meeting_slug(now));
+    // G14: có dự án thường trực thì giao ban là 1 task trong đó, không mở dự án mới mỗi tuần
+    let home = ongoing_project(&o);
+    let pid = home.map(|p| p.id.clone()).unwrap_or_else(|| format!("P-{:03}", max_num(&root.join("projects"), "P-") + 1));
+    let dir = home.map(|p| p.dir.clone()).unwrap_or_else(|| format!("projects/{pid}-{}", meeting_slug(now)));
     let (ts, day) = (now.format("%Y-%m-%d %H:%M"), now.format("%Y-%m-%d"));
     let out_file = format!("{dir}/outputs/{tid}/giao-ban.md");
     let project = format!(
-        "---\nid: {pid}\ntitle: Giao ban tuần {week}\nstatus: active\ngoal: \"Nhìn lại tuần {week} và đề xuất việc nên làm tiếp\"\ndeadline: \"\"\nbudget_tokens: {tok}\nrequest: \"\"\n---\n\
+        "---\nid: {pid}\ntitle: Giao ban tuần {week}\nstatus: active\ngoal: \"Nhìn lại tuần {week} và đề xuất việc nên làm tiếp\"\ndeadline: \"\"\nbudget_tokens: {tok}\nrequests: []\n---\n\
          ## Phạm vi\n- Làm: nhìn lại tuần bằng số liệu có trong `office/`, đề xuất tối đa {max} việc mới vào hộp đề xuất.\n\
          - Không làm: tự giao việc, sửa file ngoài task và thư mục output của task.\n\n\
          ## Kế hoạch\n| Task | Việc | Người làm | Phụ thuộc |\n|---|---|---|---|\n| {tid} | Giao ban tuần {week}: nhìn lại và đề xuất | analyst | — |\n\n\
@@ -453,6 +474,13 @@ pub fn meeting(root: &Path, now: NaiveDateTime) -> Result<Chores> {
     );
     let files = vec![format!("{dir}/project.md"), format!("{dir}/tasks/{tid}.md")];
     fs::create_dir_all(root.join(&dir).join("tasks")).with_context(|| format!("không tạo được {dir}"))?;
+    let project = match home {
+        Some(p) => {
+            let cur = normalize(&fs::read_to_string(root.join(&p.path)).with_context(|| format!("không đọc được {}", p.path))?);
+            crate::edit::append_log(&cur, &format!("- {ts} [system] Thêm task giao ban tuần {week}: {tid}"))
+        }
+        None => project,
+    };
     write_atomic(&root.join(&files[0]), project.as_bytes()).with_context(|| format!("không ghi được {}", files[0]))?;
     write_atomic(&root.join(&files[1]), task.as_bytes()).with_context(|| format!("không ghi được {}", files[1]))?;
     Ok(Chores { files, notes: vec![format!("giao ban {week}: {pid} / {tid}")] })

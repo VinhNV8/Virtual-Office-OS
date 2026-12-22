@@ -43,13 +43,27 @@ pub fn dept_file(dept: &str) -> String {
 }
 
 pub const REQUEST_KEYS: &[&str] = &["id", "title", "status", "priority", "needs_plan_approval", "created", "deadline", "project"];
-pub const PROJECT_KEYS: &[&str] = &["id", "title", "status", "goal", "deadline", "budget_tokens", "request"];
+pub const PROJECT_KEYS: &[&str] = &["id", "title", "status", "goal", "deadline", "budget_tokens", "request", "requests", "ongoing"];
 pub const PROPOSALS_DIR: &str = "proposals";
 pub const PROPOSAL_KEYS: &[&str] = &["id", "title", "status", "kind", "from", "dept", "source", "tokens", "auto", "created", "request"];
 pub const TASK_KEYS: &[&str] = &[
     "id", "project", "title", "owner", "dept", "status", "priority", "depends_on", "attempts",
-    "budget_tokens", "created", "deadline", "blocked_reason", "repo", "pr", "merged",
+    "budget_tokens", "created", "deadline", "blocked_reason", "repo", "pr", "merged", "request",
 ];
+
+/// G14: `requests: [REQ-1, REQ-2]` (mới) hoặc `request: REQ-1` (cũ, được rỗng). Phải có 1 trong 2. Có cả 2 thì gộp, bỏ trùng.
+fn project_requests(f: &mut Fields) -> Vec<String> {
+    let mut v = if f.has("requests") { f.str_list("requests") } else { vec![] };
+    if f.has("request") || !f.has("requests") {
+        let one = f.present_str("request");
+        if !one.is_empty() {
+            v.insert(0, one);
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    v.retain(|x| !x.is_empty() && seen.insert(x.clone()));
+    v
+}
 
 impl Office {
     pub fn load(root: &Path) -> Office {
@@ -202,7 +216,8 @@ impl Office {
             goal: f.req_str("goal"),
             deadline: f.date("deadline", false),
             budget_tokens: f.req_u64("budget_tokens"),
-            request: f.present_str("request"),
+            requests: project_requests(&mut f),
+            ongoing: f.opt_bool("ongoing"),
             lines: f.lines(),
             ..Default::default()
         };
@@ -222,6 +237,7 @@ impl Office {
             repo: f.opt_str("repo"),
             pr: f.opt_str("pr"),
             merged: f.opt_str("merged"),
+            request: f.opt_str("request"),
             status: f.req_enum("status", TaskStatus::ALL, TaskStatus::parse),
             priority: f.req_enum("priority", Priority::ALL, Priority::parse),
             depends_on: f.str_list("depends_on"),

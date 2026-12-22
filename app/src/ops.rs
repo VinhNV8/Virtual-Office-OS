@@ -10,6 +10,7 @@ use crate::model::{Priority, Project, ProjectStatus, Request, RequestStatus, Tas
 use crate::store::{Office, write_atomic};
 use anyhow::{Context, Result, bail};
 use chrono::{Local, NaiveDate, NaiveDateTime};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -271,7 +272,24 @@ fn plan_of<'a>(o: &'a Office, r: &Request) -> Option<&'a Project> {
     o.projects
         .iter()
         .find(|p| !r.project.is_empty() && p.id == r.project)
-        .or_else(|| o.projects.iter().find(|p| p.request == r.id))
+        .or_else(|| o.projects.iter().find(|p| p.requests.contains(&r.id)))
+}
+
+/// G14: các task thuộc đợt `req` của dự án `p`. Dự án chưa task nào ghi `request` (kiểu cũ: 1 dự án = 1 yêu cầu) thì lấy mọi task.
+pub fn wave_tasks<'a>(o: &'a Office, p: &Project, req: &str) -> Vec<&'a Task> {
+    let all: Vec<&Task> = o.tasks.iter().filter(|t| t.project == p.id).collect();
+    if all.iter().any(|t| t.request == req) {
+        all.into_iter().filter(|t| t.request == req).collect()
+    } else if all.iter().any(|t| !t.request.is_empty()) {
+        vec![]
+    } else {
+        all
+    }
+}
+
+/// G14: dự án chỉ có đợt `req` (mở ra cho yêu cầu này): từ chối thì huỷ cả dự án. Ngược lại chỉ huỷ việc của đợt.
+fn only_wave(p: &Project, req: &str) -> bool {
+    !p.ongoing && p.requests.iter().all(|r| r == req)
 }
 
 impl Ceo {
@@ -285,7 +303,8 @@ impl Ceo {
             bail!("Cần ghi lý do để PM biết phải sửa gì.");
         }
         let proj = plan_of(&o, r);
-        let tasks: Vec<&Task> = proj.map(|p| o.tasks.iter().filter(|t| t.project == p.id).collect()).unwrap_or_default();
+        let tasks: Vec<&Task> = proj.map(|p| wave_tasks(&o, p, req_id)).unwrap_or_default();
+        let new_project = proj.is_none_or(|p| only_wave(p, req_id));
         let pid = proj.map(|p| p.id.as_str()).unwrap_or("");
         let mut p = Pending::default();
         let n = one_line(note);
@@ -294,17 +313,20 @@ impl Ceo {
         let (decision, subject, flash) = match d {
             Plan::Approve => {
                 let Some(pr) = proj else { bail!("{req_id} chưa có dự án nào để duyệt (PM chưa ghi trường `project`).") };
-                (
-                    format!(
-                        "Duyệt kế hoạch {} ({req_id} · {}): {} task, ngân sách {} token.",
-                        pr.id,
-                        r.title,
-                        tasks.len(),
-                        pr.budget_tokens
-                    ),
-                    format!("ceo: duyệt kế hoạch {} ({req_id})", pr.id),
-                    format!("Đã duyệt kế hoạch {}. Dự án chuyển sang Đang chạy.", pr.id),
-                )
+                let wave_tok: u64 = tasks.iter().map(|t| t.budget_tokens).sum();
+                if new_project {
+                    (
+                        format!("Duyệt kế hoạch {} ({req_id} · {}): {} task, ngân sách {} token.", pr.id, r.title, tasks.len(), pr.budget_tokens),
+                        format!("ceo: duyệt kế hoạch {} ({req_id})", pr.id),
+                        format!("Đã duyệt kế hoạch {}. Dự án chuyển sang Đang chạy.", pr.id),
+                    )
+                } else {
+                    (
+                        format!("Duyệt đợt {req_id} ({}) của dự án {}: thêm {} task, {} token.", r.title, pr.id, tasks.len(), wave_tok),
+                        format!("ceo: duyệt đợt {req_id} của {}", pr.id),
+                        format!("Đã duyệt đợt {req_id}. Các việc mới của {} được chạy.", pr.id),
+                    )
+                }
             }
             Plan::Revise => (
                 format!("Yêu cầu PM sửa kế hoạch {} ({req_id} · {}).", if pid.is_empty() { "(chưa có dự án)" } else { pid }, r.title),
@@ -312,7 +334,17 @@ impl Ceo {
                 format!("Đã trả kế hoạch {req_id} về cho PM sửa."),
             ),
             Plan::Reject => (
-                format!("Từ chối {req_id} · {}{}.", r.title, if pid.is_empty() { String::new() } else { format!(", huỷ dự án {pid}") }),
+                format!(
+                    "Từ chối {req_id} · {}{}.",
+                    r.title,
+                    if pid.is_empty() {
+                        String::new()
+                    } else if new_project {
+                        format!(", huỷ dự án {pid}")
+                    } else {
+                        format!(", huỷ {} việc của đợt trong {pid}", tasks.iter().filter(|t| !matches!(t.status, TaskStatus::Done | TaskStatus::Cancelled)).count())
+                    }
+                ),
                 format!("ceo: từ chối {req_id}"),
                 format!("Đã từ chối {req_id}."),
             ),
@@ -323,8 +355,10 @@ impl Ceo {
             Plan::Approve => {
                 self.edit(&mut p, &r.path, &[("status", RequestStatus::Approved.as_str().into())], &with_note(&format!("Duyệt kế hoạch ({dec})")))?;
                 if let Some(pr) = proj {
-                    let fields = if pr.status == ProjectStatus::Proposed { vec![("status", ProjectStatus::Active.as_str().into())] } else { vec![] };
-                    self.edit(&mut p, &pr.path, &fields, &format!("Duyệt kế hoạch ({dec}), bắt đầu dự án"))?;
+                    // Dự án đã xong mà PM quên mở lại khi thêm đợt: mở lại luôn, để việc mới chạy được
+                    let fields = if matches!(pr.status, ProjectStatus::Proposed | ProjectStatus::Done) { vec![("status", ProjectStatus::Active.as_str().into())] } else { vec![] };
+                    let msg = if new_project { format!("Duyệt kế hoạch ({dec}), bắt đầu dự án") } else { format!("Duyệt đợt {req_id} ({dec})") };
+                    self.edit(&mut p, &pr.path, &fields, &msg)?;
                 }
             }
             Plan::Revise => {
@@ -336,7 +370,15 @@ impl Ceo {
             Plan::Reject => {
                 self.edit(&mut p, &r.path, &[("status", RequestStatus::Rejected.as_str().into())], &with_note(&format!("Từ chối ({dec})")))?;
                 if let Some(pr) = proj {
-                    self.edit(&mut p, &pr.path, &[("status", ProjectStatus::Cancelled.as_str().into())], &format!("Huỷ dự án vì CEO từ chối {req_id} ({dec})"))?;
+                    if new_project {
+                        self.edit(&mut p, &pr.path, &[("status", ProjectStatus::Cancelled.as_str().into())], &format!("Huỷ dự án vì CEO từ chối {req_id} ({dec})"))?;
+                    } else {
+                        // Chỉ bỏ đợt này. Dự án mở lại cho đợt này mà không còn việc nào khác đang mở: trả về `done`
+                        let ids: HashSet<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
+                        let others_open = o.tasks.iter().any(|t| t.project == pr.id && !ids.contains(t.id.as_str()) && !matches!(t.status, TaskStatus::Done | TaskStatus::Cancelled));
+                        let fields = if pr.status == ProjectStatus::Active && !pr.ongoing && !others_open { vec![("status", ProjectStatus::Done.as_str().into())] } else { vec![] };
+                        self.edit(&mut p, &pr.path, &fields, &format!("Bỏ đợt {req_id} vì CEO từ chối ({dec})"))?;
+                    }
                     for t in tasks.iter().filter(|t| !matches!(t.status, TaskStatus::Done | TaskStatus::Cancelled)) {
                         self.edit(&mut p, &t.path, &[("status", TaskStatus::Cancelled.as_str().into())], &format!("Huỷ vì CEO từ chối {req_id} ({dec})"))?;
                     }

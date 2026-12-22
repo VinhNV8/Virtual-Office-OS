@@ -110,9 +110,24 @@ fn check_refs(o: &Office, v: &mut Vec<Issue>) {
             v.push(Issue::error(&r.path, r.lines.of("project"), format!("dự án `{}` không tồn tại", r.project)));
         }
     }
+    // G14: 1 yêu cầu chỉ thuộc 1 dự án; REQ ghi `project: P` thì P phải liệt kê REQ đó
+    let mut owner_of: HashMap<&str, &str> = HashMap::new();
     for p in &o.projects {
-        if !p.request.is_empty() && !reqs.contains(p.request.as_str()) {
-            v.push(Issue::error(&p.path, p.lines.of("request"), format!("yêu cầu `{}` không tồn tại", p.request)));
+        for r in &p.requests {
+            if !reqs.contains(r.as_str()) {
+                v.push(Issue::error(&p.path, p.requests_line(), format!("yêu cầu `{r}` không tồn tại")));
+            } else if let Some(first) = owner_of.get(r.as_str()).filter(|x| **x != p.id) {
+                v.push(Issue::error(&p.path, p.requests_line(), format!("yêu cầu `{r}` đã thuộc dự án {first}: 1 yêu cầu chỉ thuộc 1 dự án")));
+            } else {
+                owner_of.insert(r, &p.id);
+            }
+        }
+    }
+    for r in &o.requests {
+        if let Some(p) = projects.get(r.project.as_str())
+            && !p.requests.contains(&r.id)
+        {
+            v.push(Issue::error(&r.path, r.lines.of("project"), format!("`project: {}` nhưng `requests` của {} chưa có {}: thêm {} vào `requests` của dự án", p.id, p.id, r.id, r.id)));
         }
     }
     for t in &o.tasks {
@@ -130,6 +145,16 @@ fn check_refs(o: &Office, v: &mut Vec<Issue>) {
                     t.lines.of("project"),
                     format!("`project: {}` nhưng file nằm trong thư mục của {}", t.project, folder_project.unwrap()),
                 ));
+            }
+        }
+        // G14: đợt của task
+        if !t.request.is_empty() {
+            if !reqs.contains(t.request.as_str()) {
+                v.push(Issue::error(&t.path, t.lines.of("request"), format!("yêu cầu `{}` không tồn tại", t.request)));
+            } else if let Some(p) = projects.get(t.project.as_str())
+                && !p.requests.contains(&t.request)
+            {
+                v.push(Issue::error(&t.path, t.lines.of("request"), format!("`request: {}` không có trong `requests` của dự án {}", t.request, p.id)));
             }
         }
         if !t.owner.is_empty() && !agents.contains(&t.owner) {
@@ -245,6 +270,9 @@ fn check_states(o: &Office, v: &mut Vec<Issue>) {
         }
     }
     for p in &o.projects {
+        if p.ongoing && matches!(p.status, ProjectStatus::Done | ProjectStatus::Proposed) {
+            v.push(Issue::warning(&p.path, p.lines.of("status"), format!("dự án thường trực (`ongoing: true`) nên luôn `active`, đang là `{}`", p.status.as_str())));
+        }
         if p.status == ProjectStatus::Done {
             let open: Vec<&str> = o
                 .tasks

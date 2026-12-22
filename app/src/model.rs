@@ -95,7 +95,10 @@ pub struct Project {
     pub goal: String,
     pub deadline: String,
     pub budget_tokens: u64,
-    pub request: String,
+    /// G14: các yêu cầu (đợt) của dự án, theo thứ tự thêm vào. Đọc từ `requests: [..]`, hoặc `request:` cũ (1 yêu cầu).
+    pub requests: Vec<String>,
+    /// G14: dự án thường trực (vd Vận hành văn phòng): luôn `active`, Reviewer không đóng.
+    pub ongoing: bool,
     pub log: Vec<LogEntry>,
     /// `projects/P-001-slug`
     pub dir: String,
@@ -118,6 +121,8 @@ pub struct Task {
     pub pr: String,
     /// B6: Rust ghi khi CEO duyệt code không qua PR: mã commit merge vào `base`, hoặc `branch` (giữ nhánh, CEO tự merge).
     pub merged: String,
+    /// G14: yêu cầu (đợt) sinh ra task này. Rỗng = task cũ hoặc do hệ thống tạo: không chặn theo đợt.
+    pub request: String,
     pub status: TaskStatus,
     pub priority: Priority,
     pub depends_on: Vec<String>,
@@ -248,6 +253,18 @@ impl Lines {
     }
 }
 
+impl Project {
+    /// Dòng ghi yêu cầu (`requests`, hoặc `request` cũ).
+    pub fn requests_line(&self) -> usize {
+        if self.lines.0.iter().any(|(k, _)| k == "requests") { self.lines.of("requests") } else { self.lines.of("request") }
+    }
+
+    /// Yêu cầu đầu tiên (đợt mở dự án). Rỗng nếu dự án không do REQ nào tạo (vd giao ban).
+    pub fn first_request(&self) -> &str {
+        self.requests.first().map(String::as_str).unwrap_or("")
+    }
+}
+
 // ---------- Đọc trường frontmatter ----------
 
 /// Đọc trường từ frontmatter, ghi lỗi vào `issues` thay vì dừng.
@@ -328,6 +345,16 @@ impl Fields<'_> {
                 false
             }
         }
+    }
+
+    /// Có trường `key` trong frontmatter không.
+    pub fn has(&self, key: &str) -> bool {
+        self.doc.fields.contains_key(key)
+    }
+
+    /// Bool tuỳ chọn: thiếu = `false`.
+    pub fn opt_bool(&mut self, key: &str) -> bool {
+        if self.has(key) { self.req_bool(key) } else { false }
     }
 
     pub fn str_list(&mut self, key: &str) -> Vec<String> {

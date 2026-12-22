@@ -184,6 +184,14 @@ a.kpi:hover { text-decoration: none; border-color: #C9D2E3; }
 .metrics b { font-size: 20px; font-weight: 600; }
 .h-big { font-size: 18px; margin: 0; }
 .plist { overflow: hidden; }
+.plist-h { padding: 10px 20px 6px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); background: #FAFBFC; border-bottom: 1px solid var(--line3); }
+.wave { border-top: 1px solid var(--line3); }
+.wave > summary { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 20px 8px; cursor: pointer; list-style: none; }
+.wave > summary::-webkit-details-marker { display: none; }
+.wave > summary::before { content: "▸"; font-size: 10px; color: var(--muted); margin-right: -4px; }
+.wave[open] > summary::before { content: "▾"; }
+.wave-t { flex: 1; font-weight: 600; min-width: 0; }
+.wave > .bar { margin: 0 20px 10px; }
 .share { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
 .chart { width: 100%; height: auto; display: block; margin: 4px 0 10px; }
 .chart .ax { font-size: 11px; fill: var(--muted); font-family: inherit; }
