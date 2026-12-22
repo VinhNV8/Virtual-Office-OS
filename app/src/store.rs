@@ -48,7 +48,7 @@ pub const PROPOSALS_DIR: &str = "proposals";
 pub const PROPOSAL_KEYS: &[&str] = &["id", "title", "status", "kind", "from", "dept", "source", "tokens", "auto", "created", "request"];
 pub const TASK_KEYS: &[&str] = &[
     "id", "project", "title", "owner", "dept", "status", "priority", "depends_on", "attempts",
-    "budget_tokens", "created", "deadline", "blocked_reason", "repo", "pr",
+    "budget_tokens", "created", "deadline", "blocked_reason", "repo", "pr", "merged",
 ];
 
 impl Office {
@@ -221,6 +221,7 @@ impl Office {
             dept: f.opt_str("dept"),
             repo: f.opt_str("repo"),
             pr: f.opt_str("pr"),
+            merged: f.opt_str("merged"),
             status: f.req_enum("status", TaskStatus::ALL, TaskStatus::parse),
             priority: f.req_enum("priority", Priority::ALL, Priority::parse),
             depends_on: f.str_list("depends_on"),

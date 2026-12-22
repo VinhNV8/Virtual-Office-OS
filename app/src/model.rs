@@ -116,6 +116,8 @@ pub struct Task {
     pub repo: String,
     /// B6: link PR draft Rust ghi sau khi CEO bấm Tạo PR draft. Rỗng = chưa tạo.
     pub pr: String,
+    /// B6: Rust ghi khi CEO duyệt code không qua PR: mã commit merge vào `base`, hoặc `branch` (giữ nhánh, CEO tự merge).
+    pub merged: String,
     pub status: TaskStatus,
     pub priority: Priority,
     pub depends_on: Vec<String>,

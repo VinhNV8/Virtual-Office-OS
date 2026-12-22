@@ -50,6 +50,11 @@ struct Env {
 }
 
 fn setup(test: &str, tasks: &[(&str, &str, &str, &str)]) -> Env {
+    setup_with(test, tasks, true)
+}
+
+/// `remote = false`: repo không có remote (như repo trên máy, không GitHub): Duyệt code = merge trên máy.
+fn setup_with(test: &str, tasks: &[(&str, &str, &str, &str)], with_remote: bool) -> Env {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("office có dấu cách");
     for e in walkdir::WalkDir::new(SAMPLE).into_iter().flatten() {
@@ -69,7 +74,9 @@ fn setup(test: &str, tasks: &[(&str, &str, &str, &str)]) -> Env {
     git(&code, &["commit", "-q", "-m", "đầu tiên"]);
     let remote = tmp.path().join("remote.git");
     git(tmp.path(), &["init", "-q", "--bare", "remote.git"]);
-    git(&code, &["remote", "add", "origin", &remote.to_string_lossy()]);
+    if with_remote {
+        git(&code, &["remote", "add", "origin", &remote.to_string_lossy()]);
+    }
 
     let cfg = read(&root, "vo.toml");
     // Đường dẫn repo tương đối từ office/ (như cấu hình thật `../app`)
@@ -179,11 +186,11 @@ async fn coder_works_in_worktree_commits_and_green_test_goes_to_reviewer() {
     e.s.refresh().unwrap();
     let res = tower::ServiceExt::oneshot(vo::web::router(e.s.clone()), axum::http::Request::get("/tasks/T-0002").body(axum::body::Body::empty()).unwrap()).await.unwrap();
     let html = String::from_utf8_lossy(&axum::body::to_bytes(res.into_body(), 10_000_000).await.unwrap()).into_owned();
-    assert!(html.contains("Repo code thật") && html.contains("open_pr"), "{html}");
+    assert!(html.contains("Repo code thật") && html.contains("approve_code") && html.contains("keep_branch"), "{html}");
 
     // CEO duyệt code: đẩy nhánh, PR draft (gh giả), ghi `pr`, gỡ worktree, không merge
     unsafe { std::env::set_var("VO_GH_BIN", FAKE) };
-    let ch = Ceo::new(root).task_action("T-0002", &TaskAction::OpenPr, "ổn").unwrap();
+    let ch = Ceo::new(root).task_action("T-0002", &TaskAction::ApproveCode, "ổn").unwrap();
     assert!(ch.flash.contains("https://github.com/fake/repo/pull/7"), "{}", ch.flash);
     assert!(read(root, &format!("{P2}/tasks/T-0002.md")).contains("pr: \"https://github.com/fake/repo/pull/7\""));
     assert!(read(root, "memory/decisions.md").contains("PR draft"));
@@ -194,7 +201,7 @@ async fn coder_works_in_worktree_commits_and_green_test_goes_to_reviewer() {
     }
     assert!(!wt.exists(), "gỡ worktree sau khi tạo PR");
     assert_eq!(git(&e.code, &["rev-list", "--count", "main"]), "1", "không merge vào main");
-    assert!(Ceo::new(root).task_action("T-0002", &TaskAction::OpenPr, "").unwrap_err().to_string().contains("đã có PR"));
+    assert!(Ceo::new(root).task_action("T-0002", &TaskAction::ApproveCode, "").unwrap_err().to_string().contains("đã có PR"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -251,4 +258,98 @@ async fn unknown_repo_and_missing_repo_dir_are_reported() {
     let err = format!("{:#}", e.s.start_run("T-0002").unwrap_err());
     assert!(err.contains("không phải git repo"), "{err}");
     assert_eq!(field(&e.root, "T-0002", "status"), "todo", "không giao việc khi repo hỏng");
+}
+
+/// Chạy T-0002 tới `done` (coder rồi Reviewer, test xanh), repo không có remote.
+async fn done_without_remote() -> Env {
+    let e = setup_with("git ls-files --error-unmatch T-0002.txt", &[("T-0002", "engineering", "app", "ok")], false);
+    run(&e.s, "T-0002").await;
+    run(&e.s, "T-0002").await;
+    assert_eq!(field(&e.root, "T-0002", "status"), "done");
+    e
+}
+
+fn approve(e: &Env, a: TaskAction) -> Result<vo::ops::Change, String> {
+    Ceo::new(&e.root).task_action("T-0002", &a, "").map_err(|x| format!("{x:#}"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_remote_approve_merges_locally() {
+    let e = done_without_remote().await;
+    let root = &e.root;
+    let o = Office::load(root);
+    let rc = &o.config.as_ref().unwrap().repos["app"];
+    assert_eq!(vo::repo::approve_mode(root, rc), vo::repo::Approve::Merge, "không có remote = merge trên máy");
+    let html = vo::web::repo_panel(&e.s, "T-0002");
+    assert!(html.contains("Duyệt code: merge vào main") && html.contains("Giữ nhánh, tôi tự merge"), "{html}");
+
+    let ch = approve(&e, TaskAction::ApproveCode).unwrap();
+    let merged = field(root, "T-0002", "merged");
+    assert!(!merged.is_empty() && ch.flash.contains(&merged), "{} / {merged}", ch.flash);
+    assert_eq!(git(&e.code, &["rev-parse", "--short", "main"]), merged);
+    assert!(git(&e.code, &["log", "-1", "--format=%s", "main"]).starts_with("Merge vo/T-0002: Code T-0002 (T-0002, CEO duyệt)"));
+    assert_eq!(read(&e.code, "T-0002.txt").trim_end().lines().next().unwrap().split(' ').take(3).collect::<Vec<_>>().join(" "), "code của T-0002", "code đã vào main, working tree cập nhật");
+    assert_eq!(git(&e.code, &["branch", "--list", "vo/T-0002"]), "", "xoá nhánh");
+    assert!(!root.join(".vo/worktrees/T-0002").exists(), "gỡ worktree");
+    assert!(read(root, "memory/decisions.md").contains("merge nhánh `vo/T-0002` vào `main`"));
+    assert!(approve(&e, TaskAction::ApproveCode).unwrap_err().contains("đã duyệt code"));
+    let html = vo::web::repo_panel(&e.s, "T-0002");
+    assert!(html.contains(&format!("git revert -m 1 {merged}")), "{html}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dirty_repo_is_not_merged_and_keep_branch_works() {
+    let e = done_without_remote().await;
+    let head = git(&e.code, &["rev-parse", "main"]);
+    w(&e.code, "README.md", "# Code\nđang sửa dở\n");
+    let err = approve(&e, TaskAction::ApproveCode).unwrap_err();
+    assert!(err.contains("file đang sửa dở chưa commit (README.md)") && err.contains("Giữ nhánh"), "{err}");
+    assert_eq!(git(&e.code, &["rev-parse", "main"]), head, "không merge");
+    assert!(read(&e.code, "README.md").contains("đang sửa dở"), "không đụng việc đang dở");
+    assert_eq!(field(&e.root, "T-0002", "merged"), "");
+
+    // Nhánh khác đang checkout: cũng không merge
+    git(&e.code, &["stash", "-q"]);
+    git(&e.code, &["checkout", "-q", "-b", "khac"]);
+    assert!(approve(&e, TaskAction::ApproveCode).unwrap_err().contains("đang ở nhánh `khac`"));
+    git(&e.code, &["checkout", "-q", "main"]);
+
+    let ch = approve(&e, TaskAction::KeepBranch).unwrap();
+    assert!(ch.flash.contains("git merge --no-ff vo/T-0002"), "{}", ch.flash);
+    assert_eq!(field(&e.root, "T-0002", "merged"), "branch");
+    assert_eq!(git(&e.code, &["rev-list", "--count", "main..vo/T-0002"]), "1", "giữ nhánh");
+    assert_eq!(git(&e.code, &["rev-parse", "main"]), head);
+    assert!(!e.root.join(".vo/worktrees/T-0002").exists());
+    assert!(vo::web::repo_panel(&e.s, "T-0002").contains("giữ nhánh"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conflict_aborts_merge_and_leaves_repo_clean() {
+    let e = done_without_remote().await;
+    w(&e.code, "T-0002.txt", "bản khác trên main\n");
+    git(&e.code, &["add", "-A"]);
+    git(&e.code, &["commit", "-q", "-m", "sửa cùng file trên main"]);
+    let head = git(&e.code, &["rev-parse", "main"]);
+    let err = approve(&e, TaskAction::ApproveCode).unwrap_err();
+    assert!(err.contains("Xung đột khi merge `vo/T-0002` vào `main` (T-0002.txt)"), "{err}");
+    assert_eq!(git(&e.code, &["rev-parse", "main"]), head);
+    assert_eq!(git(&e.code, &["status", "--porcelain"]), "", "đã huỷ merge");
+    assert_eq!(field(&e.root, "T-0002", "merged"), "");
+    assert!(git(&e.code, &["branch", "--list", "vo/T-0002"]).contains("vo/T-0002"), "nhánh còn để tự merge");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn red_test_after_merge_on_moved_base_is_undone() {
+    let e = done_without_remote().await;
+    w(&e.code, "khac.txt", "commit mới trên main\n");
+    git(&e.code, &["add", "-A"]);
+    git(&e.code, &["commit", "-q", "-m", "main đi tiếp"]);
+    let head = git(&e.code, &["rev-parse", "main"]);
+    let cfg = read(&e.root, "vo.toml").replace("test = \"git ls-files --error-unmatch T-0002.txt\"", "test = \"git ls-files --error-unmatch khong-co.txt\"");
+    w(&e.root, "vo.toml", &cfg);
+    let err = approve(&e, TaskAction::ApproveCode).unwrap_err();
+    assert!(err.contains("test `git ls-files --error-unmatch khong-co.txt` trên kết quả merge bị đỏ") && err.contains("Đã hoàn tác merge"), "{err}");
+    assert_eq!(git(&e.code, &["rev-parse", "main"]), head);
+    assert_eq!(git(&e.code, &["status", "--porcelain"]), "");
+    assert!(!e.code.join("T-0002.txt").exists());
 }

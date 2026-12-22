@@ -363,22 +363,7 @@ fn pr_url(s: &str) -> Option<String> {
 /// CEO bấm Tạo PR draft: commit nốt thay đổi còn lại trong worktree, đẩy nhánh `vo/<task>` lên `remote`,
 /// `gh pr create --draft` nhắm vào `base`. Không merge. Xong thì gỡ worktree (nhánh vẫn giữ). Trả link PR.
 pub fn open_pr(root: &Path, cfg: &Config, t: &Task) -> Result<String> {
-    let rc = of_task(cfg, t)?.context("task không ghi `repo`")?;
-    let dir = check_repo(root, &t.repo, rc)?;
-    let br = branch(&t.id);
-    let wt = root.join(worktree_rel(&t.id));
-    if wt.join(".git").exists() {
-        commit_all(root, &wt, &format!("{}: phần còn lại trước khi tạo PR", t.id), &cfg.git.name, &cfg.git.email)?;
-    }
-    let has = git(root, &dir).args(["rev-parse", "--verify", "--quiet", &format!("refs/heads/{br}")]).output().map(|o| o.status.success()).unwrap_or(false);
-    if !has {
-        bail!("Repo {} không có nhánh `{br}` (người làm chưa chạy lần nào?).", dir.display());
-    }
-    let mut c = git(root, &dir);
-    c.args(["rev-list", "--count", &format!("{}..{br}", rc.base)]);
-    if run(c, "git rev-list")?.trim() == "0" {
-        bail!("Nhánh `{br}` chưa có commit nào so với `{}`: không có gì để tạo PR.", rc.base);
-    }
+    let (rc, dir, br, wt) = ready_branch(root, cfg, t)?;
     let mut push = git(root, &dir);
     push.args(["push", "-u", &rc.remote, &format!("{br}:{br}")]);
     run(push, &format!("git push {} {br}", rc.remote))?;
@@ -404,10 +389,146 @@ pub fn open_pr(root: &Path, cfg: &Config, t: &Task) -> Result<String> {
         (true, None) => bail!("gh pr create không trả link PR: {}", so.trim()),
         (false, None) => bail!("gh pr create: {}", if se.trim().is_empty() { so.trim() } else { se.trim() }),
     };
-    if wt.exists() {
-        let _ = git(root, &dir).arg("worktree").arg("remove").arg(&wt).output();
-    }
+    remove_worktree(root, &dir, &wt);
     Ok(url)
+}
+
+/// CEO bấm Duyệt code thì làm gì ([`RepoCfg::approve`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Approve {
+    /// Merge `vo/<task>` vào `base` ngay trên máy
+    Merge,
+    /// Đẩy nhánh + PR draft trên GitHub
+    Pr,
+    /// Chỉ giữ nhánh, CEO tự merge
+    Branch,
+}
+
+/// Repo có remote `remote` thật (đã `git remote add`).
+pub fn has_remote(root: &Path, rc: &RepoCfg) -> bool {
+    !rc.remote.trim().is_empty() && git(root, &repo_dir(root, rc)).args(["remote", "get-url", rc.remote.trim()]).output().is_ok_and(|o| o.status.success())
+}
+
+/// Cách duyệt của repo: theo `approve`; rỗng thì có `remote` (đã khai báo trong repo) và có `gh` → PR, không thì merge.
+pub fn approve_mode(root: &Path, rc: &RepoCfg) -> Approve {
+    match rc.approve.trim() {
+        "merge" => Approve::Merge,
+        "pr" => Approve::Pr,
+        "branch" => Approve::Branch,
+        _ if has_remote(root, rc) && gh_bin().is_some() => Approve::Pr,
+        _ => Approve::Merge,
+    }
+}
+
+/// Nhánh của task đã có trong repo, và có ít nhất 1 commit so với `base`. Commit nốt phần còn lại trong worktree trước.
+fn ready_branch(root: &Path, cfg: &Config, t: &Task) -> Result<(RepoCfg, PathBuf, String, PathBuf)> {
+    let rc = of_task(cfg, t)?.context("task không ghi `repo`")?.clone();
+    let dir = check_repo(root, &t.repo, &rc)?;
+    let br = branch(&t.id);
+    let wt = root.join(worktree_rel(&t.id));
+    if wt.join(".git").exists() {
+        commit_all(root, &wt, &format!("{}: phần còn lại trước khi duyệt", t.id), &cfg.git.name, &cfg.git.email)?;
+    }
+    let has = git(root, &dir).args(["rev-parse", "--verify", "--quiet", &format!("refs/heads/{br}")]).output().map(|o| o.status.success()).unwrap_or(false);
+    if !has {
+        bail!("Repo {} không có nhánh `{br}` (người làm chưa chạy lần nào, hoặc nhánh đã bị xoá).", dir.display());
+    }
+    let mut c = git(root, &dir);
+    c.args(["rev-list", "--count", &format!("{}..{br}", rc.base)]);
+    if run(c, "git rev-list")?.trim() == "0" {
+        bail!("Nhánh `{br}` chưa có commit nào so với `{}`: không có gì để duyệt.", rc.base);
+    }
+    Ok((rc, dir, br, wt))
+}
+
+fn remove_worktree(root: &Path, dir: &Path, wt: &Path) {
+    if wt.exists() {
+        let _ = git(root, dir).arg("worktree").arg("remove").arg("--force").arg(wt).output();
+    }
+}
+
+/// CEO duyệt code, repo không có GitHub: merge `vo/<task>` vào `base` ngay trong repo (`git merge --no-ff`).
+/// Chỉ làm khi repo đang ở nhánh `base` và không có thay đổi chưa commit (không ghi đè việc đang dở). Xung đột: huỷ merge.
+/// `base` đã có commit mới từ lúc tách nhánh thì chạy lại lệnh `test` trên kết quả merge: đỏ thì hoàn tác merge.
+/// Xong thì gỡ worktree, xoá nhánh. Trả mã commit merge (ngắn). Lỗi = repo như trước khi bấm.
+pub fn merge_local(root: &Path, cfg: &Config, t: &Task) -> Result<String> {
+    let (rc, dir, br, wt) = ready_branch(root, cfg, t)?;
+    let mut c = git(root, &dir);
+    c.args(["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    let cur = run(c, "git symbolic-ref").unwrap_or_default();
+    if cur.trim() != rc.base {
+        bail!("Repo {} đang ở nhánh `{}`, không phải `{}`: chuyển về `{}` rồi bấm lại, hoặc bấm Giữ nhánh để tự merge.", dir.display(), if cur.is_empty() { "(detached)" } else { cur.trim() }, rc.base, rc.base);
+    }
+    let mut c = git(root, &dir);
+    c.args(["status", "--porcelain", "--untracked-files=no"]);
+    let dirty = run(c, "git status")?;
+    if !dirty.trim().is_empty() {
+        let files: Vec<&str> = dirty.lines().map(|l| l.get(3..).unwrap_or(l)).take(5).collect();
+        bail!(
+            "Repo {} có {} file đang sửa dở chưa commit ({}{}): không merge để khỏi ghi đè. Commit hoặc cất (stash) rồi bấm lại, hoặc bấm Giữ nhánh để tự merge.",
+            dir.display(),
+            dirty.lines().count(),
+            files.join(", "),
+            if dirty.lines().count() > 5 { ", …" } else { "" }
+        );
+    }
+    let mut c = git(root, &dir);
+    c.args(["rev-parse", "HEAD"]);
+    let old = run(c, "git rev-parse")?;
+    let mut c = git(root, &dir);
+    c.args(["merge-base", "HEAD", &br]);
+    let moved = run(c, "git merge-base")?.trim() != old.trim();
+
+    let (name, email) = (cfg.git.name.as_str(), cfg.git.email.as_str());
+    let has = |k: &str| git(root, &dir).args(["config", "--get", k]).output().map(|o| o.status.success()).unwrap_or(false);
+    let mut m = git(root, &dir);
+    if !has("user.name") {
+        m.arg("-c").arg(format!("user.name={name}"));
+    }
+    if !has("user.email") {
+        m.arg("-c").arg(format!("user.email={email}"));
+    }
+    m.args(["merge", "--no-ff", "--no-edit", "-m", &format!("Merge {br}: {} ({}, CEO duyệt)", t.title, t.id), &br]);
+    if let Err(e) = run(m, &format!("git merge {br}")) {
+        let mut c = git(root, &dir);
+        c.args(["diff", "--name-only", "--diff-filter=U"]);
+        let conflicts = run(c, "git diff").unwrap_or_default();
+        let _ = git(root, &dir).args(["merge", "--abort"]).output();
+        if conflicts.trim().is_empty() {
+            bail!("Không merge được `{br}` vào `{}`: {e:#}. Đã huỷ merge, repo như cũ.", rc.base);
+        }
+        bail!(
+            "Xung đột khi merge `{br}` vào `{}` ({}). Đã huỷ merge, repo như cũ. Bấm Giữ nhánh để tự merge, hoặc tạo task sửa cho coder.",
+            rc.base,
+            conflicts.lines().take(5).collect::<Vec<_>>().join(", ")
+        );
+    }
+    if moved && !rc.test.trim().is_empty() {
+        let tr = run_test(&dir, rc.test.trim(), Duration::from_secs(rc.test_timeout_minutes.max(1) as u64 * 60));
+        if !tr.passed {
+            let _ = git(root, &dir).args(["reset", "--keep", old.trim()]).output();
+            bail!(
+                "`{}` đã có commit mới từ lúc tách nhánh, test `{}` trên kết quả merge bị đỏ ({}). Đã hoàn tác merge. Cuối kết quả: {}",
+                rc.base,
+                tr.cmd,
+                tr.why(),
+                tail(&tr.output, 3, 300).replace('\n', " · ")
+            );
+        }
+    }
+    let mut c = git(root, &dir);
+    c.args(["rev-parse", "--short", "HEAD"]);
+    let hash = run(c, "git rev-parse")?;
+    remove_worktree(root, &dir, &wt);
+    let _ = git(root, &dir).args(["branch", "-d", &br]).output();
+    Ok(hash)
+}
+
+/// CEO duyệt code nhưng tự merge (nút Giữ nhánh): commit nốt, gỡ worktree, **giữ** nhánh `vo/<task>`. Trả tên nhánh.
+pub fn keep_branch(root: &Path, cfg: &Config, t: &Task) -> Result<String> {
+    let (_, dir, br, wt) = ready_branch(root, cfg, t)?;
+    remove_worktree(root, &dir, &wt);
+    Ok(br)
 }
 
 #[cfg(test)]

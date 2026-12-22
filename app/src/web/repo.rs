@@ -1,11 +1,11 @@
-//! B6: khung "Repo code thật" trên trang task: repo, nhánh, worktree, kết quả test gần nhất, PR draft.
+//! B6: khung "Repo code thật" trên trang task: repo, nhánh, worktree, kết quả test gần nhất, duyệt code (merge trên máy, PR draft, giữ nhánh).
 
 use super::fmt::esc;
 use std::path::Path;
 
 /// HTML dựng sẵn cho trang task (rỗng nếu task không có `repo`). `runs`: mã các lần chạy của task.
 pub fn task_panel(root: &Path, cfg: Option<&crate::config::Config>, task_path: &str, id: &str, status: &str, runs: &[String]) -> String {
-    let Some((repo, pr)) = fields(root, task_path) else { return String::new() };
+    let Some((repo, pr, merged)) = fields(root, task_path) else { return String::new() };
     if repo.is_empty() {
         return String::new();
     }
@@ -24,7 +24,7 @@ pub fn task_panel(root: &Path, cfg: Option<&crate::config::Config>, task_path: &
     s += &format!(
         "<li>Worktree: <code>{}</code> {}</li>",
         esc(&wt_rel),
-        if wt.join(".git").exists() { "" } else { "<span class=\"muted small\">(chưa có: tạo ở lần làm đầu tiên, gỡ sau khi tạo PR)</span>" }
+        if wt.join(".git").exists() { "" } else { "<span class=\"muted small\">(chưa có: tạo ở lần làm đầu tiên, gỡ sau khi duyệt code)</span>" }
     );
     if let Some(rc) = rc {
         s += &format!("<li>Lệnh test: {}</li>", if rc.test.trim().is_empty() { "<span class=\"muted\">chưa cấu hình</span>".to_string() } else { format!("<code>{}</code>", esc(&rc.test)) });
@@ -39,30 +39,65 @@ pub fn task_panel(root: &Path, cfg: Option<&crate::config::Config>, task_path: &
         );
     }
     s += "</ul>";
+    let form = |action: &str, label: &str, class: &str| {
+        format!(
+            "<form method=\"post\" action=\"/tasks/{0}/action\" class=\"act-form\"><input type=\"hidden\" name=\"action\" value=\"{action}\">\
+             <input type=\"hidden\" name=\"back\" value=\"/tasks/{0}\"><input name=\"note\" placeholder=\"Ghi chú (không bắt buộc)\" maxlength=\"300\"> \
+             <button class=\"btn {class}\">{label}</button></form>",
+            esc(id)
+        )
+    };
+    let base = rc.map(|r| r.base.clone()).unwrap_or_else(|| "main".into());
     if !pr.is_empty() {
         s += &format!("<p>PR draft: <a href=\"{0}\" target=\"_blank\" rel=\"noopener\">{0}</a></p>", esc(&pr));
-    } else if status == "done" {
+    } else if merged == "branch" {
         s += &format!(
-            "<form method=\"post\" action=\"/tasks/{0}/action\" class=\"act-form\"><input type=\"hidden\" name=\"action\" value=\"open_pr\">\
-             <input type=\"hidden\" name=\"back\" value=\"/tasks/{0}\"><input name=\"note\" placeholder=\"Ghi chú (không bắt buộc)\" maxlength=\"300\"> \
-             <button class=\"btn primary\">Duyệt code: đẩy nhánh, tạo PR draft</button></form>\
-             <p class=\"small muted\">Đẩy <code>{1}</code> lên <code>{2}</code> rồi <code>gh pr create --draft</code>. Không merge: người review trên GitHub tự merge.</p>",
-            esc(id),
+            "<p>Đã duyệt, <strong>giữ nhánh</strong> <code>{0}</code> để CEO tự merge. Trong repo: <code>git merge --no-ff {0}</code> (đang ở <code>{1}</code>).</p>",
             esc(&br),
-            esc(&rc.map(|r| r.remote.clone()).unwrap_or_else(|| "origin".into()))
+            esc(&base)
         );
+    } else if !merged.is_empty() {
+        s += &format!(
+            "<p>Đã merge vào <code>{0}</code>: commit <code>{1}</code>. Hoàn tác nếu cần: <code>git revert -m 1 {1}</code> trong repo.</p>",
+            esc(&base),
+            esc(&merged)
+        );
+    } else if status == "done" {
+        let mode = rc.map(|r| crate::repo::approve_mode(root, r)).unwrap_or(crate::repo::Approve::Merge);
+        match mode {
+            crate::repo::Approve::Merge => {
+                s += &form("approve_code", &format!("Duyệt code: merge vào {}", esc(&base)), "primary");
+                s += &format!(
+                    "<p class=\"small muted\">Merge <code>{0}</code> vào <code>{1}</code> ngay trên máy (<code>git merge --no-ff</code>), xoá nhánh. Repo phải đang ở <code>{1}</code> và không có file sửa dở; \
+                     xung đột hoặc test đỏ thì huỷ, repo như cũ.</p>",
+                    esc(&br),
+                    esc(&base)
+                );
+            }
+            crate::repo::Approve::Pr => {
+                s += &form("approve_code", "Duyệt code: đẩy nhánh, tạo PR draft", "primary");
+                s += &format!(
+                    "<p class=\"small muted\">Đẩy <code>{}</code> lên <code>{}</code> rồi <code>gh pr create --draft</code>. Không merge: người review trên GitHub tự merge.</p>",
+                    esc(&br),
+                    esc(&rc.map(|r| r.remote.clone()).unwrap_or_default())
+                );
+            }
+            crate::repo::Approve::Branch => {}
+        }
+        s += &form("keep_branch", "Giữ nhánh, tôi tự merge", "");
+        s += &format!("<p class=\"small muted\">Gỡ worktree, giữ nhánh <code>{}</code>: bạn tự xem và merge bằng VS Code hoặc git.</p>", esc(&br));
     } else {
-        s += "<p class=\"small muted\">Reviewer duyệt xong (task Xong) thì CEO bấm tạo PR draft ở đây.</p>";
+        s += "<p class=\"small muted\">Reviewer duyệt xong (task Xong) thì CEO duyệt code ở đây.</p>";
     }
     s + "</section>"
 }
 
-/// `repo`, `pr` trong frontmatter của task.
-fn fields(root: &Path, rel: &str) -> Option<(String, String)> {
+/// `repo`, `pr`, `merged` trong frontmatter của task.
+fn fields(root: &Path, rel: &str) -> Option<(String, String, String)> {
     let text = crate::frontmatter::normalize(&std::fs::read_to_string(root.join(rel)).ok()?);
     let d = crate::frontmatter::parse(&text).ok()?;
     let get = |k: &str| d.fields.get(k).map(crate::model::value_str).unwrap_or_default().trim().to_string();
-    Some((get("repo"), get("pr")))
+    Some((get("repo"), get("pr"), get("merged")))
 }
 
 /// Lần test gần nhất trong số `runs` (đọc `test` của RUN json).

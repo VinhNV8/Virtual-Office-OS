@@ -359,8 +359,11 @@ pub enum TaskAction {
     Accept,
     /// Đổi ưu tiên / hạn.
     Update { priority: String, deadline: String },
-    /// B6: task `done` có `repo` → đẩy nhánh `vo/<mã>`, tạo PR draft, ghi `pr`. Không merge.
-    OpenPr,
+    /// B6: task `done` có `repo` → duyệt code theo `[repos] approve`: merge vào `base` trên máy (ghi `merged`), hoặc đẩy nhánh +
+    /// PR draft (ghi `pr`), hoặc giữ nhánh.
+    ApproveCode,
+    /// B6: duyệt code nhưng CEO tự merge: gỡ worktree, giữ nhánh `vo/<mã>`, ghi `merged: branch`.
+    KeepBranch,
 }
 
 fn find_task<'a>(o: &'a Office, id: &str) -> Result<&'a Task> {
@@ -425,9 +428,9 @@ impl Ceo {
                 self.edit(&mut p, &t.path, &[("status", "done".into())], &with_note(&format!("Nghiệm thu, chuyển done ({dec})")))?;
                 self.commit(p, format!("ceo: nghiệm thu {id}"), format!("{dec}. {n}"), format!("Đã nghiệm thu {id}. Ghi {dec}."))
             }
-            TaskAction::OpenPr => {
+            TaskAction::ApproveCode | TaskAction::KeepBranch => {
                 if t.status != TaskStatus::Done {
-                    bail!("Chỉ tạo PR cho task đã xong (hiện: {st}).");
+                    bail!("Chỉ duyệt code của task đã xong (hiện: {st}).");
                 }
                 if t.repo.is_empty() {
                     bail!("{id} không sửa repo nào (không có `repo`).");
@@ -435,12 +438,33 @@ impl Ceo {
                 if !t.pr.is_empty() {
                     bail!("{id} đã có PR: {}", t.pr);
                 }
+                if !t.merged.is_empty() {
+                    bail!("{id} đã duyệt code: {}", if t.merged == "branch" { "giữ nhánh cho CEO tự merge".to_string() } else { format!("merge commit {}", t.merged) });
+                }
                 let cfg = o.config.as_ref().context("vo.toml lỗi, xem trang Cần duyệt")?;
-                let url = crate::repo::open_pr(&self.root, cfg, t)?;
+                let rc = crate::repo::of_task(cfg, t)?.context("task không ghi `repo`")?;
                 let br = crate::repo::branch(id);
-                let dec = self.decide(&mut p, &format!("Duyệt code {id} · {}: đẩy nhánh `{br}` của repo `{}`, tạo PR draft {url} (không merge).", t.title, t.repo), note, &related)?;
-                self.edit(&mut p, &t.path, &[("pr", yaml_str(&url))], &with_note(&format!("Tạo PR draft {url} từ nhánh {br} ({dec})")))?;
-                self.commit(p, format!("ceo: PR draft {id}"), format!("{dec}. {url}"), format!("Đã đẩy nhánh {br} và tạo PR draft: {url}. Ghi {dec}."))
+                let mode = if *a == TaskAction::KeepBranch { crate::repo::Approve::Branch } else { crate::repo::approve_mode(&self.root, rc) };
+                match mode {
+                    crate::repo::Approve::Pr => {
+                        let url = crate::repo::open_pr(&self.root, cfg, t)?;
+                        let dec = self.decide(&mut p, &format!("Duyệt code {id} · {}: đẩy nhánh `{br}` của repo `{}`, tạo PR draft {url} (không merge).", t.title, t.repo), note, &related)?;
+                        self.edit(&mut p, &t.path, &[("pr", yaml_str(&url))], &with_note(&format!("Tạo PR draft {url} từ nhánh {br} ({dec})")))?;
+                        self.commit(p, format!("ceo: PR draft {id}"), format!("{dec}. {url}"), format!("Đã đẩy nhánh {br} và tạo PR draft: {url}. Ghi {dec}."))
+                    }
+                    crate::repo::Approve::Merge => {
+                        let hash = crate::repo::merge_local(&self.root, cfg, t)?;
+                        let dec = self.decide(&mut p, &format!("Duyệt code {id} · {}: merge nhánh `{br}` vào `{}` của repo `{}` trên máy (commit {hash}).", t.title, rc.base, t.repo), note, &related)?;
+                        self.edit(&mut p, &t.path, &[("merged", yaml_str(&hash))], &with_note(&format!("Merge {br} vào {} (commit {hash}), xoá nhánh ({dec})", rc.base)))?;
+                        self.commit(p, format!("ceo: merge {id} vào {}", rc.base), format!("{dec}. Commit {hash}"), format!("Đã merge {br} vào {} của repo {} (commit {hash}). Ghi {dec}.", rc.base, t.repo))
+                    }
+                    crate::repo::Approve::Branch => {
+                        crate::repo::keep_branch(&self.root, cfg, t)?;
+                        let dec = self.decide(&mut p, &format!("Duyệt code {id} · {}: giữ nhánh `{br}` của repo `{}`, CEO tự merge vào `{}`.", t.title, t.repo, rc.base), note, &related)?;
+                        self.edit(&mut p, &t.path, &[("merged", "branch".into())], &with_note(&format!("Giữ nhánh {br} cho CEO tự merge ({dec})")))?;
+                        self.commit(p, format!("ceo: giữ nhánh {id}"), format!("{dec}. Nhánh {br}"), format!("Đã gỡ worktree, giữ nhánh {br}: tự merge bằng `git merge --no-ff {br}` trong repo {}. Ghi {dec}.", t.repo))
+                    }
+                }
             }
             TaskAction::Update { priority, deadline } => {
                 if matches!(t.status, TaskStatus::Done | TaskStatus::Cancelled) {

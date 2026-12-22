@@ -768,6 +768,14 @@ impl AppState {
     }
 }
 
+/// B6: khung "Repo code thật" của task `id` (HTML như trên trang task; rỗng nếu không có task hoặc không có `repo`).
+pub fn repo_panel(s: &AppState, id: &str) -> String {
+    let o = crate::store::Office::load(&s.0.root);
+    let Some(t) = o.tasks.iter().find(|t| t.id == id) else { return String::new() };
+    let runs: Vec<String> = o.runs.iter().filter(|r| r.task == id).map(|r| r.id.clone()).collect();
+    repo::task_panel(&s.0.root, o.config.as_ref(), &t.path, id, t.status.as_str(), &runs)
+}
+
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(dashboard))
@@ -990,7 +998,8 @@ async fn task_post(State(s): State<AppState>, Path(id): Path<String>, h: HeaderM
         "unblock" => Some(TaskAction::Unblock { reset: val(&f, "reset") == "1" }),
         "cancel" => Some(TaskAction::Cancel),
         "accept" => Some(TaskAction::Accept),
-        "open_pr" => Some(TaskAction::OpenPr),
+        "approve_code" | "open_pr" => Some(TaskAction::ApproveCode),
+        "keep_branch" => Some(TaskAction::KeepBranch),
         "update" => Some(TaskAction::Update { priority: val(&f, "priority").into(), deadline: val(&f, "deadline").into() }),
         _ => None,
     };

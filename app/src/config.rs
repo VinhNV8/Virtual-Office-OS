@@ -59,11 +59,14 @@ pub struct RepoCfg {
     pub allowed_tools: Vec<String>,
     /// Remote để đẩy nhánh khi CEO bấm Tạo PR draft
     pub remote: String,
+    /// CEO bấm Duyệt code thì làm gì: `merge` (merge vào `base` ngay trên máy), `pr` (đẩy nhánh + PR draft trên GitHub),
+    /// `branch` (chỉ giữ nhánh, CEO tự merge). Rỗng = tự chọn: có `remote` và `gh` thì `pr`, không thì `merge`
+    pub approve: String,
 }
 
 impl Default for RepoCfg {
     fn default() -> Self {
-        RepoCfg { path: String::new(), base: "main".into(), test: String::new(), test_timeout_minutes: 15, allowed_tools: vec![], remote: "origin".into() }
+        RepoCfg { path: String::new(), base: "main".into(), test: String::new(), test_timeout_minutes: 15, allowed_tools: vec![], remote: "origin".into(), approve: String::new() }
     }
 }
 

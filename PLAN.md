@@ -685,6 +685,7 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 **Còn lại:**
 - [x] Merge `b6-repo` vào main (a828f79), build lại `bin/vo.exe`, khởi động lại server (22/12/2026 14:50)
 - [x] Chạy thật lần đầu (22/12/2026): repo thử `D:/Projects/AI Project/vo-sandbox` (`[repos.sandbox]`, test `node --test`). REQ-0012 → PM tạo T-0030 có `repo: sandbox` → coder (sonnet) sửa `lib/text.js`, `test/text.test.js` trong worktree, tự chạy `node --test` được, không công cụ nào bị từ chối → Rust commit 35f047c trên `vo/T-0030`, test xanh 1 giây → Reviewer (opus) đọc diff, đạt 5/5 → done. Token mới: PM 56K, coder 33K, Reviewer 41K. `main` của repo không đổi
+- [x] Duyệt code khi repo không có GitHub (22/12/2026, DEC-0050): `[repos] approve = "merge" | "pr" | "branch"`, bỏ trống = có `remote` + `gh` thì PR, không thì **merge trên máy** (`git merge --no-ff`, chỉ khi repo đang ở `base` và không có file sửa dở; xung đột thì `merge --abort`; `base` đã đi tiếp thì chạy lại test trên kết quả merge, đỏ thì `reset --keep`). Ghi `merged: <commit>`, xoá nhánh, gỡ worktree. Luôn có nút "Giữ nhánh, tôi tự merge" (`merged: branch`). 4 test mới trong `tests/repo.rs`
 - [ ] Cài `gh` + `gh auth login`, thêm remote cho 1 repo thật, thử nút tạo PR draft
 - [ ] G13 bước B: `tester` chạy test thật sau code
 

@@ -221,9 +221,21 @@ fn repos(root: &Path, cfg: Option<&Config>) -> Vec<Check> {
                 format!("Repo `{name}`: {} (nhánh {}), chưa có lệnh test", d.display(), rc.base),
                 format!("Thêm `test = \"…\"` vào [repos.{name}] để test đỏ tự trả lại coder"),
             )),
-            Ok(d) => v.push(ok(format!("Repo `{name}`: {} (nhánh {}), test `{}`", d.display(), rc.base, rc.test))),
+            Ok(d) => {
+                let how = match crate::repo::approve_mode(root, rc) {
+                    crate::repo::Approve::Merge => "merge trên máy",
+                    crate::repo::Approve::Pr => "PR draft trên GitHub",
+                    crate::repo::Approve::Branch => "giữ nhánh, CEO tự merge",
+                };
+                v.push(ok(format!("Repo `{name}`: {} (nhánh {}), test `{}`, duyệt code: {how}", d.display(), rc.base, rc.test)))
+            }
             Err(e) => v.push(err(format!("Repo `{name}`: {e:#}"), "Sửa `path` / `base` trong vo.toml, hoặc `git init` + commit đầu tiên trong repo")),
         }
+    }
+    // `gh` chỉ cần khi có repo duyệt code bằng PR draft
+    let wants_pr = c.repos.values().any(|r| r.approve.trim() == "pr" || (r.approve.trim().is_empty() && crate::repo::has_remote(root, r)));
+    if !wants_pr {
+        return v;
     }
     v.push(match crate::repo::gh_bin() {
         Some(p) => ok(format!("GitHub CLI: {}", p.display())),
