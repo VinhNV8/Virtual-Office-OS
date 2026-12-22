@@ -67,6 +67,7 @@ Kết quả khác cần lưu ý:
 - **Vấn đề:** `app/src/web/mod.rs` trả `true` khi request POST thiếu header `Origin` (`(None, _) => true`).
 - **Thiết kế:** giữ kiểm tra `Host` + `Sec-Fetch-Site`, đồng thời yêu cầu header `Origin`/`Referer` khớp host nội bộ (hoặc CSRF token theo phiên server cho mọi form POST). Đảm bảo tương thích với toàn bộ test trong `app/tests/ceo.rs` và `app/tests/room.rs`.
 - **Xong khi:** POST thiếu/sai nguồn gốc bị trả `403`, thao tác web bình thường hoạt động như cũ.
+- **Kết quả (22/12/2026):** đạt, chọn cách kiểm tra header (không dùng CSRF token): mọi trình duyệt hiện nay gửi `Origin` khi POST form (kể cả `form.submit()` trong `app.js`); `app.js` chỉ `fetch` GET nên không ảnh hưởng. `same_origin()` giữ kiểm tra `Sec-Fetch-Site` và `Host` nội bộ, rồi bắt buộc `Origin` (không có thì `Referer`) có dạng `http://<Host>` (thiếu `Host` thì phải là `127.0.0.1`/`localhost`/`[::1]`). Thiếu cả hai, `Origin: null`, https, sai cổng, hoặc `Origin` sai dù `Referer` đúng → `403`. Test: `web::tests::same_origin_needs_matching_origin_or_referer`, `tests/ceo.rs` `web_actions_write_files_commit_and_show_flash` (thiếu Origin, sai cổng, `null`, https, Referer lạ → 403; chỉ có Referer đúng → nhận), `tests/runner.rs` `web_run_button_live_page_and_stop` (thiếu Origin → 403). Hàm `post`/`web_post` trong `tests/ceo.rs`, `tests/room.rs` gửi `Origin` đúng khi không truyền nguồn.
 
 ### 1.5 Tự retry với backoff cho lỗi hạ tầng tạm thời
 - **Vấn đề:** `RUN-20261221-151124` và `RUN-20261221-151600` bị `ENOTFOUND` (lỗi mạng/DNS tạm). Hiện `dispatcher::stalled()` coi mọi lỗi `exit: error` là "không tiến triển" → dừng chờ CEO bấm tay.
@@ -104,6 +105,7 @@ Kết quả khác cần lưu ý:
   - Thêm `"model"` vào JSON ghi ra từ `finalize()` và `recover()` (fallback đọc từ dòng `system/init` trong stream nếu có).
   - Thêm cột/dòng `Đọc cache` và `Chi phí quy đổi` vào `report::weekly()` và bổ sung ghi chú số lượng token chặn theo đúng `count_cache_reads`.
 - **Xong khi:** `RUN-*.json` mới có trường `model`; báo cáo tuần hiển thị đầy đủ token mới, đọc cache và chi phí quy đổi.
+- **Kết quả (22/12/2026):** đạt. `finalize()` và `recover()` ghi `"model"`: lấy từ dòng khởi động của stream (`Brain::stream_model`: Claude `system/init`, Antigravity `init.model`), không có thì lấy model cấu hình truyền cho CLI (`Brain::cli_model`, dùng chung với `args()`; Codex không báo model trong stream nên luôn dùng giá trị này), không biết thì bỏ trường. RUN json cũ không có `model` vẫn đọc bình thường (`Run` không thêm trường; trang `/runs/{id}` đọc `json["model"]`, có thì hiện dòng "Model"). Báo cáo tuần: dòng "Token mới" (hoặc "Token (gồm đọc cache)" khi `count_cache_reads = true`), thêm "Đọc cache", "Chi phí quy đổi (USD)" (cộng `cost_usd_equivalent`, Codex/Antigravity = 0) và ghi chú cách đếm token theo `count_cache_reads`. Test: `brain::model_from_stream_or_config`, `report::paths_and_numbers` (`fmt_usd`), `tests/runner.rs` (`model = "fake"`), `tests/operations.rs` `crash_mid_run_is_recovered_and_runs_again` và `daily_and_weekly_reports_from_files`, `tests/brains.rs` Codex không có model → bỏ trường.
 
 ### 1.7 Giảm phình git & backup từ `runs/`
 - **Vấn đề:** `office/.gitignore` chưa loại trừ file log thô (`RUN-*.log`, `RUN-*.stderr`, `RUN-*.profile.md`, `RUN-*.reverted/`).
@@ -291,9 +293,9 @@ events = ["blocked", "approval", "room_ceo", "rate_limited"]
 - [x] 1.1 File lock chống mở 2 `vo serve` (`.vo/server.lock`): xong 22/12/2026, `lock.rs`
 - [x] 1.2 Fallback đường dẫn `git`: xong 22/12/2026, `git::find_bin()` + `[git] bin`
 - [x] 1.3 Atomic counter cho tên file tạm `write_atomic()`: xong 22/12/2026, test `atomic_write_concurrent_threads`
-- [ ] 1.4 Củng cố `same_origin()` / CSRF token
+- [x] 1.4 Củng cố `same_origin()` / CSRF token: xong 22/12/2026 (bắt buộc `Origin`/`Referer` khớp Host, không dùng token), test `same_origin_needs_matching_origin_or_referer`
 - [x] 1.5 Auto-retry backoff cho lỗi mạng tạm thời (`ENOTFOUND`, 5xx…): xong 22/12/2026, test `transient_*`
-- [ ] 1.6 Ghi `model` vào `RUN-*.json` + bổ sung cache đọc & USD quy đổi vào báo cáo tuần
+- [x] 1.6 Ghi `model` vào `RUN-*.json` + bổ sung cache đọc & USD quy đổi vào báo cáo tuần: xong 22/12/2026, test `model_from_stream_or_config`, `daily_and_weekly_reports_from_files`
 - [x] 1.7 Tách file log thô khỏi git `office/`: xong 22/12/2026, `[backup] include_raw_logs = false` + `.gitignore` tự thêm
 - [x] 1.8 Lệnh `vo doctor`: xong 22/12/2026, `doctor.rs`
 

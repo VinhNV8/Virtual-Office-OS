@@ -138,10 +138,28 @@ impl Brain {
         }
     }
 
+    /// Model truyền cho CLI theo `model` của vai trò (`None` = model mặc định của CLI).
+    /// Codex, Antigravity bỏ qua tên model của Claude (vai trò đổi bộ não mà chưa sửa `model`).
+    pub fn cli_model(self, a: &AgentCfg) -> Option<String> {
+        (!a.model.is_empty() && (self == Brain::Claude || !claude_model(&a.model))).then(|| a.model.clone())
+    }
+
+    /// G11 1.6: model CLI báo đã dùng, đọc từ dòng khởi động của stream (Claude `system/init`, Antigravity `init`).
+    /// Codex không báo model trong stream: `None`.
+    pub fn stream_model(self, stream: &str) -> Option<String> {
+        let mut lines = stream.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l.trim()).ok());
+        let m = match self {
+            Brain::Claude => lines.find(|v| v["type"] == "system" && v["subtype"] == "init").and_then(|v| v["model"].as_str().map(String::from)),
+            Brain::Antigravity => lines.find(|v| v["event"] == "init").and_then(|v| v["init"]["model"].as_str().map(String::from)),
+            Brain::Codex => None,
+        };
+        m.filter(|m| !m.trim().is_empty())
+    }
+
     /// Tham số dòng lệnh (prompt đi qua stdin). Claude: DEC-0015. Codex: DEC-0038. Antigravity: DEC-0042.
     pub fn args(self, inv: &Invocation) -> Vec<String> {
         let a = inv.agent;
-        let model = (!a.model.is_empty() && !claude_model(&a.model)).then(|| a.model.clone());
+        let model = self.cli_model(a);
         match self {
             Brain::Claude => {
                 let mut v: Vec<String> = vec![
@@ -161,8 +179,8 @@ impl Brain {
                     "--append-system-prompt-file".into(),
                     inv.profile.to_string_lossy().into_owned(),
                 ];
-                if !a.model.is_empty() {
-                    v.extend(["--model".to_string(), a.model.clone()]);
+                if let Some(m) = model {
+                    v.extend(["--model".to_string(), m]);
                 }
                 v
             }
@@ -314,6 +332,25 @@ mod tests {
     fn cfg_with(agent_toml: &str) -> (Config, AgentCfg) {
         let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/office-sample/vo.toml")).unwrap();
         (Config::parse(&text).unwrap(), toml::from_str(agent_toml).unwrap())
+    }
+
+    #[test]
+    fn model_from_stream_or_config() {
+        let claude = "{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-sonnet-4-6\"}\n{\"type\":\"result\"}\n";
+        assert_eq!(Brain::Claude.stream_model(claude).as_deref(), Some("claude-sonnet-4-6"));
+        assert_eq!(Brain::Claude.stream_model("{\"type\":\"result\"}\nhỏng\n"), None);
+        let agy = "{\"event\":\"init\",\"init\":{\"model\":\"gemini-3.1-pro-high\"}}\n";
+        assert_eq!(Brain::Antigravity.stream_model(agy).as_deref(), Some("gemini-3.1-pro-high"));
+        assert_eq!(Brain::Antigravity.stream_model("{\"event\":\"init\",\"init\":{}}\n"), None);
+        assert_eq!(Brain::Codex.stream_model("{\"type\":\"thread.started\",\"thread_id\":\"x\"}\n"), None);
+
+        let base = "enabled = true\nweekly_tokens = 1\nallowed_tools = []\nwrite = []\n";
+        let a: AgentCfg = toml::from_str(&format!("{base}model = \"opus\"\n")).unwrap();
+        assert_eq!((Brain::Claude.cli_model(&a).as_deref(), Brain::Codex.cli_model(&a)), (Some("opus"), None));
+        let a: AgentCfg = toml::from_str(&format!("{base}model = \"gpt-5-codex\"\n")).unwrap();
+        assert_eq!(Brain::Codex.cli_model(&a).as_deref(), Some("gpt-5-codex"));
+        let a: AgentCfg = toml::from_str(base).unwrap();
+        assert_eq!(Brain::Claude.cli_model(&a), None);
     }
 
     #[test]

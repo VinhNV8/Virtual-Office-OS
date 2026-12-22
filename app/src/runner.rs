@@ -93,6 +93,8 @@ pub struct Spec {
     /// Token còn được dùng; vượt thì Runner dừng lần chạy (G6.6). `None` = không giới hạn.
     pub budget_left: Option<u64>,
     pub count_cache_reads: bool,
+    /// G11 1.6: model truyền cho CLI theo vo.toml (rỗng = model mặc định của CLI). RUN json ghi model stream báo, không có thì ghi giá trị này
+    pub model: String,
 }
 
 impl Spec {
@@ -655,6 +657,7 @@ pub fn prepare_as(root: &Path, opts: &Options, target: &str, now: NaiveDateTime,
         own.model.clear();
     }
     let a = &own;
+    let model = brain.cli_model(a).unwrap_or_default();
     // Bộ não chưa gắn được phòng dự án (G12.5): chạy như phòng tắt (lượt `/reply` đã bị [`check`] chặn)
     let room_on = cfg.room.enabled && brain.supports_room(cfg);
     let extra = match cmd {
@@ -742,6 +745,7 @@ pub fn prepare_as(root: &Path, opts: &Options, target: &str, now: NaiveDateTime,
         pre_files: vec![target_path],
         budget_left,
         count_cache_reads: cfg.budget.count_cache_reads,
+        model,
     })
 }
 
@@ -1434,6 +1438,10 @@ pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external
         json["thread"] = spec.target.clone().into();
         json["reply_for"] = spec.reply_for.clone().into();
     }
+    // G11 1.6: model thực tế (stream báo), không có thì model cấu hình; không biết thì bỏ trường
+    if let Some(m) = spec.brain.stream_model(&ex.stream).or_else(|| (!spec.model.is_empty()).then(|| spec.model.clone())) {
+        json["model"] = m.into();
+    }
     write_atomic(&root.join(spec.json_rel()), serde_json::to_string_pretty(&json)?.as_bytes())?;
     if !ex.stderr.trim().is_empty() {
         write_atomic(&root.join(spec.stderr_rel()), ex.stderr.as_bytes())?;
@@ -1544,8 +1552,10 @@ pub fn recover(root: &Path, now: NaiveDateTime) -> Result<Recovered> {
             let log_rel = format!("{dir}/{rid}.log");
             let stream = fs::read_to_string(root.join(&log_rel)).unwrap_or_default();
             // Bộ não theo vai trò hiện tại trong vo.toml (lần chạy dở chưa có RUN json ghi bộ não)
-            let brain = o.config.as_ref().and_then(|c| c.agents.get(&agent)).map(|a| a.brain).unwrap_or_default();
+            let role = o.config.as_ref().and_then(|c| c.agents.get(&agent));
+            let brain = role.map(|a| a.brain).unwrap_or_default();
             let res = brain.parse_stream(&stream);
+            let model = brain.stream_model(&stream).or_else(|| role.and_then(|a| brain.cli_model(a)));
             let started = NaiveDateTime::parse_from_str(rid.trim_start_matches("RUN-").get(..15).unwrap_or(""), "%Y%m%d-%H%M%S").unwrap_or(now);
             let fmt = |t: NaiveDateTime| t.format("%Y-%m-%dT%H:%M:%S").to_string();
             let mut json = serde_json::json!({
@@ -1573,6 +1583,9 @@ pub fn recover(root: &Path, now: NaiveDateTime) -> Result<Recovered> {
                 json["thread"] = w.next().unwrap_or("").into();
                 let who = m.split_whitespace().find_map(|w| w.strip_prefix("@T-")).map(|x| format!("T-{x}")).unwrap_or_else(|| "pm".into());
                 json["reply_for"] = who.into();
+            }
+            if let Some(m) = model {
+                json["model"] = m.into();
             }
             let json_rel = format!("{dir}/{rid}.json");
             write_atomic(&root.join(&json_rel), serde_json::to_string_pretty(&json)?.as_bytes())?;

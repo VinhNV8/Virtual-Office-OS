@@ -123,6 +123,7 @@ async fn codex_work_ok_moves_task_to_review_and_commits() {
     assert!(args.contains(&"approval_policy=\"never\""), "{args:?}");
     assert_eq!(args.last(), Some(&"-"));
     assert!(!args.iter().any(|a| a.starts_with("model=") || a.contains("mcp")), "{args:?}");
+    assert!(j.get("model").is_none(), "G11 1.6: Codex không báo model, vai trò chỉ có model của Claude: bỏ trường {j}");
     // Prompt mang theo luật chung (CLAUDE.md) và hồ sơ nhân viên
     assert!(init["prompt_head"].as_str().unwrap().starts_with("# Quy ước của công ty (CLAUDE.md)\n\n# Virtual Office"), "{init}");
     assert!(fs::canonicalize(init["cwd"].as_str().unwrap()).unwrap() == fs::canonicalize(&root).unwrap());

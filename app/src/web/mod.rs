@@ -882,6 +882,8 @@ async fn file(State(s): State<AppState>, Query(q): Q) -> Page {
 type F = Form<HashMap<String, String>>;
 
 /// Chặn yêu cầu ghi từ trang web khác (CSRF) và tên miền lạ trỏ về máy này (DNS rebinding).
+/// G11 1.4: bắt buộc có `Origin` (trình duyệt luôn gửi khi POST form/fetch), không có thì `Referer`,
+/// và nguồn đó phải là `http://<Host>` (thiếu `Host` thì phải là máy này). Thiếu cả hai → từ chối.
 fn same_origin(h: &HeaderMap) -> bool {
     let get = |k: header::HeaderName| h.get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
     if h.get("sec-fetch-site").and_then(|v| v.to_str().ok()).is_some_and(|v| v == "cross-site" || v == "same-site") {
@@ -895,10 +897,17 @@ fn same_origin(h: &HeaderMap) -> bool {
     if host.as_deref().is_some_and(|h| !local(h)) {
         return false;
     }
-    match (get(header::ORIGIN), host) {
-        (Some(o), Some(h)) => o == format!("http://{h}"),
-        (Some(o), None) => o.strip_prefix("http://").is_some_and(local),
-        (None, _) => true,
+    // `http://host:port[/…]` → `host:port`. `Origin: null` hay https → None (từ chối)
+    let authority = |u: &str| u.strip_prefix("http://").and_then(|r| r.split(['/', '?', '#']).next()).filter(|a| !a.is_empty()).map(str::to_string);
+    // Có Origin thì chỉ xét Origin (sai là sai, không xét tiếp Referer)
+    let src = match get(header::ORIGIN) {
+        Some(o) => authority(&o),
+        None => get(header::REFERER).and_then(|r| authority(&r)),
+    };
+    match (src, host) {
+        (Some(s), Some(h)) => s == h,
+        (Some(s), None) => local(&s),
+        (None, _) => false,
     }
 }
 
@@ -1134,5 +1143,38 @@ async fn office_api(State(s): State<AppState>) -> Page {
     match pages::office_view_of(&s)? {
         Some(v) => Ok(([(header::CACHE_CONTROL, "no-store")], axum::Json(v)).into_response()),
         None => Ok((StatusCode::NOT_FOUND, axum::Json(serde_json::json!({"error": "office_view đang tắt"}))).into_response()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hm(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (k, v) in pairs {
+            h.insert(header::HeaderName::from_bytes(k.as_bytes()).unwrap(), v.parse().unwrap());
+        }
+        h
+    }
+
+    #[test]
+    fn same_origin_needs_matching_origin_or_referer() {
+        let host = ("host", "127.0.0.1:7878");
+        assert!(same_origin(&hm(&[host, ("origin", "http://127.0.0.1:7878")])));
+        assert!(same_origin(&hm(&[host, ("referer", "http://127.0.0.1:7878/tasks/T-0002?x=1")])));
+        assert!(same_origin(&hm(&[("origin", "http://localhost:7878")])), "thiếu Host: nguồn là máy này");
+        // Thiếu nguồn, sai nguồn, Origin null, Origin sai dù Referer đúng
+        assert!(!same_origin(&hm(&[host])));
+        assert!(!same_origin(&hm(&[])));
+        assert!(!same_origin(&hm(&[host, ("origin", "http://evil.example")])));
+        assert!(!same_origin(&hm(&[host, ("origin", "http://127.0.0.1:9999")])));
+        assert!(!same_origin(&hm(&[host, ("origin", "null")])));
+        assert!(!same_origin(&hm(&[host, ("origin", "http://evil.example"), ("referer", "http://127.0.0.1:7878/")])));
+        assert!(!same_origin(&hm(&[host, ("referer", "http://127.0.0.1:7878.evil.example/")])));
+        assert!(!same_origin(&hm(&[("origin", "http://evil.example")])));
+        // Giữ kiểm tra cũ: Host lạ (DNS rebinding), Sec-Fetch-Site khác trang
+        assert!(!same_origin(&hm(&[("host", "evil.example:7878"), ("origin", "http://evil.example:7878")])));
+        assert!(!same_origin(&hm(&[host, ("origin", "http://127.0.0.1:7878"), ("sec-fetch-site", "cross-site")])));
     }
 }
