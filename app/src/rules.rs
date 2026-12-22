@@ -18,6 +18,7 @@ pub fn validate(o: &Office) -> Vec<Issue> {
     check_cycles(o, &mut v);
     check_states(o, &mut v);
     check_room(o, &mut v);
+    check_proposals(o, &mut v);
     v.sort();
     v.dedup();
     v
@@ -291,4 +292,35 @@ fn check_room(o: &Office, v: &mut Vec<Issue>) {
             v.push(Issue::warning(&t.path, 1, "task `waiting` nhưng không còn câu hỏi nào đang chờ trả lời trong phòng dự án. CEO bấm Bỏ qua hoặc chuyển `todo`".to_string()));
         }
     }
+}
+
+/// Hộp đề xuất (B2.5): mã khớp tên file, không trùng; `source` là task có thật; `approved` phải có REQ có thật;
+/// vai trò, phòng ban hợp lệ.
+fn check_proposals(o: &Office, v: &mut Vec<Issue>) {
+    for p in &o.proposals {
+        if !p.id.is_empty() && p.id != file_stem(&p.path) {
+            v.push(Issue::error(&p.path, p.lines.of("id"), format!("`id: {}` không khớp tên file", p.id)));
+        }
+        if !p.id.is_empty() && !is_id(&p.id, "DX-", 4) {
+            v.push(Issue::error(&p.path, p.lines.of("id"), format!("`{}` sai dạng, cần `DX-0001`", p.id)));
+        }
+        if !p.source.is_empty() && !o.tasks.iter().any(|t| t.id == p.source) {
+            v.push(Issue::error(&p.path, p.lines.of("source"), format!("`source: {}`: task không tồn tại", p.source)));
+        }
+        if p.status == ProposalStatus::Approved && p.request.is_empty() {
+            v.push(Issue::error(&p.path, p.lines.of("request"), "đề xuất `approved` phải ghi `request` (REQ tạo ra khi duyệt)"));
+        }
+        if !p.request.is_empty() && !o.requests.iter().any(|r| r.id == p.request) {
+            v.push(Issue::error(&p.path, p.lines.of("request"), format!("yêu cầu `{}` không tồn tại", p.request)));
+        }
+        if let Some(c) = &o.config {
+            if !p.from.is_empty() && !c.agents.contains_key(&p.from) {
+                v.push(Issue::warning(&p.path, p.lines.of("from"), format!("`from: {}` không phải vai trò", p.from)));
+            }
+            if !p.dept.is_empty() && !c.depts.contains_key(&p.dept) {
+                v.push(Issue::warning(&p.path, p.lines.of("dept"), format!("`dept: {}` không phải phòng ban", p.dept)));
+            }
+        }
+    }
+    dup(o.proposals.iter().map(|p| (&p.id, &p.path, p.lines.of("id"))), v);
 }

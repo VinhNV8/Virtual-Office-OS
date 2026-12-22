@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}Đề xuất{% endblock %}
+{% block content %}
+<header class="page-h">
+  <div>
+    <h1>Đề xuất của nhân viên</h1>
+    <span class="sub">Nhân viên AI tự nêu việc nên làm khi xong task và trong giao ban tuần. Duyệt thì thành yêu cầu mới cho PM.{% if auto_max > 0 %} Tự duyệt việc nội bộ tuần này: <strong>{{ auto_used }}/{{ auto_max }}</strong>.{% endif %}</span>
+  </div>
+</header>
+
+{% if !enabled %}
+<section class="card"><p class="muted">Chưa bật. Thêm mục <code>[autonomy]</code> với <code>enabled = true</code> vào <code>vo.toml</code> để nhân viên bắt đầu đề xuất.</p></section>
+{% endif %}
+
+{% for p in open %}
+<section class="card">
+  <div class="card-h">
+    <h2><code>{{ p.id }}</code> {{ p.title }}</h2>
+    <span class="tag {{ p.kind_class }}">{{ p.kind }}</span>
+  </div>
+  <p class="muted small">{{ p.from }} đề xuất từ <a href="/tasks/{{ p.source }}"><code>{{ p.source }}</code></a>{% if !p.dept.is_empty() %} · {{ p.dept }}{% endif %} · ước tính {{ p.tokens }} token · {{ p.created }}</p>
+  <dl class="kv">
+    <dt>Lý do</dt><dd>{{ p.reason }}</dd>
+    <dt>Kết quả mong muốn</dt><dd>{{ p.outcome }}</dd>
+    {% if !p.kpi.is_empty() %}<dt>KPI</dt><dd>{{ p.kpi }}</dd>{% endif %}
+  </dl>
+  <div class="actions">
+    <form method="post" action="/proposals/{{ p.id }}/approve" class="act-form">
+      <label class="sel"><span class="sr">Ưu tiên</span>
+        <select name="priority">
+          <option value="urgent">Khẩn</option><option value="high">Cao</option><option value="medium" selected>Vừa</option><option value="low">Thấp</option>
+        </select>
+      </label>
+      <label><input type="checkbox" name="plan" value="1" checked> PM lập kế hoạch xong chờ tôi duyệt</label>
+      <button class="btn primary">Duyệt → tạo yêu cầu</button>
+    </form>
+    <form method="post" action="/proposals/{{ p.id }}/reject" class="act-form">
+      <label for="rj-{{ p.id }}" class="sr">Lý do từ chối</label>
+      <input id="rj-{{ p.id }}" name="reason" required placeholder="Lý do từ chối (nhân viên đọc để lần sau đề xuất đúng ý hơn)">
+      <button class="btn">Từ chối</button>
+    </form>
+  </div>
+</section>
+{% else %}
+{% if enabled %}<section class="card"><p class="empty">Không có đề xuất nào đang chờ.</p></section>{% endif %}
+{% endfor %}
+
+{% if !history.is_empty() %}
+<section class="card">
+  <h2>30 ngày gần đây</h2>
+  <div class="tbl-wrap"><table class="tbl">
+    <thead><tr><th>Mã</th><th>Đề xuất</th><th>Người đề xuất</th><th>Trạng thái</th><th>Yêu cầu</th><th>Ghi chú</th></tr></thead>
+    <tbody>
+    {% for p in history %}
+      <tr>
+        <td><code>{{ p.id }}</code></td>
+        <td>{{ p.title }}</td>
+        <td>{{ p.from }} · <a href="/tasks/{{ p.source }}"><code>{{ p.source }}</code></a></td>
+        <td><span class="tag {{ p.status_class }}">{{ p.status }}</span></td>
+        <td>{% if !p.request.is_empty() %}<a href="/inbox#{{ p.request }}"><code>{{ p.request }}</code></a>{% endif %}</td>
+        <td class="muted small">{{ p.note }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% endif %}
+{% endblock %}

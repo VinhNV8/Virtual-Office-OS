@@ -196,6 +196,11 @@ impl Ceo {
 
     /// Nội dung file REQ sẽ tạo (dùng cho xem trước và cho ghi thật).
     pub fn render_request(&self, id: &str, r: &NewRequest) -> String {
+        self.render_request_by(id, r, "ceo", "Giao việc")
+    }
+
+    /// Như [`Self::render_request`], dòng Log đầu tiên ghi `[actor] log` (B2.5: `[system]` khi tự duyệt đề xuất).
+    pub fn render_request_by(&self, id: &str, r: &NewRequest, actor: &str, log: &str) -> String {
         let deadline = r.deadline.trim();
         format!(
             "---\nid: {id}\ntitle: {}\nstatus: new\npriority: {}\nneeds_plan_approval: {}\ncreated: {}\ndeadline: {}\nproject: \"\"\n---\n\
@@ -208,7 +213,7 @@ impl Ceo {
             paragraph(&r.outcome, ""),
             bullets(&r.constraints, "Không có"),
             paragraph(&r.notes, "Không có."),
-            self.log("Giao việc"),
+            format!("- {} [{actor}] {}", self.now.format("%Y-%m-%d %H:%M"), one_line(log)),
         )
     }
 
@@ -512,5 +517,62 @@ impl Ceo {
             body: n.clone(),
             flash: format!("{id} làm theo phương án mặc định, Dispatcher sẽ giao lại{what}."),
         })
+    }
+}
+
+// ---------- Đề xuất của nhân viên (B2.5) ----------
+
+impl Ceo {
+    fn find_proposal(&self, o: &Office, id: &str) -> Result<crate::model::Proposal> {
+        let p = o.proposals.iter().find(|p| p.id == id).cloned().with_context(|| format!("không có đề xuất {id}"))?;
+        if p.status != crate::model::ProposalStatus::New {
+            bail!("{id} đã {}, không đổi được nữa.", if p.status == crate::model::ProposalStatus::Approved { "được duyệt" } else { "bị từ chối" });
+        }
+        Ok(p)
+    }
+
+    /// Duyệt đề xuất: tạo REQ (như Giao việc), đề xuất → `approved`, `request: REQ-…`.
+    pub fn approve_proposal(&self, id: &str, priority: &str, needs_plan_approval: bool) -> Result<Change> {
+        let o = self.load();
+        let x = self.find_proposal(&o, id)?;
+        let r = NewRequest {
+            title: x.title.clone(),
+            priority: priority.to_string(),
+            needs_plan_approval,
+            outcome: x.outcome.clone(),
+            notes: crate::proposal::request_notes(&x),
+            ..Default::default()
+        };
+        let errs = r.check(&self.today());
+        if !errs.is_empty() {
+            bail!("{}", errs.join(" "));
+        }
+        let req = self.next_request_id();
+        let rel = format!("inbox/{req}.md");
+        if self.root.join(&rel).exists() {
+            bail!("{rel} đã tồn tại, thử lại");
+        }
+        let mut p = Pending::default();
+        p.put(&rel, self.render_request_by(&req, &r, "ceo", &format!("Giao việc từ đề xuất {id}")));
+        self.edit(&mut p, &x.path, &[("status", "approved".into()), ("request", req.clone())], &format!("Duyệt → {req}"))?;
+        self.commit(
+            p,
+            format!("ceo: duyệt đề xuất {id} → {req} · {}", one_line(&x.title)),
+            format!("Đề xuất của {} (task {}). Ưu tiên: {priority}. Duyệt kế hoạch: {}.", x.from, x.source, if needs_plan_approval { "có" } else { "không" }),
+            format!("Đã duyệt {id}, tạo {req}. PM sẽ lập kế hoạch."),
+        )
+    }
+
+    /// Từ chối đề xuất: bắt buộc lý do (agent đọc lại để đề xuất lần sau đúng ý hơn).
+    pub fn reject_proposal(&self, id: &str, reason: &str) -> Result<Change> {
+        let reason = one_line(reason);
+        if reason.is_empty() {
+            bail!("Cần ghi lý do từ chối: nhân viên đọc lý do này để đề xuất lần sau đúng ý hơn.");
+        }
+        let o = self.load();
+        let x = self.find_proposal(&o, id)?;
+        let mut p = Pending::default();
+        self.edit(&mut p, &x.path, &[("status", "rejected".into())], &format!("Từ chối: {reason}"))?;
+        self.commit(p, format!("ceo: từ chối đề xuất {id} · {}", one_line(&x.title)), reason.clone(), format!("Đã từ chối {id}."))
     }
 }

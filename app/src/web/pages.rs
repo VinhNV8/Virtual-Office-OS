@@ -45,6 +45,8 @@ pub struct Nav {
     pub disp_workers: String,
     /// G9.5: số chủ đề trong phòng dự án đang chờ CEO trả lời
     pub room_ceo: usize,
+    /// B2.5: số đề xuất của nhân viên đang chờ CEO duyệt
+    pub proposals: usize,
 }
 
 impl Nav {
@@ -183,6 +185,7 @@ impl Ctx {
             office_on: false,
             office_jam: 0,
             room_ceo: super::room::ceo_waiting(&self.c),
+            proposals: crate::proposal::open_count(&self.s.0.root),
         }
         .with_dispatcher(&self.s)
         .with_flash(self.s.take_flash())

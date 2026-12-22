@@ -21,6 +21,8 @@ pub struct Office {
     pub requests: Vec<Request>,
     pub projects: Vec<Project>,
     pub tasks: Vec<Task>,
+    /// Đề xuất của nhân viên (B2.5): `proposals/DX-*.md`.
+    pub proposals: Vec<Proposal>,
     pub runs: Vec<Run>,
     /// Tin nhắn trong phòng dự án (G9.2), xếp theo giờ. Đọc từ các file nhật ký `.jsonl` ([`crate::room`]).
     pub messages: Vec<crate::room::Message>,
@@ -41,6 +43,8 @@ pub fn dept_file(dept: &str) -> String {
 
 pub const REQUEST_KEYS: &[&str] = &["id", "title", "status", "priority", "needs_plan_approval", "created", "deadline", "project"];
 pub const PROJECT_KEYS: &[&str] = &["id", "title", "status", "goal", "deadline", "budget_tokens", "request"];
+pub const PROPOSALS_DIR: &str = "proposals";
+pub const PROPOSAL_KEYS: &[&str] = &["id", "title", "status", "kind", "from", "dept", "source", "tokens", "auto", "created", "request"];
 pub const TASK_KEYS: &[&str] = &[
     "id", "project", "title", "owner", "dept", "status", "priority", "depends_on", "attempts",
     "budget_tokens", "created", "deadline", "blocked_reason",
@@ -93,6 +97,12 @@ impl Office {
                 if let Some(t) = o.read_doc(&f).map(|(d, rel)| o.parse_task(&d, rel)) {
                     o.tasks.push(t);
                 }
+            }
+        }
+
+        for p in list(&root.join(PROPOSALS_DIR), |n| n.starts_with("DX-") && n.ends_with(".md")) {
+            if let Some(x) = o.read_doc(&p).map(|(d, rel)| o.parse_proposal(&d, rel)) {
+                o.proposals.push(x);
             }
         }
 
@@ -191,7 +201,7 @@ impl Office {
             goal: f.req_str("goal"),
             deadline: f.date("deadline", false),
             budget_tokens: f.req_u64("budget_tokens"),
-            request: f.req_str("request"),
+            request: f.present_str("request"),
             lines: f.lines(),
             ..Default::default()
         };
@@ -223,9 +233,33 @@ impl Office {
         let sections = sections(d);
         let outputs = outputs(d);
         let handoff = section_text(d, "Bàn giao");
+        let ideas = section_text(d, "Đề xuất");
         let review_last = review_last(d);
         let log = log(d, &path, &self.log_names, &mut self.issues);
-        Task { criteria_done, criteria_total, outputs, sections, handoff, review_last, log, path, ..t }
+        Task { criteria_done, criteria_total, outputs, sections, handoff, ideas, review_last, log, path, ..t }
+    }
+
+    fn parse_proposal(&mut self, d: &Doc, path: String) -> Proposal {
+        let mut f = Fields { doc: d, path: &path, issues: &mut self.issues };
+        f.warn_unknown(PROPOSAL_KEYS);
+        let x = Proposal {
+            id: f.req_str("id"),
+            title: f.req_str("title"),
+            status: f.req_enum("status", ProposalStatus::ALL, ProposalStatus::parse),
+            kind: f.req_enum("kind", ProposalKind::ALL, ProposalKind::parse),
+            from: f.req_str("from"),
+            dept: f.opt_str("dept"),
+            source: f.req_str("source"),
+            tokens: f.req_u64("tokens"),
+            auto: f.req_bool("auto"),
+            created: f.date("created", true),
+            request: f.present_str("request"),
+            lines: f.lines(),
+            ..Default::default()
+        };
+        let (reason, outcome, kpi) = (section_text(d, "Lý do"), section_text(d, "Kết quả mong muốn"), section_text(d, "KPI"));
+        let log = log(d, &path, &self.log_names, &mut self.issues);
+        Proposal { reason, outcome, kpi, log, path, ..x }
     }
 
     fn load_run(&mut self, p: &Path) {

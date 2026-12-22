@@ -622,7 +622,7 @@ pub fn prepare(root: &Path, opts: &Options, target: &str, now: NaiveDateTime, bu
     let room_on = cfg.room.enabled;
     let extra = match cmd {
         Cmd::Work => o.tasks.iter().find(|t| t.id == target).and_then(|t| {
-            let parts: Vec<String> = [handoffs(&o, t), room_on.then(|| room_context(&o, t, true)).flatten()].into_iter().flatten().collect();
+            let parts: Vec<String> = [handoffs(&o, t), room_on.then(|| room_context(&o, t, true)).flatten(), crate::proposal::profile_part(&o, cfg, t)].into_iter().flatten().collect();
             (!parts.is_empty()).then(|| parts.join("\n\n---\n\n"))
         }),
         Cmd::Review => o.tasks.iter().find(|t| t.id == target).and_then(|t| room_on.then(|| room_context(&o, t, false)).flatten()),

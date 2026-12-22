@@ -25,6 +25,49 @@ pub struct Config {
     pub backup: BackupCfg,
     #[serde(default)]
     pub office_view: OfficeViewCfg,
+    /// Tự đề xuất, tự chủ (B2.5): `[autonomy]`. Thiếu = tắt, app như trước B2.5.
+    #[serde(default)]
+    pub autonomy: AutonomyCfg,
+}
+
+/// Tự đề xuất và tự chủ bậc 1–2 (spec doi-nhan-su-ai-3-mang.md mục 13).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AutonomyCfg {
+    /// `false` = không nạp `agents/de-xuat.md`, không lấy đề xuất, không giao ban.
+    pub enabled: bool,
+    /// Đề xuất tối đa mỗi task thường.
+    pub per_task: usize,
+    /// Đề xuất tối đa của task giao ban.
+    pub per_meeting: usize,
+    /// Số đề xuất `new` tối đa trong hộp; đầy thì bỏ đề xuất mới.
+    pub max_open: usize,
+    /// Bậc 2: trần token mỗi đề xuất tự duyệt.
+    pub auto_max_tokens: u64,
+    /// Bậc 2: số lần tự duyệt mỗi tuần ISO. 0 = tắt bậc 2.
+    pub auto_per_week: usize,
+    /// Ngày giao ban (`Mon`…`Sun`).
+    pub meeting_on: String,
+    /// Giờ giao ban `HH:MM`. Rỗng = tắt giao ban.
+    pub meeting_at: String,
+    /// Ngân sách token của task giao ban.
+    pub meeting_tokens: u64,
+}
+
+impl Default for AutonomyCfg {
+    fn default() -> Self {
+        AutonomyCfg {
+            enabled: false,
+            per_task: 2,
+            per_meeting: 3,
+            max_open: 10,
+            auto_max_tokens: 300_000,
+            auto_per_week: 0,
+            meeting_on: "Mon".into(),
+            meeting_at: "08:00".into(),
+            meeting_tokens: 300_000,
+        }
+    }
 }
 
 /// Văn phòng trực quan (G10): trang `/office` và ngưỡng phát hiện chỗ tắc. Agent không đọc mục này.
@@ -235,5 +278,9 @@ mod tests {
         let ov = super::Config::parse(&format!("{text}\n[office_view]\nenabled = false\nreview_hours = 2\n")).unwrap().office_view;
         assert!(!ov.enabled);
         assert_eq!((ov.review_hours, ov.review_pile), (2, 3), "thiếu khoá nào thì lấy mặc định khoá đó");
+        assert!(!c.autonomy.enabled, "thiếu [autonomy] = tắt");
+        let a = super::Config::parse(&format!("{text}\n[autonomy]\nenabled = true\nauto_per_week = 2\n")).unwrap().autonomy;
+        assert!(a.enabled);
+        assert_eq!((a.auto_per_week, a.per_task, a.meeting_at.as_str()), (2, 2, "08:00"));
     }
 }

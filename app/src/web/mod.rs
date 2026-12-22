@@ -5,6 +5,7 @@
 mod data;
 pub mod fmt;
 mod pages;
+mod proposals;
 mod room;
 
 use crate::config::{Config, Workers};
@@ -447,6 +448,19 @@ impl AppState {
             Ok(_) => {}
             Err(e) => notes.push(format!("Họp đứng lỗi: {e:#}")),
         }
+        // B2.5: giao ban tuần, lấy đề xuất từ task đã xong, tự duyệt việc nội bộ nhỏ
+        match crate::proposal::chores(&self.0.root, now) {
+            Ok(c) if !c.files.is_empty() => {
+                let what = if c.notes.is_empty() { "ghi nhận task không có đề xuất".to_string() } else { c.notes.join("; ") };
+                let mut n = format!("{} đề xuất: {what}", now.format("%H:%M"));
+                if git::is_repo(&self.0.root) && let Err(e) = git::commit(&self.0.root, &c.files, &format!("system: đề xuất ({what})"), &g.name, &g.email) {
+                    n.push_str(&format!(" (chưa commit: {e})"));
+                }
+                notes.push(n);
+            }
+            Ok(_) => {}
+            Err(e) => notes.push(format!("Đề xuất lỗi: {e:#}")),
+        }
         let daily = written.iter().any(|(k, _)| *k == crate::report::Kind::Daily);
         if let Some(cfg) = &cfg
             && daily
@@ -672,6 +686,8 @@ pub fn router(state: AppState) -> Router {
         .route("/tasks/{id}/action", post(task_post))
         .route("/tasks/{id}/run", post(run_post))
         .route("/tasks/{id}/skip", post(room::skip))
+        .route("/proposals", get(proposals::list_get))
+        .route("/proposals/{id}/{action}", post(proposals::post))
         .route("/room", get(room::list_get))
         .route("/room/{id}", get(room::thread_get))
         .route("/room/{id}/post", post(room::post))

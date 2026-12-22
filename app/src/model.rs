@@ -62,6 +62,8 @@ str_enum!(TaskStatus default Todo { Todo = "todo", Doing = "doing", Waiting = "w
 str_enum!(ProjectStatus default Proposed { Proposed = "proposed", Active = "active", Done = "done", Cancelled = "cancelled" });
 str_enum!(RequestStatus default New { New = "new", Planning = "planning", AwaitingApproval = "awaiting_approval", Approved = "approved", Rejected = "rejected", Done = "done" });
 str_enum!(Priority default Medium { Urgent = "urgent", High = "high", Medium = "medium", Low = "low" });
+str_enum!(ProposalStatus default New { New = "new", Approved = "approved", Rejected = "rejected" });
+str_enum!(ProposalKind default CanDuyet { NoiBo = "noi_bo", CanDuyet = "can_duyet" });
 str_enum!(RunExit default Error { Ok = "ok", Error = "error", Timeout = "timeout", Killed = "killed", RateLimited = "rate_limited", MaxTurns = "max_turns" });
 
 /// Vai trò được phép xuất hiện trong `[...]` của dòng Log, ngoài các vai trò/phòng ban có file trong `agents/roles/`, `agents/depts/` (G7.5: thêm
@@ -125,8 +127,36 @@ pub struct Task {
     pub sections: Vec<String>,
     /// Nội dung mục `## Bàn giao` (G9.1), rỗng nếu chưa có.
     pub handoff: String,
+    /// Nội dung mục `## Đề xuất` (B2.5), rỗng nếu chưa có.
+    pub ideas: String,
     /// Tóm tắt lần chấm gần nhất trong `## Review`, vd `Lần 2 · 2026-12-03 10:41: Đạt 4, Không đạt 0`. Rỗng nếu chưa chấm.
     pub review_last: String,
+    pub log: Vec<LogEntry>,
+    pub path: String,
+    pub lines: Lines,
+}
+
+/// Đề xuất của nhân viên (B2.5): `proposals/DX-0001.md`. Rust tạo từ mục `## Đề xuất` của task đã xong.
+#[derive(Debug, Clone, Default)]
+pub struct Proposal {
+    pub id: String,
+    pub title: String,
+    pub status: ProposalStatus,
+    pub kind: ProposalKind,
+    /// Vai trò người đề xuất.
+    pub from: String,
+    pub dept: String,
+    /// Task chứa đề xuất.
+    pub source: String,
+    pub tokens: u64,
+    /// Rust tự duyệt (bậc 2).
+    pub auto: bool,
+    pub created: String,
+    /// REQ tạo ra khi duyệt.
+    pub request: String,
+    pub reason: String,
+    pub outcome: String,
+    pub kpi: String,
     pub log: Vec<LogEntry>,
     pub path: String,
     pub lines: Lines,
