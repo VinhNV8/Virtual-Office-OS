@@ -95,7 +95,8 @@ fn crash_mid_run(root: &Path, target: &str) -> String {
     let opts = Options { bin: Some(PathBuf::from(FAKE)), timeout: None };
     let spec = runner::prepare(root, &opts, target, at("2026-12-03 10:00"), &[]).unwrap();
     let msg = r#"{"type":"assistant","message":{"id":"msg_1","content":[{"type":"text","text":"Đang viết"}],"usage":{"input_tokens":10,"cache_creation_input_tokens":2000,"cache_read_input_tokens":5000,"output_tokens":300}}}"#;
-    w(root, &spec.log_rel(), &format!("{msg}\n"));
+    let init = r#"{"type":"system","subtype":"init","model":"claude-sonnet-test","tools":["Read"]}"#;
+    w(root, &spec.log_rel(), &format!("{init}\n{msg}\n"));
     spec.run_id
 }
 
@@ -119,6 +120,7 @@ async fn crash_mid_run_is_recovered_and_runs_again() {
     assert_eq!(j["task"], "T-0002");
     assert_eq!(j["agent"], "marketing");
     assert_eq!(j["output_tokens"], 300, "token của phần đã chạy vẫn được tính");
+    assert_eq!(j["model"], "claude-sonnet-test", "G11 1.6: model lấy từ dòng system/init của .log");
     assert!(git(&root, &["log", "-1", "--format=%s"]).contains("khôi phục"));
     assert_eq!(errors(&root), Vec::<String>::new());
     assert!(s.recover().unwrap().is_empty(), "chạy lại lần 2 không làm gì");
@@ -205,6 +207,11 @@ async fn daily_and_weekly_reports_from_files() {
     assert!(wk.contains("## So với tuần trước") && wk.contains("| Task xong |"), "{wk}");
     assert!(wk.contains("T-0002 · Viết T-0002"), "{wk}");
     assert!(wk.contains("Token trung bình mỗi task xong"), "{wk}");
+    // G11 1.6: 2 lần chạy fake, mỗi lần đọc cache 5.000 và báo $0,01
+    assert!(wk.contains("| Token mới |"), "{wk}");
+    assert!(wk.contains("| Đọc cache | 10.000 | 0 | +10.000 |"), "{wk}");
+    assert!(wk.contains("| Chi phí quy đổi (USD) | 0,02 | 0,00 | +0,02 |"), "{wk}");
+    assert!(wk.contains("`[budget] count_cache_reads = false`") && wk.contains("cost_usd_equivalent"), "{wk}");
 
     // Nút "Viết báo cáo hôm nay": ghi file + commit
     let p = s.write_report(Kind::Daily).unwrap();

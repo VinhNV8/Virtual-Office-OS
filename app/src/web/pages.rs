@@ -1718,6 +1718,8 @@ struct RunPage {
     cache: String,
     dur: String,
     turns: u64,
+    /// G11 1.6: model ghi trong RUN json (rỗng = bản ghi cũ hoặc model mặc định của CLI)
+    model: String,
     log_href: String,
     json_href: String,
 }
@@ -1796,6 +1798,7 @@ pub fn run(s: &AppState, id: &str) -> Result<Option<askama::Result<String>>> {
         cache: row.map(|r| fmt::tok(r.cache_read_tokens)).unwrap_or_default(),
         dur: row.map(|r| fmt::dur(r.duration_ms)).unwrap_or_default(),
         turns: row.map(|r| r.num_turns as u64).unwrap_or(0),
+        model: json["model"].as_str().map(String::from).or_else(|| h.as_ref().map(|h| h.spec.model.clone())).unwrap_or_default(),
         log_href: file_href(&log_rel),
         json_href: if s.0.root.join(&json_rel).exists() { file_href(&json_rel) } else { String::new() },
         nav: c.nav("runs"),

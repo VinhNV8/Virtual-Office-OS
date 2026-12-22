@@ -100,6 +100,7 @@ async fn work_ok_moves_task_to_review_and_commits() {
     let j = run_json(&root, &run);
     assert_eq!((j["exit"].as_str(), j["task"].as_str(), j["agent"].as_str()), (Some("ok"), Some("T-0002"), Some("marketing")));
     assert_eq!(j["cache_creation_tokens"], 1000);
+    assert_eq!(j["model"], "fake", "G11 1.6: model lấy từ dòng system/init");
     assert_eq!(j["violations"].as_array().unwrap().len(), 0);
 
     // Tham số đúng DEC-0015, prompt đi qua stdin, cwd = office/

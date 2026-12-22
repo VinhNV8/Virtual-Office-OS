@@ -29,6 +29,7 @@
     <dl>
       <dt>Thời gian</dt><dd>{% if dur.is_empty() %}—{% else %}{{ dur }}{% endif %}</dd>
       <dt>Lượt</dt><dd>{{ turns }}</dd>
+      {% if !model.is_empty() %}<dt>Model</dt><dd><code>{{ model }}</code></dd>{% endif %}
       <dt>Token mới</dt><dd>{% if tokens.is_empty() %}—{% else %}{{ tokens }}{% endif %}</dd>
       <dt>Đọc từ cache</dt><dd>{% if cache.is_empty() %}—{% else %}{{ cache }}{% endif %}</dd>
     </dl>

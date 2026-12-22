@@ -54,6 +54,12 @@ fn fmt_n(n: u64) -> String {
     out
 }
 
+/// USD 2 chữ số thập phân, kiểu Việt Nam: `1.234,50`.
+fn fmt_usd(x: f64) -> String {
+    let cents = (x.max(0.0) * 100.0).round() as u64;
+    format!("{},{:02}", fmt_n(cents / 100), cents % 100)
+}
+
 /// Agent của từng lần chạy. Lần chạy G1 (chỉ có `.log`) thì lấy vai trò đầu tiên ghi mã RUN đó vào Log.
 fn run_agents(o: &Office) -> HashMap<String, String> {
     let mut m: HashMap<String, String> = o.runs.iter().filter(|r| !r.agent.is_empty()).map(|r| (r.id.clone(), r.agent.clone())).collect();
@@ -95,6 +101,8 @@ struct Stats {
     agents: BTreeMap<String, (usize, u64, u64)>,
     tokens: u64,
     cache_reads: u64,
+    /// Tổng `cost_usd_equivalent` (giá API quy đổi do CLI báo; Codex, Antigravity không báo = 0)
+    cost_usd: f64,
     lessons: Vec<String>,
 }
 
@@ -128,6 +136,7 @@ fn stats(o: &Office, cfg: &Config, from: NaiveDate, to: NaiveDate) -> Stats {
         e.2 += r.cache_read_tokens;
         s.tokens += c;
         s.cache_reads += r.cache_read_tokens;
+        s.cost_usd += r.cost_usd_equivalent;
     }
     s.lessons = lessons(&o.root)
         .into_iter()
@@ -300,7 +309,18 @@ pub fn weekly(o: &Office, cfg: &Config, d: NaiveDate, now: NaiveDateTime) -> Str
     row(&mut out, "Yêu cầu mới", s.new_reqs as u64, p.new_reqs as u64, false);
     row(&mut out, "Lần chạy agent", s.runs as u64, p.runs as u64, false);
     row(&mut out, "Lần chạy không ổn", s.runs_bad.values().sum::<usize>() as u64, p.runs_bad.values().sum::<usize>() as u64, false);
-    row(&mut out, "Token", s.tokens, p.tokens, true);
+    let with_cache = cfg.budget.count_cache_reads;
+    row(&mut out, if with_cache { "Token (gồm đọc cache)" } else { "Token mới" }, s.tokens, p.tokens, true);
+    row(&mut out, "Đọc cache", s.cache_reads, p.cache_reads, true);
+    let ch = if s.cost_usd >= p.cost_usd { format!("+{}", fmt_usd(s.cost_usd - p.cost_usd)) } else { format!("−{}", fmt_usd(p.cost_usd - s.cost_usd)) };
+    let _ = writeln!(out, "| Chi phí quy đổi (USD) | {} | {} | {ch} |", fmt_usd(s.cost_usd), fmt_usd(p.cost_usd));
+    let _ = writeln!(
+        out,
+        "\n> Dòng token {} (`[budget] count_cache_reads = {with_cache}`), như ngân sách. Dòng Đọc cache tính riêng{}. \
+         Chi phí quy đổi là giá API tương đương do CLI báo (`cost_usd_equivalent`), không phải tiền trả thêm khi dùng gói thuê bao; Codex, Antigravity không báo nên tính 0.",
+        if with_cache { "gồm vào + ghi cache + ra + đọc cache" } else { "gồm vào + ghi cache + ra, không tính đọc cache" },
+        if with_cache { " (đã nằm trong dòng token)" } else { " để tham khảo, không trừ ngân sách" }
+    );
     let _ = writeln!(out, "\n{}", room_line(o, from, d.min(end)));
     if !s.done.is_empty() {
         let _ = writeln!(out, "\nToken trung bình mỗi task xong: {}", fmt_n(s.tokens / s.done.len() as u64));
@@ -380,6 +400,7 @@ mod tests {
         assert_eq!(path(Kind::Weekly, d), "reports/weekly/2026-W49.md");
         assert_eq!(fmt_n(1234567), "1.234.567");
         assert_eq!(fmt_n(12), "12");
+        assert_eq!((fmt_usd(0.0), fmt_usd(6.3449), fmt_usd(1234.5)), ("0,00".into(), "6,34".into(), "1.234,50".into()));
         assert_eq!(monday(d), NaiveDate::from_ymd_opt(2026, 11, 30).unwrap());
     }
 }

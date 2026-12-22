@@ -101,6 +101,7 @@ Kết quả khác cần lưu ý:
   - Thêm `"model"` vào JSON ghi ra từ `finalize()` và `recover()` (fallback đọc từ dòng `system/init` trong stream nếu có).
   - Thêm cột/dòng `Đọc cache` và `Chi phí quy đổi` vào `report::weekly()` và bổ sung ghi chú số lượng token chặn theo đúng `count_cache_reads`.
 - **Xong khi:** `RUN-*.json` mới có trường `model`; báo cáo tuần hiển thị đầy đủ token mới, đọc cache và chi phí quy đổi.
+- **Kết quả (22/12/2026):** đạt. `finalize()` và `recover()` ghi `"model"`: lấy từ dòng khởi động của stream (`Brain::stream_model`: Claude `system/init`, Antigravity `init.model`), không có thì lấy model cấu hình truyền cho CLI (`Brain::cli_model`, dùng chung với `args()`; Codex không báo model trong stream nên luôn dùng giá trị này), không biết thì bỏ trường. RUN json cũ không có `model` vẫn đọc bình thường (`Run` không thêm trường; trang `/runs/{id}` đọc `json["model"]`, có thì hiện dòng "Model"). Báo cáo tuần: dòng "Token mới" (hoặc "Token (gồm đọc cache)" khi `count_cache_reads = true`), thêm "Đọc cache", "Chi phí quy đổi (USD)" (cộng `cost_usd_equivalent`, Codex/Antigravity = 0) và ghi chú cách đếm token theo `count_cache_reads`. Test: `brain::model_from_stream_or_config`, `report::paths_and_numbers` (`fmt_usd`), `tests/runner.rs` (`model = "fake"`), `tests/operations.rs` `crash_mid_run_is_recovered_and_runs_again` và `daily_and_weekly_reports_from_files`, `tests/brains.rs` Codex không có model → bỏ trường.
 
 ### 1.7 Giảm phình git & backup từ `runs/`
 - **Vấn đề:** `office/.gitignore` chưa loại trừ file log thô (`RUN-*.log`, `RUN-*.stderr`, `RUN-*.profile.md`, `RUN-*.reverted/`).
@@ -288,7 +289,7 @@ events = ["blocked", "approval", "room_ceo", "rate_limited"]
 - [ ] 1.3 Atomic counter cho tên file tạm `write_atomic()`
 - [ ] 1.4 Củng cố `same_origin()` / CSRF token
 - [x] 1.5 Auto-retry backoff cho lỗi mạng tạm thời (`ENOTFOUND`, 5xx…): xong 22/12/2026, test `transient_*`
-- [ ] 1.6 Ghi `model` vào `RUN-*.json` + bổ sung cache đọc & USD quy đổi vào báo cáo tuần
+- [x] 1.6 Ghi `model` vào `RUN-*.json` + bổ sung cache đọc & USD quy đổi vào báo cáo tuần: xong 22/12/2026, test `model_from_stream_or_config`, `daily_and_weekly_reports_from_files`
 - [ ] 1.7 Tách file log thô khỏi git `office/`
 - [ ] 1.8 Lệnh `vo doctor`
 
