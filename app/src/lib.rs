@@ -13,6 +13,7 @@ pub mod git;
 pub mod guard;
 pub mod index;
 pub mod live;
+pub mod lock;
 pub mod mcp;
 pub mod model;
 pub mod office_view;

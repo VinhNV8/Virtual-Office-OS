@@ -289,6 +289,56 @@ fn backup_works_without_git_on_path() {
     assert_eq!(fs::read_dir(tmp.path().join("backups")).unwrap().count(), 1);
 }
 
+/// `vo serve` chạy nền; chờ tới khi in dòng "đang chạy" (đã giữ khoá và mở cổng).
+fn start_serve(root: &Path, port: u16) -> std::process::Child {
+    use std::io::{BufRead, BufReader};
+    let mut c = Command::new(env!("CARGO_BIN_EXE_vo"))
+        .arg("--office")
+        .arg(root)
+        .args(["serve", "--port", &port.to_string()])
+        .env("VO_CLAUDE_BIN", FAKE)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(c.stdout.take().unwrap());
+    let mut line = String::new();
+    loop {
+        line.clear();
+        assert!(out.read_line(&mut line).unwrap() > 0, "vo serve thoát sớm");
+        if line.contains("đang chạy: http://") {
+            break;
+        }
+    }
+    // Đọc tiếp cho khỏi đầy ống
+    std::thread::spawn(move || std::io::copy(&mut out, &mut std::io::sink()));
+    c
+}
+
+#[test]
+fn second_serve_on_same_office_is_refused() {
+    // G11 1.1: bản 2 trên cùng office/ bị từ chối, nêu PID và cổng bản 1; bản 1 chết đột ngột thì bản sau chiếm được khoá
+    let (_tmp, root, _s) = setup(&[]);
+    w(&root, ".vo/dispatcher-paused", "");
+    let port = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let p1: u16 = port();
+    let mut first = start_serve(&root, p1);
+    let o = Command::new(env!("CARGO_BIN_EXE_vo")).arg("--office").arg(&root).args(["serve", "--port", &port().to_string()]).output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success(), "{err}");
+    assert!(err.contains(&format!("PID {}", first.id())) && err.contains(&format!("cổng {p1}")), "{err}");
+    assert_eq!(vo::lock::held(&root).flatten().map(|h| h.pid), Some(first.id()));
+
+    first.kill().unwrap(); // tắt đột ngột, không dọn gì
+    first.wait().unwrap();
+    assert!(root.join(".vo/server.lock").exists(), "file khoá cũ còn đó");
+    assert_eq!(vo::lock::held(&root), None, "khoá tự nhả khi tiến trình chết");
+    let mut second = start_serve(&root, port());
+    assert_eq!(vo::lock::held(&root).flatten().map(|h| h.pid), Some(second.id()));
+    second.kill().unwrap();
+    second.wait().unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn new_department_needs_only_files() {
     // G7.5: thêm vai trò Finance = thêm agents/roles/finance.md + [agents.finance] trong vo.toml. Không sửa code.

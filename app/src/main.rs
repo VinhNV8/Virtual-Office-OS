@@ -219,6 +219,15 @@ fn run() -> Result<ExitCode> {
 }
 
 fn serve(root: PathBuf, port: u16) -> Result<ExitCode> {
+    // G11 1.1: giữ khoá trước khi đụng tới dữ liệu (recover() sẽ trả task `doing` của bản kia về `todo`)
+    let started = vo::runner::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let _lock = match vo::lock::acquire(&root, port, &started).context("không tạo được khoá .vo/server.lock")? {
+        Ok(l) => l,
+        Err(h) => {
+            eprintln!("lỗi: {}", vo::lock::busy_message(&root, &h));
+            return Ok(ExitCode::from(3));
+        }
+    };
     let state = vo::web::AppState::new(std::path::absolute(&root).unwrap_or(root));
     state.refresh()?;
     ignore_raw_logs(&state);

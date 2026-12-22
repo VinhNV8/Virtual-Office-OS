@@ -47,6 +47,7 @@ Kết quả khác cần lưu ý:
   - Dùng OS advisory file lock (hoặc kiểm tra PID còn sống trên Windows/Unix) trước khi gọi `recover()`.
   - Nếu đang bị khoá bởi tiến trình sống → thoát mã khác 0 kèm thông báo rõ PID và cổng đang chạy.
 - **Xong khi:** mở `vo serve` lần 2 trên cùng `office/` bị từ chối rõ ràng; tắt đột ngột bản 1 thì bản 2 tự chiếm lock và khôi phục bình thường.
+- **Kết quả (22/12/2026):** đạt. Module `lock.rs`; `serve()` giữ khoá `office/.vo/server.lock` (ghi `pid`, `port`, `started_at` dạng TOML) **trước** mọi bước đọc/ghi dữ liệu, kể cả `recover()`. Khoá do hệ điều hành giữ theo file đang mở nên tiến trình chết là tự nhả: trên Windows mở file với chế độ chia sẻ chỉ-đọc (không dùng `File::try_lock` vì khoá vùng của Windows chặn cả việc đọc, bản sau sẽ không đọc được PID/cổng); nơi khác dùng `File::try_lock`. Bản thứ 2 thoát mã 3 với lời báo "office/ này đang được 1 `vo serve` khác dùng (PID …, cổng …, mở lúc …)". Test: `lock::tests::second_lock_is_refused_until_released`, `tests/operations.rs` `second_serve_on_same_office_is_refused` (chạy 2 tiến trình `vo serve` thật, `kill` bản 1 rồi bản mới chiếm được khoá).
 
 ### 1.2 Fallback đường dẫn `git`
 - **Vấn đề:** `app/src/git.rs` gọi trần `Command::new("git")`. Nếu mở `vo serve` từ shell/Startup không có `git` trong `PATH`, mọi commit và backup thất bại (chỉ hiện cảnh báo nhỏ trong flash).
@@ -286,7 +287,7 @@ events = ["blocked", "approval", "room_ceo", "rate_limited"]
 ## 8. Checklist tiến độ (cập nhật dần khi làm)
 
 ### Đợt 1 · Ổn định & chẩn đoán
-- [ ] 1.1 File lock chống mở 2 `vo serve` (`.vo/server.lock`)
+- [x] 1.1 File lock chống mở 2 `vo serve` (`.vo/server.lock`): xong 22/12/2026, `lock.rs`
 - [x] 1.2 Fallback đường dẫn `git`: xong 22/12/2026, `git::find_bin()` + `[git] bin`
 - [x] 1.3 Atomic counter cho tên file tạm `write_atomic()`: xong 22/12/2026, test `atomic_write_concurrent_threads`
 - [ ] 1.4 Củng cố `same_origin()` / CSRF token
