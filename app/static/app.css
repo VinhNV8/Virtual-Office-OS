@@ -467,3 +467,13 @@ a.kpi-calm:hover { border-color: #75E0A7; }
 .msg-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 13px; }
 .msg-b { margin-top: 6px; white-space: normal; overflow-wrap: anywhere; }
 .threads { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+
+/* G16: trang Cài đặt */
+.set-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px 20px; margin-top: 10px; }
+.set-f { gap: 4px; }
+.set-f .check { margin-top: 0; }
+.set-f.bad input, .set-f.bad select { border-color: var(--red); }
+pre.diff span { display: block; }
+pre.diff .add { background: #ECFDF3; color: #05603A; }
+pre.diff .del { background: #FEF3F2; color: #912018; }
+pre.diff .hunk { color: var(--text3); }

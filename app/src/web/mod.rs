@@ -8,6 +8,7 @@ mod pages;
 mod proposals;
 mod repo;
 mod room;
+mod settings;
 
 use crate::config::{Config, Workers};
 use crate::dispatcher;
@@ -808,6 +809,9 @@ pub fn router(state: AppState) -> Router {
         .route("/reports", get(reports))
         .route("/reports/write", post(report_post))
         .route("/backup", post(backup_post))
+        .route("/settings", get(settings::get))
+        .route("/settings/restore", post(settings::restore))
+        .route("/settings/{tab}", post(settings::post))
         .route("/file", get(file))
         .route("/api/version", get(version))
         .route("/static/app.css", get(css))

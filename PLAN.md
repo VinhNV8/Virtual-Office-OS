@@ -701,6 +701,18 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 - [ ] C · Sửa prompt: đề xuất `sua_prompt`, `luat_may` (không tự duyệt), diff trên trang Đề xuất, đo sau 5 task, nút Hoàn tác, dọn bài học, mục "Bài học còn hiệu lực". Gợi ý đổi model rẻ hơn
 - [ ] D · Code app (khi B6 có ≥ 5 task repo xong và đã thử PR thật): `[repos.vo]` chỉ `approve = "branch"`, vùng cấm `protected`
 
+### G16 · Cấu hình trên giao diện
+
+**Vì sao:** mọi thiết lập phải sửa tay trong `vo.toml`; sửa tay lúc agent đang chạy thì guard đổ lỗi cho agent và hoàn tác cả lần chạy (22/12/2026). Một phần thiết lập (tên, màu vai trò, giới hạn) còn nằm cứng trong code. Spec: [specs/G16-cau-hinh-tren-giao-dien.md](specs/G16-cau-hinh-tren-giao-dien.md).
+
+**Nguyên tắc:** `vo.toml` vẫn là nơi lưu duy nhất; trang Cài đặt ghi qua `AppState::apply` (khoá ghi, guard biết file do CEO sửa, commit git), giữ ghi chú bằng `toml_edit`, kiểm tra trước khi ghi.
+
+**Còn lại:**
+- [ ] Đợt 1 · Trang `/settings`: tab Chung, Mô-đun, Lịch sử (khôi phục). Nhánh `g16-cau-hinh-ui`, chưa merge
+- [ ] Đợt 2 · Vai trò, phòng ban: form, sửa prompt, tên/màu/thứ tự thay `fmt.rs` và `ROLE_ORDER`. Bỏ dòng "Sửa prompt trực tiếp trên UI" ở mục 9 khi làm
+- [ ] Đợt 3 · Repo (nút Kiểm tra), `agents/kiem-tra.toml`, `company/*.md`, `knowledge/*.md`
+- [ ] Đợt 4 · Hằng số ra `[limits]`, `[workflow] planner`/`reviewer`
+
 ---
 
 ## 6. Thư viện Rust dự kiến
