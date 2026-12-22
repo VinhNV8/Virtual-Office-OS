@@ -138,7 +138,7 @@ impl Brain {
         }
     }
 
-    /// Tham số dòng lệnh (prompt đi qua stdin). Claude: DEC-0015. Codex: DEC-0038. Antigravity: DEC-0039.
+    /// Tham số dòng lệnh (prompt đi qua stdin). Claude: DEC-0015. Codex: DEC-0038. Antigravity: DEC-0042.
     pub fn args(self, inv: &Invocation) -> Vec<String> {
         let a = inv.agent;
         let model = (!a.model.is_empty() && !claude_model(&a.model)).then(|| a.model.clone());

@@ -605,7 +605,7 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
   - Sandbox trên Windows.
   - `--skip-git-repo-check` có cần không.
 
-**Kết quả 12.3 (22/12/2026), DEC-0039:**
+**Kết quả 12.3 (22/12/2026), DEC-0042 (trước ghi trùng số DEC-0039):**
 - `Brain::Antigravity` chạy `agy -p "(prompt qua stdin)" --input-format stream-json --output-format stream-json --mode accept-edits`, thêm `--model` nếu `model` không phải tên Claude.
 - Prompt như Codex (`CLAUDE.md` + hồ sơ + lệnh), gửi qua stdin thành 1 dòng `{"event":"user","message":{"content":…}}`.
 - `antigravity_output.rs` đọc stream-json (`init`, `step_update`, `result`):

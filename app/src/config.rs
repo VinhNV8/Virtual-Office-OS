@@ -36,7 +36,7 @@ pub struct Config {
     pub antigravity: AntigravityCfg,
 }
 
-/// `agy -p` (G12.3, DEC-0039).
+/// `agy -p` (G12.3, DEC-0042).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct AntigravityCfg {

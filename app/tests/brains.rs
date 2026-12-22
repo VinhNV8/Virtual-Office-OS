@@ -192,7 +192,7 @@ async fn antigravity_work_ok_moves_task_to_review_and_commits() {
     let denied = j["denied_tools"].as_array().unwrap();
     assert!(denied.iter().any(|d| d.as_str().unwrap().contains("command(date)")), "{j}");
 
-    // Tham số DEC-0039: prompt qua stdin dạng JSON, accept-edits, không truyền model của Claude, không bỏ qua quyền, không gắn phòng
+    // Tham số DEC-0042: prompt qua stdin dạng JSON, accept-edits, không truyền model của Claude, không bỏ qua quyền, không gắn phòng
     let init = first_line(&root, &run);
     let args: Vec<&str> = init["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
     for a in ["-p", "--input-format", "stream-json", "--output-format", "--mode", "accept-edits"] {
