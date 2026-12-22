@@ -633,6 +633,16 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 - **Test:** `tests/brains.rs` thêm 4 test (chuyển sang dự phòng; vai trò khác vẫn chạy; chỉ Claude thì dừng cả; luật chọn bộ não). fake-claude thêm kịch bản `ratelimit-claude`. `tests/dispatcher.rs`: test cũ giả lập hết giờ chờ ở cả 2 nơi.
 - **Chưa làm (để sau khi phần UI của session khác được commit, cùng file):** trang Nhân viên hiện bộ não và bộ não dự phòng của từng vai trò; hàng đợi trên web hiện "chờ hết giới hạn" cho từng việc (giờ chỉ ở dòng trạng thái Dispatcher).
 
+**Kết quả 12.5 (22/12/2026), DEC-0041:**
+- **Codex:** `[codex] room = true` (mặc định `false`) thì Runner gắn `vo mcp` bằng `-c mcp_servers.vo.command/args/required/enabled_tools` (`Brain::attach_mcp`), giá trị viết dạng TOML. Danh tính lần chạy nằm trong `args`, như Claude. `required=true`: server lỗi thì Codex dừng. Vai trò dùng Codex khi đó nhận lượt `/reply`; khi tắt thì hàng đợi chỉ cách bật.
+- `mcp.rs`: `room_read` và `room_post` có annotation (`readOnlyHint`, `destructiveHint=false`, `openWorldHint=false`) để client tự duyệt dễ hơn.
+- **Antigravity: chưa làm.** `agy` không có cờ MCP theo từng lần chạy, chỉ đọc file chung `office/.agents/mcp_config.json` hoặc `~/.gemini/config/mcp_config.json`, mà danh tính phải khác nhau mỗi lần chạy (chạy song song). Workspace chưa tin cậy thì MCP ở repo bị chặn, chưa rõ cách tin cậy khi headless. `mcp(*)` mặc định cần duyệt, nên bị bỏ qua khi headless. Làm lại khi agy có cờ cấu hình MCP theo lần chạy.
+- **Test:** `tests/room.rs` thêm 3 test (Codex trả lời lượt `/reply`; Codex hỏi trong phòng thì task chờ; không bật thì không gắn MCP). fake-claude ở chế độ Codex đọc `-c mcp_servers.vo.*` bằng TOML, chạy `vo mcp` thật và in `mcp_tool_call`. Unit test kiểm các giá trị `-c` là TOML hợp lệ (đường dẫn Windows).
+- **Cần thử với codex thật trước khi bật `room`:**
+  - Cờ `-c mcp_servers.vo.*` có được nhận không (`codex mcp list` không thấy vì chỉ có trong lần chạy).
+  - Lệnh MCP có bị tự huỷ trong `codex exec` không (báo lỗi đã biết), có cần `default_tools_approval_mode` không.
+  - Tên sự kiện `mcp_tool_call` và trường `server`/`tool`.
+
 ---
 
 ## 6. Thư viện Rust dự kiến

@@ -176,11 +176,8 @@ struct Mcp {
 impl Mcp {
     /// Đọc `--mcp-config`, chạy server `vo`, bắt tay như Claude Code 2.1.353 (mẫu `07-mcp-server-in.jsonl`).
     fn start(args: &[String]) -> Option<Mcp> {
-        let i = args.iter().position(|a| a == "--mcp-config")?;
-        let cfg: serde_json::Value = serde_json::from_str(&fs::read_to_string(args.get(i + 1)?).ok()?).ok()?;
-        let s = &cfg["mcpServers"]["vo"];
-        let sargs: Vec<String> = s["args"].as_array()?.iter().filter_map(|a| a.as_str().map(String::from)).collect();
-        let mut child = std::process::Command::new(s["command"].as_str()?)
+        let (command, sargs) = if codex() { Self::codex_server(args)? } else { Self::claude_server(args)? };
+        let mut child = std::process::Command::new(command)
             .args(&sargs)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -196,8 +193,32 @@ impl Mcp {
         let _ = writeln!(m.stdin, "{}", serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
         let tools = m.req("tools/list", serde_json::json!({}));
         let names: Vec<String> = tools["result"]["tools"].as_array()?.iter().filter_map(|t| t["name"].as_str().map(|n| format!("mcp__vo__{n}"))).collect();
-        emit(serde_json::json!({"type":"system","subtype":"mcp","tools":names}));
+        if !codex() {
+            emit(serde_json::json!({"type":"system","subtype":"mcp","tools":names}));
+        }
         Some(m)
+    }
+    /// Claude: file `--mcp-config`.
+    fn claude_server(args: &[String]) -> Option<(String, Vec<String>)> {
+        let i = args.iter().position(|a| a == "--mcp-config")?;
+        let cfg: serde_json::Value = serde_json::from_str(&fs::read_to_string(args.get(i + 1)?).ok()?).ok()?;
+        let s = &cfg["mcpServers"]["vo"];
+        Some((s["command"].as_str()?.to_string(), s["args"].as_array()?.iter().filter_map(|a| a.as_str().map(String::from)).collect()))
+    }
+    /// Codex (G12.5): các `-c mcp_servers.vo.<khoá>=<giá trị TOML>`, đọc bằng TOML như codex. Bắt buộc có `required=true`.
+    fn codex_server(args: &[String]) -> Option<(String, Vec<String>)> {
+        let doc: toml::Table = args
+            .windows(2)
+            .filter(|w| w[0] == "-c" && w[1].starts_with("mcp_servers."))
+            .map(|w| w[1].replacen('=', " = ", 1))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .parse()
+            .expect("-c mcp_servers.* phải là TOML hợp lệ");
+        let vo = doc.get("mcp_servers")?.get("vo")?;
+        assert_eq!(vo.get("required").and_then(|v| v.as_bool()), Some(true), "{vo:?}");
+        let sargs = vo.get("args")?.as_array()?.iter().filter_map(|a| a.as_str().map(String::from)).collect();
+        Some((vo.get("command")?.as_str()?.to_string(), sargs))
     }
     fn send(&mut self, msg: serde_json::Value) -> serde_json::Value {
         use std::io::BufRead;
@@ -225,11 +246,19 @@ impl Mcp {
     fn tool(&mut self, name: &str, input: serde_json::Value) -> (String, bool) {
         let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let tid = format!("toolu_mcp_{n}");
-        assistant(serde_json::json!([{"type":"tool_use","id":tid,"name":format!("mcp__vo__{name}"),"input":input}]), 20);
+        if codex() {
+            emit(serde_json::json!({"type":"item.started","item":{"id":tid,"type":"mcp_tool_call","server":"vo","tool":name,"arguments":input,"status":"in_progress"}}));
+        } else {
+            assistant(serde_json::json!([{"type":"tool_use","id":tid,"name":format!("mcp__vo__{name}"),"input":input}]), 20);
+        }
         let r = self.req("tools/call", serde_json::json!({"name":name,"arguments":input}));
         let text = r["result"]["content"][0]["text"].as_str().unwrap_or("").to_string();
         let err = r["result"]["isError"].as_bool().unwrap_or(false);
-        emit(serde_json::json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":tid,"content":text,"is_error":err}]}}));
+        if codex() {
+            emit(serde_json::json!({"type":"item.completed","item":{"id":tid,"type":"mcp_tool_call","server":"vo","tool":name,"status":if err { "failed" } else { "completed" },"result":{"content":[{"type":"text","text":text}]}}}));
+        } else {
+            emit(serde_json::json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":tid,"content":text,"is_error":err}]}}));
+        }
         (text, err)
     }
 }

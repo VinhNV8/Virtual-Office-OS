@@ -75,6 +75,8 @@ fn tool_defs(ident: &Ident) -> Vec<Value> {
     let kinds: Vec<&str> = room::KINDS.to_vec();
     let mut v = vec![json!({
         "name": READ,
+        // G12.5: chỉ đọc. Codex chỉ luôn đòi duyệt công cụ MCP có đánh dấu phá huỷ (`destructiveHint`)
+        "annotations": {"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false},
         "description": "Đọc phòng dự án (chỉ dự án của bạn). Không có `thread`: danh sách chủ đề (mặc định chỉ chủ đề đang mở). \
                         Có `thread`: toàn bộ chủ đề đó. Đọc ở đầu lần chạy để biết đồng nghiệp đã hỏi, đã chốt gì.",
         "inputSchema": {"type": "object", "properties": {
@@ -87,6 +89,7 @@ fn tool_defs(ident: &Ident) -> Vec<Value> {
     if ident.tools().contains(&POST) {
         v.push(json!({
             "name": POST,
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
             "description": "Gửi 1 tin vào phòng dự án. Bỏ trống `thread` để mở chủ đề mới (khi đó cần `title`). \
                             `to`: `pm`, `ceo`, `all`, hoặc mã task cùng dự án (gọi người làm task đó). \
                             `kind`: hoi (cần `seen` và `fallback`), tra_loi, de_xuat_task (gửi pm), quyet_dinh (chỉ PM), thong_bao. \

@@ -100,6 +100,7 @@ impl Limit {
 /// Bộ não sẽ chạy việc của vai trò `role` lúc `now` (G12.4): bộ não của vai trò, hoặc bộ não dự phòng nếu bộ não của vai trò
 /// đang bị giới hạn gói. `Err(lý do)` = cả 2 đều không dùng được, việc phải chờ.
 pub fn pick_brain(
+    cfg: &Config,
     limits: &std::collections::BTreeMap<crate::brain::Brain, Limit>,
     role: &crate::config::AgentCfg,
     cmd: runner::Cmd,
@@ -109,7 +110,7 @@ pub fn pick_brain(
     let Some(u) = busy(&role.brain) else { return Ok(role.brain) };
     let why = format!("{} hết lượt gói tới {}", role.brain.label(), u.format("%H:%M"));
     match role.fallback.filter(|f| *f != role.brain) {
-        Some(f) if cmd == runner::Cmd::Reply && !f.supports_room() => Err(format!("{why}, bộ não dự phòng {} chưa trả lời được trong phòng dự án", f.label())),
+        Some(f) if cmd == runner::Cmd::Reply && !f.supports_room(cfg) => Err(format!("{why}, bộ não dự phòng {} chưa trả lời được trong phòng dự án", f.label())),
         Some(f) => match busy(&f) {
             None => Ok(f),
             Some(u2) => Err(format!("{why}, bộ não dự phòng {} cũng hết lượt tới {}", f.label(), u2.format("%H:%M"))),
@@ -417,7 +418,7 @@ impl AppState {
                     rest.push_str(&format!(" Từ giờ chạy tối đa {} việc cùng lúc.", a.adapt.cap(max)));
                 }
                 let label = brain.label();
-                let usable = cfg.as_ref().is_some_and(|c| c.agents.values().filter(|r| r.enabled).any(|r| pick_brain(&a.limits, r, runner::Cmd::Work, now).is_ok()));
+                let usable = cfg.as_ref().is_some_and(|c| c.agents.values().filter(|r| r.enabled).any(|r| pick_brain(c, &a.limits, r, runner::Cmd::Work, now).is_ok()));
                 if usable {
                     a.last = format!("Bị giới hạn gói {label}: việc dùng {label} chờ {mins} phút (tới {}). Vai trò dùng bộ não khác, hoặc có bộ não dự phòng, vẫn chạy.{rest}", until.format("%H:%M"));
                 } else {
@@ -630,7 +631,7 @@ impl AppState {
                 continue;
             }
             // G12.4: bộ não của vai trò đang bị giới hạn gói thì chạy bằng bộ não dự phòng, không có thì để chờ
-            let brain = match cfg.agents.get(&it.agent).map(|r| (r.brain, pick_brain(&limits, r, it.cmd, now))) {
+            let brain = match cfg.agents.get(&it.agent).map(|r| (r.brain, pick_brain(cfg, &limits, r, it.cmd, now))) {
                 Some((own, Ok(b))) => (b != own).then_some(b),
                 Some((_, Err(why))) => {
                     waits.push(format!("{} ({why})", it.target));

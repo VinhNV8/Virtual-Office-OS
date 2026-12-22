@@ -502,8 +502,8 @@ pub fn check(o: &Office, cfg: &Config, target: &str, now: NaiveDateTime, busy: &
         bail!("Agent {agent} đang tắt trong vo.toml.");
     }
     // Bộ não chưa gắn được phòng dự án (G12.5): không nhận lượt `/reply`
-    if cmd == Cmd::Reply && !a.brain.supports_room() {
-        bail!("{agent} dùng {}, chưa trả lời được trong phòng dự án (G12.5). CEO trả lời thay, hoặc bấm Bỏ qua.", a.brain.label());
+    if cmd == Cmd::Reply && !a.brain.supports_room(cfg) {
+        bail!("{agent} dùng {}, chưa trả lời được trong phòng dự án ({}). CEO trả lời thay, hoặc bấm Bỏ qua.", a.brain.label(), a.brain.no_room_hint());
     }
     let d = if dept.is_empty() {
         None
@@ -647,8 +647,8 @@ pub fn prepare_as(root: &Path, opts: &Options, target: &str, now: NaiveDateTime,
     let Checked { cmd, target_path, agent, dept, doer, needs_plan_approval, dispatch, budget_left, write, task, reply_for } = checked;
     let role = &cfg.agents[&agent];
     let brain = brain.unwrap_or(role.brain);
-    if cmd == Cmd::Reply && !brain.supports_room() {
-        bail!("{target}: {} chưa trả lời được trong phòng dự án (G12.5).", brain.label());
+    if cmd == Cmd::Reply && !brain.supports_room(cfg) {
+        bail!("{target}: {} chưa trả lời được trong phòng dự án ({}).", brain.label(), brain.no_room_hint());
     }
     let mut own = role.clone();
     if brain != role.brain {
@@ -656,7 +656,7 @@ pub fn prepare_as(root: &Path, opts: &Options, target: &str, now: NaiveDateTime,
     }
     let a = &own;
     // Bộ não chưa gắn được phòng dự án (G12.5): chạy như phòng tắt (lượt `/reply` đã bị [`check`] chặn)
-    let room_on = cfg.room.enabled && brain.supports_room();
+    let room_on = cfg.room.enabled && brain.supports_room(cfg);
     let extra = match cmd {
         Cmd::Work => o.tasks.iter().find(|t| t.id == target).and_then(|t| {
             let parts: Vec<String> = [handoffs(&o, t), room_on.then(|| room_context(&o, t, true)).flatten(), crate::proposal::profile_part(&o, cfg, t)].into_iter().flatten().collect();
@@ -700,8 +700,9 @@ pub fn prepare_as(root: &Path, opts: &Options, target: &str, now: NaiveDateTime,
         let rel = mcp_rel(&run_id, now);
         let office = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let office = PathBuf::from(office.to_string_lossy().trim_start_matches(r"\\?\"));
-        write_atomic(&root.join(&rel), serde_json::to_string_pretty(&crate::mcp::config_json(&exe, &office, &ident))?.as_bytes())?;
-        brain.attach_mcp(&mut args, &root.join(&rel), &crate::mcp::allowed(&ident));
+        let server = crate::mcp::config_json(&exe, &office, &ident);
+        write_atomic(&root.join(&rel), serde_json::to_string_pretty(&server)?.as_bytes())?;
+        brain.attach_mcp(&mut args, &root.join(&rel), &server, &crate::mcp::allowed(&ident));
     }
 
     // Giao việc: ghi file TRƯỚC khi chụp trạng thái, nên không bị tính là thay đổi của agent

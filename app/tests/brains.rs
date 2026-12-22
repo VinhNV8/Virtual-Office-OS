@@ -319,16 +319,17 @@ fn pick_brain_rules() {
     use vo::runner::Cmd;
     use vo::web::{Limit, pick_brain};
     let now = vo::runner::now();
+    let cfg = vo::config::Config::parse(&fs::read_to_string(format!("{SAMPLE}/vo.toml")).unwrap()).unwrap();
     let base = "enabled = true\nweekly_tokens = 1\nallowed_tools = []\nwrite = []\n";
     let role = |extra: &str| -> vo::config::AgentCfg { toml::from_str(&format!("{base}{extra}")).unwrap() };
     let mut limits = std::collections::BTreeMap::new();
-    assert_eq!(pick_brain(&limits, &role("fallback = \"codex\"\n"), Cmd::Work, now), Ok(Brain::Claude));
+    assert_eq!(pick_brain(&cfg, &limits, &role("fallback = \"codex\"\n"), Cmd::Work, now), Ok(Brain::Claude));
     limits.insert(Brain::Claude, Limit { until: Some(now + chrono::Duration::minutes(30)), strikes: 1, limited_at: Some(now) });
-    assert_eq!(pick_brain(&limits, &role("fallback = \"codex\"\n"), Cmd::Work, now), Ok(Brain::Codex));
-    assert!(pick_brain(&limits, &role(""), Cmd::Work, now).is_err_and(|e| e.starts_with("Claude hết lượt gói tới ")));
+    assert_eq!(pick_brain(&cfg, &limits, &role("fallback = \"codex\"\n"), Cmd::Work, now), Ok(Brain::Codex));
+    assert!(pick_brain(&cfg, &limits, &role(""), Cmd::Work, now).is_err_and(|e| e.starts_with("Claude hết lượt gói tới ")));
     // Lượt trả lời trong phòng dự án: Codex chưa làm được
-    assert!(pick_brain(&limits, &role("fallback = \"codex\"\n"), Cmd::Reply, now).is_err_and(|e| e.contains("chưa trả lời được trong phòng dự án")));
+    assert!(pick_brain(&cfg, &limits, &role("fallback = \"codex\"\n"), Cmd::Reply, now).is_err_and(|e| e.contains("chưa trả lời được trong phòng dự án")));
     // Giới hạn đã hết giờ: dùng lại bộ não chính
     limits.insert(Brain::Claude, Limit { until: Some(now - chrono::Duration::minutes(1)), strikes: 1, limited_at: None });
-    assert_eq!(pick_brain(&limits, &role("fallback = \"codex\"\n"), Cmd::Work, now), Ok(Brain::Claude));
+    assert_eq!(pick_brain(&cfg, &limits, &role("fallback = \"codex\"\n"), Cmd::Work, now), Ok(Brain::Claude));
 }

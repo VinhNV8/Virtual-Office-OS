@@ -62,11 +62,13 @@ pub struct CodexCfg {
     pub timeout_minutes: u32,
     /// `--sandbox`: `workspace-write` (ghi được trong office/) hoặc `read-only`
     pub sandbox: String,
+    /// G12.5: gắn phòng dự án (MCP `vo mcp` qua `-c mcp_servers.vo.*`). Mặc định tắt: bật sau khi đã thử với codex thật
+    pub room: bool,
 }
 
 impl Default for CodexCfg {
     fn default() -> Self {
-        CodexCfg { bin: "codex".into(), timeout_minutes: 20, sandbox: "workspace-write".into() }
+        CodexCfg { bin: "codex".into(), timeout_minutes: 20, sandbox: "workspace-write".into(), room: false }
     }
 }
 

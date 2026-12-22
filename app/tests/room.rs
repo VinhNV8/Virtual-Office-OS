@@ -484,7 +484,78 @@ async fn reply_waits_when_answerer_uses_codex() {
     let th = threads(&root).into_iter().next().unwrap();
     let q = queue(&root);
     let it = q.iter().find(|i| i.target == th.id).expect("lượt trả lời vẫn trong hàng đợi");
-    assert!(it.wait.as_deref().is_some_and(|w| w.contains("pm dùng Codex, chưa trả lời được trong phòng dự án")), "{it:?}");
+    assert!(it.wait.as_deref().is_some_and(|w| w.contains("pm dùng Codex, chưa trả lời được trong phòng dự án") && w.contains("[codex] room = true")), "{it:?}");
+}
+
+/// G12.5: Codex có phòng dự án khi bật `[codex] room = true`
+fn codex_room(root: &Path, roles: &[&str]) {
+    let mut toml = read(root, "vo.toml");
+    for r in roles {
+        toml = toml.replace(&format!("[agents.{r}]\n"), &format!("[agents.{r}]\nbrain = \"codex\"\n"));
+    }
+    w(root, "vo.toml", &format!("{toml}\n[codex]\nroom = true\n"));
+    for a in [&["add", "vo.toml"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "codex room"]] {
+        assert!(Command::new("git").arg("-C").arg(root).args(a).status().unwrap().success());
+    }
+}
+
+fn codex_mcp_args(init: &Value) -> Vec<String> {
+    let a: Vec<&str> = init["args"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
+    a.windows(2).filter(|w| w[0] == "-c" && w[1].starts_with("mcp_servers.vo.")).map(|w| w[1].to_string()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_answers_reply_turn_when_room_enabled() {
+    let (_t, root) = setup("ask-pm", true);
+    run_once(&root, "T-0002").await;
+    assert_eq!(status(&root, "T-0002"), "waiting");
+    codex_room(&root, &["pm"]);
+    let th = threads(&root).into_iter().next().unwrap();
+    let q = queue(&root);
+    assert!(q.iter().find(|i| i.target == th.id).is_some_and(|i| i.ready()), "{q:?}");
+
+    let (run, init) = run_once(&root, &th.id).await;
+    assert_eq!(init["type"], "thread.started", "chạy qua Codex: {init}");
+    let mcp = codex_mcp_args(&init);
+    assert!(mcp.iter().any(|a| a == "mcp_servers.vo.required=true"), "{mcp:?}");
+    assert!(mcp.iter().any(|a| a.starts_with("mcp_servers.vo.args=") && a.contains(&th.id) && a.contains("\"reply\"")), "{mcp:?}");
+    assert!(mcp.iter().any(|a| a.starts_with("mcp_servers.vo.enabled_tools=") && a.contains("room_post") && !a.contains("mcp__")), "{mcp:?}");
+    assert!(arg_after(&init, "--mcp-config").is_none() && arg_after(&init, "--allowedTools").is_none());
+    let j = run_json(&root, &run);
+    assert_eq!((j["brain"].as_str(), j["command"].as_str(), j["reply_for"].as_str()), (Some("codex"), Some("reply"), Some("pm")), "{j}");
+    let msgs: Vec<Value> = read(&root, &room::run_journal(&run)).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(msgs.len(), 1, "{msgs:?}");
+    assert_eq!((msgs[0]["kind"].as_str(), msgs[0]["from"].as_str()), (Some("tra_loi"), Some("pm")));
+    assert_eq!(status(&root, "T-0002"), "todo", "{}", log_of(&root, "T-0002"));
+    assert!(threads(&root)[0].waiting_on.is_empty());
+    git_clean(&root);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_worker_posts_to_room_when_enabled() {
+    let (_t, root) = setup("ask-pm", true);
+    let owner = read(&root, &format!("{P2}/tasks/T-0002.md")).lines().find_map(|l| l.strip_prefix("owner: ")).unwrap().trim().to_string();
+    codex_room(&root, &[owner.as_str()]);
+    let (run, init) = run_once(&root, "T-0002").await;
+    assert_eq!(init["type"], "thread.started", "{init}");
+    assert!(codex_mcp_args(&init).iter().any(|a| a.starts_with("mcp_servers.vo.command=")), "{init}");
+    assert_eq!(status(&root, "T-0002"), "waiting", "{}", log_of(&root, "T-0002"));
+    assert_eq!(threads(&root)[0].waiting_on, vec!["pm".to_string()]);
+    let log = read(&root, &format!("runs/{}-{}/{run}.log", &run[4..8], &run[8..10]));
+    assert!(log.contains("room_post"), "Live thấy lệnh MCP của Codex: {log}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_without_room_flag_gets_no_mcp() {
+    let (_t, root) = setup("room", true);
+    let owner = read(&root, &format!("{P2}/tasks/T-0002.md")).lines().find_map(|l| l.strip_prefix("owner: ")).unwrap().trim().to_string();
+    let toml = read(&root, "vo.toml").replace(&format!("[agents.{owner}]\n"), &format!("[agents.{owner}]\nbrain = \"codex\"\n"));
+    w(&root, "vo.toml", &toml);
+    let (run, init) = run_once(&root, "T-0002").await;
+    assert_eq!(init["type"], "thread.started");
+    assert!(codex_mcp_args(&init).is_empty(), "{init}");
+    assert!(!root.join(vo::runner::mcp_rel(&run, now())).exists());
+    assert_eq!(read(&root, &room::run_journal(&run)), "");
 }
 
 #[tokio::test(flavor = "multi_thread")]

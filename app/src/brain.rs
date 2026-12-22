@@ -64,9 +64,22 @@ impl Brain {
         serde_json::from_value(serde_json::Value::String(s.into())).unwrap_or_default()
     }
 
-    /// Gắn được phòng dự án (MCP `vo mcp`). Codex, Antigravity: chưa thử MCP headless, để G12.5.
-    pub fn supports_room(self) -> bool {
-        self == Brain::Claude
+    /// Gắn được phòng dự án (MCP `vo mcp`). Codex: khi bật `[codex] room` (G12.5). Antigravity: chưa (agy không có cách
+    /// gắn MCP riêng cho từng lần chạy, chỉ có file cấu hình chung của workspace hoặc của máy: PLAN.md G12.5).
+    pub fn supports_room(self, cfg: &Config) -> bool {
+        match self {
+            Brain::Claude => true,
+            Brain::Codex => cfg.codex.room,
+            Brain::Antigravity => false,
+        }
+    }
+
+    /// Câu giải thích khi bộ não không nhận lượt `/reply` ([`Brain::supports_room`] = false).
+    pub fn no_room_hint(self) -> &'static str {
+        match self {
+            Brain::Codex => "bật `[codex] room = true` trong vo.toml sau khi đã thử với codex thật",
+            _ => "chưa hỗ trợ (G12.5)",
+        }
     }
 
     /// Biến môi trường ghi đè file chạy (test dùng bản giả).
@@ -179,9 +192,10 @@ impl Brain {
         }
     }
 
-    /// Gắn MCP server của lần chạy (`config`: file `.mcp.json`) và cho phép thêm các công cụ `tools` của nó. DEC-0033.
+    /// Gắn MCP server của lần chạy và cho phép thêm các công cụ `tools` của nó (tên đầy đủ `mcp__vo__…`). DEC-0033.
+    /// `config`: file `.mcp.json` đã ghi; `server`: nội dung của file đó ([`crate::mcp::config_json`]).
     /// Chỉ gọi khi [`Brain::supports_room`].
-    pub fn attach_mcp(self, args: &mut Vec<String>, config: &Path, tools: &[String]) {
+    pub fn attach_mcp(self, args: &mut Vec<String>, config: &Path, server: &serde_json::Value, tools: &[String]) {
         match self {
             Brain::Claude => {
                 if let Some(i) = args.iter().position(|x| x == "--allowedTools").map(|i| i + 1) {
@@ -191,7 +205,24 @@ impl Brain {
                 }
                 args.extend(["--mcp-config".to_string(), config.to_string_lossy().into_owned()]);
             }
-            Brain::Codex | Brain::Antigravity => {}
+            Brain::Codex => {
+                // G12.5, DEC-0041: ghi đè cấu hình cho riêng lần chạy (`-c key=value`, giá trị là TOML; chuỗi JSON cũng là
+                // chuỗi TOML hợp lệ). `required`: vo mcp không khởi động được thì codex dừng ngay, không làm thiếu phòng
+                let s = &server["mcpServers"]["vo"];
+                let q = |v: &serde_json::Value| serde_json::to_string(v).unwrap_or_default();
+                let names: Vec<serde_json::Value> = tools.iter().map(|t| t.strip_prefix(crate::mcp::TOOL_PREFIX).unwrap_or(t).into()).collect();
+                let stdin = args.pop(); // `-` (prompt từ stdin) phải ở cuối
+                for kv in [
+                    format!("mcp_servers.vo.command={}", q(&s["command"])),
+                    format!("mcp_servers.vo.args={}", q(&s["args"])),
+                    "mcp_servers.vo.required=true".to_string(),
+                    format!("mcp_servers.vo.enabled_tools={}", q(&serde_json::Value::Array(names))),
+                ] {
+                    args.extend(["-c".to_string(), kv]);
+                }
+                args.extend(stdin);
+            }
+            Brain::Antigravity => {}
         }
     }
 
@@ -302,6 +333,23 @@ mod tests {
     }
 
     #[test]
+    fn codex_attach_mcp_overrides_are_toml() {
+        let mut v: Vec<String> = ["exec", "--json", "-"].iter().map(|s| s.to_string()).collect();
+        let server = serde_json::json!({"mcpServers": {"vo": {"command": r"C:\Program Files\vo\vo.exe", "args": ["--office", r"D:\office có dấu", "mcp", "--run", "RUN-1"]}}});
+        Brain::Codex.attach_mcp(&mut v, Path::new("m.json"), &server, &["mcp__vo__room_read".into(), "mcp__vo__room_post".into()]);
+        assert_eq!(v.last().unwrap(), "-", "prompt từ stdin vẫn ở cuối: {v:?}");
+        let kv: Vec<&str> = v.windows(2).filter(|w| w[0] == "-c").map(|w| w[1].as_str()).collect();
+        assert_eq!(kv.len(), 4, "{v:?}");
+        // Mỗi giá trị đọc được bằng TOML như codex đọc
+        let doc: toml::Table = kv.iter().map(|s| s.replacen('=', " = ", 1)).collect::<Vec<_>>().join("\n").parse().expect("TOML hợp lệ");
+        let vo = &doc["mcp_servers"]["vo"];
+        assert_eq!(vo["command"].as_str(), Some(r"C:\Program Files\vo\vo.exe"));
+        assert_eq!(vo["args"].as_array().unwrap()[1].as_str(), Some(r"D:\office có dấu"));
+        assert_eq!(vo["required"].as_bool(), Some(true));
+        assert_eq!(vo["enabled_tools"].as_array().unwrap().iter().map(|t| t.as_str().unwrap()).collect::<Vec<_>>(), ["room_read", "room_post"]);
+    }
+
+    #[test]
     fn codex_prompt_carries_rules_and_profile() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("CLAUDE.md"), "\u{feff}# Luật\nĐánh mã T-xxxx.\n").unwrap();
@@ -333,7 +381,7 @@ mod tests {
     #[test]
     fn attach_mcp_extends_allowed_tools() {
         let mut a: Vec<String> = ["-p", "--allowedTools", "Read,Write", "--model", "x"].iter().map(|s| s.to_string()).collect();
-        Brain::Claude.attach_mcp(&mut a, Path::new("m.json"), &["mcp__vo__room_read".into()]);
+        Brain::Claude.attach_mcp(&mut a, Path::new("m.json"), &serde_json::Value::Null, &["mcp__vo__room_read".into()]);
         assert_eq!(a[2], "Read,Write,mcp__vo__room_read");
         assert_eq!(&a[a.len() - 2..], ["--mcp-config", "m.json"]);
     }
