@@ -160,11 +160,13 @@ impl Default for BackupCfg {
 pub struct GitCfg {
     pub name: String,
     pub email: String,
+    /// G11 1.2: đường dẫn `git` (vd `C:\Program Files\Git\cmd\git.exe`). Rỗng = tự tìm: PATH rồi nơi cài Git chuẩn trên Windows
+    pub bin: String,
 }
 
 impl Default for GitCfg {
     fn default() -> Self {
-        GitCfg { name: "CEO".into(), email: "ceo@virtual-office.local".into() }
+        GitCfg { name: "CEO".into(), email: "ceo@virtual-office.local".into(), bin: String::new() }
     }
 }
 

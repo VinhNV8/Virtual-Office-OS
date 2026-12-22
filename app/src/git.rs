@@ -1,17 +1,56 @@
 //! Commit thay đổi của CEO vào git của `office/` (mỗi thao tác 1 commit `ceo: ...`).
 
 use anyhow::{Context, Result, bail};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn git(root: &Path) -> Command {
-    let mut c = Command::new("git");
+/// Nơi cài Git chuẩn trên Windows, thử sau `PATH` (G11 1.2).
+fn standard_paths() -> Vec<PathBuf> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    let mut v = vec![PathBuf::from(r"C:\Program Files\Git\cmd\git.exe"), PathBuf::from(r"C:\Program Files (x86)\Git\cmd\git.exe")];
+    if let Some(l) = std::env::var_os("LOCALAPPDATA") {
+        v.push(PathBuf::from(l).join("Programs").join("Git").join("cmd").join("git.exe"));
+    }
+    v
+}
+
+/// Tìm `git` (G11 1.2): `configured` (`[git] bin` trong vo.toml) khác rỗng thì chỉ dùng nó;
+/// rỗng thì thử `PATH`, rồi các nơi cài Git chuẩn trên Windows. `None` = không tìm thấy.
+pub fn find_bin(configured: &str) -> Option<PathBuf> {
+    let c = configured.trim();
+    if !c.is_empty() {
+        return crate::runner::find_bin(c);
+    }
+    crate::runner::find_bin("git").or_else(|| standard_paths().into_iter().find(|p| p.is_file()))
+}
+
+/// `[git] bin` trong `office/vo.toml` (chỉ đọc mục `[git]`: vo.toml lỗi chỗ khác vẫn dùng được).
+pub fn configured(root: &Path) -> String {
+    #[derive(serde::Deserialize, Default)]
+    struct Part {
+        #[serde(default)]
+        git: crate::config::GitCfg,
+    }
+    std::fs::read_to_string(root.join("vo.toml")).ok().and_then(|t| toml::from_str::<Part>(&t).ok()).unwrap_or_default().git.bin
+}
+
+/// Lệnh `git -C <root>`, dùng `git` tìm được bằng `find_bin`. Không tìm thấy thì để `git` trần (lỗi báo khi chạy).
+pub fn command(root: &Path) -> Command {
+    let mut c = Command::new(find_bin(&configured(root)).unwrap_or_else(|| PathBuf::from("git")));
     c.arg("-C").arg(root);
     c
 }
 
+fn git(root: &Path) -> Command {
+    command(root)
+}
+
 fn run(mut c: Command) -> Result<String> {
-    let out = c.output().context("không chạy được `git` (đã cài git chưa?)")?;
+    let out = c.output().context(
+        "không chạy được `git`: chưa cài Git, hoặc không thấy trong PATH lẫn C:\\Program Files\\Git. Cài Git, hoặc đặt `[git] bin = \"…\\git.exe\"` trong vo.toml",
+    )?;
     if !out.status.success() {
         bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
     }
@@ -87,4 +126,25 @@ pub fn staged(root: &Path) -> Result<Vec<String>> {
     let mut c = git(root);
     c.args(["-c", "core.quotepath=false", "diff", "--cached", "--name-only"]);
     Ok(run(c)?.lines().map(String::from).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_bin_config_and_fallback() {
+        let d = tempfile::tempdir().unwrap();
+        let fake = d.path().join("git-rieng.exe");
+        std::fs::write(&fake, "").unwrap();
+        assert_eq!(find_bin(&fake.to_string_lossy()), Some(fake.clone()), "[git] bin có thì dùng đúng nó");
+        assert_eq!(find_bin(&d.path().join("khong-co.exe").to_string_lossy()), None, "[git] bin sai thì báo không thấy, không tự đoán");
+        if standard_paths().iter().any(|p| p.is_file()) {
+            assert!(find_bin("").is_some(), "Git cài ở nơi chuẩn thì tìm được dù không có trong PATH");
+        }
+        // Chỉ đọc mục [git]: vo.toml thiếu mục khác vẫn lấy được `bin`
+        std::fs::write(d.path().join("vo.toml"), "[git]\nbin = 'D:/git/git.exe'\n[office]\nname = 1\n").unwrap();
+        assert_eq!(configured(d.path()), "D:/git/git.exe");
+        assert_eq!(configured(&d.path().join("khong-co")), "", "không có vo.toml = tự tìm");
+    }
 }

@@ -275,6 +275,20 @@ fn backup_keeps_newest_and_needs_commits() {
     assert!(e.to_string().contains("chưa có commit"), "{e}");
 }
 
+#[test]
+fn backup_works_without_git_on_path() {
+    // G11 1.2: PATH không có git. `[git] bin` chỉ đường thì `vo backup` vẫn chạy
+    let (tmp, root, _s) = setup(&[]);
+    let real = vo::git::find_bin("").expect("máy test cần có git");
+    let toml = format!("{}\n[git]\nbin = '{}'\n", read(&root, "vo.toml"), real.display());
+    w(&root, "vo.toml", &toml);
+    git(&root, &["commit", "-q", "-am", "git bin"]);
+    let sys = std::env::var("SystemRoot").map(|r| format!(r"{r}\System32")).unwrap_or_else(|_| "/usr/bin/nonexistent".into());
+    let o = Command::new(env!("CARGO_BIN_EXE_vo")).arg("--office").arg(&root).arg("backup").env("PATH", &sys).output().unwrap();
+    assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert_eq!(fs::read_dir(tmp.path().join("backups")).unwrap().count(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn new_department_needs_only_files() {
     // G7.5: thêm vai trò Finance = thêm agents/roles/finance.md + [agents.finance] trong vo.toml. Không sửa code.

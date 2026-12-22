@@ -54,6 +54,7 @@ Kết quả khác cần lưu ý:
   - Thêm hàm `git::find_bin()` (tương tự `runner::find_bin`): thử `git` trong `PATH`, sau đó kiểm tra các đường dẫn chuẩn trên Windows (`C:\Program Files\Git\cmd\git.exe`, `C:\Program Files (x86)\Git\cmd\git.exe`, `%LOCALAPPDATA%\Programs\Git\cmd\git.exe`).
   - Cho phép ghi đè qua `[git] bin = "..."` trong `vo.toml`.
 - **Xong khi:** commit và backup chạy được cả khi `git` không nằm trong `PATH`.
+- **Kết quả (22/12/2026):** đạt. `git::find_bin(configured)`: `[git] bin` khác rỗng thì chỉ dùng đường dẫn đó (sai thì báo không thấy, không tự đoán); rỗng thì thử `PATH` rồi 3 nơi cài chuẩn ở trên. Mọi lệnh git của app đi qua `git::command(root)` (đọc riêng mục `[git]` trong `vo.toml`, nên vo.toml lỗi chỗ khác vẫn commit được); `backup.rs` và `web/mod.rs` vốn chỉ gọi qua `git.rs`. Không tìm thấy git thì lỗi ghi rõ cách sửa. Test: `git::tests::find_bin_config_and_fallback`, `tests/operations.rs` `backup_works_without_git_on_path` (chạy `vo backup` với `PATH` chỉ có `System32`).
 
 ### 1.3 Chống đụng tên file tạm trong `write_atomic()`
 - **Vấn đề:** `app/src/store.rs` tạo file tạm dạng `.{name}.tmp-{pid}`, không có bộ đếm/nonce. Nếu 2 luồng trong cùng tiến trình ghi cùng file thì có nguy cơ ghi đè nhau.
@@ -284,7 +285,7 @@ events = ["blocked", "approval", "room_ceo", "rate_limited"]
 
 ### Đợt 1 · Ổn định & chẩn đoán
 - [ ] 1.1 File lock chống mở 2 `vo serve` (`.vo/server.lock`)
-- [ ] 1.2 Fallback đường dẫn `git`
+- [x] 1.2 Fallback đường dẫn `git`: xong 22/12/2026, `git::find_bin()` + `[git] bin`
 - [ ] 1.3 Atomic counter cho tên file tạm `write_atomic()`
 - [ ] 1.4 Củng cố `same_origin()` / CSRF token
 - [x] 1.5 Auto-retry backoff cho lỗi mạng tạm thời (`ENOTFOUND`, 5xx…): xong 22/12/2026, test `transient_*`
