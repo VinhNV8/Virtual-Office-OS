@@ -112,6 +112,10 @@ pub struct Task {
     pub owner: String,
     /// Phòng ban được phục vụ (bối cảnh). Rỗng = không nạp bối cảnh phòng ban.
     pub dept: String,
+    /// B6: repo code thật (`[repos.<repo>]` trong vo.toml). Rỗng = task chỉ làm trong office/.
+    pub repo: String,
+    /// B6: link PR draft Rust ghi sau khi CEO bấm Tạo PR draft. Rỗng = chưa tạo.
+    pub pr: String,
     pub status: TaskStatus,
     pub priority: Priority,
     pub depends_on: Vec<String>,
@@ -202,8 +206,25 @@ pub struct Run {
     /// G12: bộ não của lần chạy (`claude`). Rỗng = bản ghi trước G12 (Claude)
     #[serde(default)]
     pub brain: String,
+    /// B6: lệnh test Rust chạy sau lần `/work` của task có `repo`. Không có = không chạy test
+    #[serde(default)]
+    pub test: Option<TestRecord>,
     #[serde(skip)]
     pub path: String,
+}
+
+/// B6: kết quả lệnh test của 1 lần chạy (trường `test` của RUN json).
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct TestRecord {
+    pub cmd: String,
+    pub passed: bool,
+    #[serde(default)]
+    pub code: Option<i32>,
+    #[serde(default)]
+    pub duration_ms: u64,
+    /// File kết quả đầy đủ, tương đối từ office/ (log thô, không commit)
+    #[serde(default)]
+    pub log: String,
 }
 
 /// Dòng Log: `- 2026-12-03 10:30 [engineering] Nội dung`.

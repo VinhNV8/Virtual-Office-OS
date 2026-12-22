@@ -37,6 +37,34 @@ pub struct Config {
     /// Bộ não Antigravity (G12.3): `[antigravity]`. Thiếu = mặc định, chỉ dùng khi có vai trò `brain = "antigravity"`.
     #[serde(default)]
     pub antigravity: AntigravityCfg,
+    /// Repo code thật (B6): `[repos.<tên>]`. Task ghi `repo: <tên>` thì coder làm trong 1 git worktree riêng của repo đó.
+    #[serde(default)]
+    pub repos: BTreeMap<String, RepoCfg>,
+}
+
+/// 1 repo code thật (B6, G11 mục 3.5). Mỗi task `repo: <tên>` có 1 `git worktree` riêng ở `office/.vo/worktrees/<mã task>`,
+/// trên nhánh `vo/<mã task>` tách từ `base`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct RepoCfg {
+    /// Thư mục repo (đã `git init`), tính từ office/ hoặc tuyệt đối
+    pub path: String,
+    /// Nhánh gốc: worktree tách từ đây, PR draft nhắm vào đây
+    pub base: String,
+    /// Lệnh test chạy trong worktree sau khi coder chuyển task sang review (qua `cmd /C` trên Windows, `sh -c` nơi khác).
+    /// Đỏ (mã thoát khác 0) thì trả lại coder ngay, không tốn lượt Reviewer. Rỗng = không chạy test
+    pub test: String,
+    pub test_timeout_minutes: u32,
+    /// Công cụ thêm cho người làm task của repo này, vd `["Bash(cargo build:*)", "Bash(cargo test:*)"]`
+    pub allowed_tools: Vec<String>,
+    /// Remote để đẩy nhánh khi CEO bấm Tạo PR draft
+    pub remote: String,
+}
+
+impl Default for RepoCfg {
+    fn default() -> Self {
+        RepoCfg { path: String::new(), base: "main".into(), test: String::new(), test_timeout_minutes: 15, allowed_tools: vec![], remote: "origin".into() }
+    }
 }
 
 /// `agy -p` (G12.3, DEC-0042).

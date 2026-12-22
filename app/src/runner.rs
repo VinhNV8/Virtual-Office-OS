@@ -17,6 +17,7 @@ use crate::live::LiveEvent;
 use crate::model::{Level, RunExit, TaskStatus};
 use crate::store::{Office, dept_file, role_file, write_atomic};
 use crate::rules;
+pub use crate::repo::TEST_RED_LOG;
 use anyhow::{Context, Result, bail};
 use chrono::{Datelike, Duration as CDuration, Local, NaiveDateTime};
 use std::collections::BTreeSet;
@@ -95,6 +96,25 @@ pub struct Spec {
     pub count_cache_reads: bool,
     /// G11 1.6: model truyền cho CLI theo vo.toml (rỗng = model mặc định của CLI). RUN json ghi model stream báo, không có thì ghi giá trị này
     pub model: String,
+    /// B6: thư mục chạy CLI (worktree của task có `repo`). `None` = office/
+    pub cwd: Option<PathBuf>,
+    /// B6: task có `repo` (lần `/work` hoặc `/review`)
+    pub repo: Option<RepoRun>,
+}
+
+/// B6: repo code thật của 1 lần chạy.
+#[derive(Debug, Clone)]
+pub struct RepoRun {
+    /// Khoá `[repos.<name>]`
+    pub name: String,
+    pub cfg: crate::config::RepoCfg,
+    /// Worktree (tuyệt đối) và tương đối từ office/ (`.vo/worktrees/<mã task>`)
+    pub worktree: PathBuf,
+    pub worktree_rel: String,
+    pub branch: String,
+    /// Người ký commit khi repo chưa đặt `user.name`/`user.email` (`[git]` của office/)
+    pub git_name: String,
+    pub git_email: String,
 }
 
 impl Spec {
@@ -109,6 +129,10 @@ impl Spec {
     }
     pub fn stderr_rel(&self) -> String {
         format!("{}/{}.stderr", self.dir(), self.run_id)
+    }
+    /// B6: kết quả đầy đủ của lệnh test (log thô, không commit).
+    pub fn test_rel(&self) -> String {
+        format!("{}/{}.test.log", self.dir(), self.run_id)
     }
     /// Hồ sơ nhân viên (vai trò + phòng ban) đã nạp qua `--append-system-prompt-file`.
     pub fn profile_rel(&self) -> String {
@@ -503,6 +527,15 @@ pub fn check(o: &Office, cfg: &Config, target: &str, now: NaiveDateTime, busy: &
     if !a.enabled {
         bail!("Agent {agent} đang tắt trong vo.toml.");
     }
+    // B6: task sửa repo code thật. Repo phải có trong vo.toml; lần `/work` đầu cần repo dùng được để tạo worktree
+    if matches!(cmd, Cmd::Work | Cmd::Review)
+        && let Some(t) = o.tasks.iter().find(|t| t.id == target)
+        && let Some(rc) = crate::repo::of_task(cfg, t)?
+        && cmd == Cmd::Work
+        && !o.root.join(crate::repo::worktree_rel(&t.id)).join(".git").exists()
+    {
+        crate::repo::check_repo(&o.root, &t.repo, rc)?;
+    }
     // Bộ não chưa gắn được phòng dự án (G12.5): không nhận lượt `/reply`
     if cmd == Cmd::Reply && !a.brain.supports_room(cfg) {
         bail!("{agent} dùng {}, chưa trả lời được trong phòng dự án ({}). CEO trả lời thay, hoặc bấm Bỏ qua.", a.brain.label(), a.brain.no_room_hint());
@@ -656,6 +689,23 @@ pub fn prepare_as(root: &Path, opts: &Options, target: &str, now: NaiveDateTime,
     if brain != role.brain {
         own.model.clear();
     }
+    // B6: task có `repo`. `/work`: tạo (hoặc dùng lại) worktree, chạy trong đó, thêm công cụ của repo. `/review`: chỉ đọc
+    let repo_task = o.tasks.iter().find(|t| t.id == target && !t.repo.is_empty() && matches!(cmd, Cmd::Work | Cmd::Review));
+    let repo_run = match repo_task {
+        Some(t) => {
+            if brain != Brain::Claude {
+                bail!("{target} sửa repo `{}`: B6 mới chạy được với Claude ({} chưa hỗ trợ chạy trong worktree).", t.repo, brain.label());
+            }
+            let rc = crate::repo::of_task(cfg, t)?.unwrap().clone();
+            let rel = crate::repo::worktree_rel(&t.id);
+            let worktree = if cmd == Cmd::Work { crate::repo::ensure_worktree(root, &t.repo, &rc, &t.id)? } else { root.join(&rel) };
+            if cmd == Cmd::Work {
+                own.allowed_tools.extend(rc.allowed_tools.iter().filter(|x| !role.allowed_tools.contains(x)).cloned());
+            }
+            Some(RepoRun { name: t.repo.clone(), cfg: rc, worktree, worktree_rel: rel, branch: crate::repo::branch(&t.id), git_name: cfg.git.name.clone(), git_email: cfg.git.email.clone() })
+        }
+        None => None,
+    };
     let a = &own;
     let model = brain.cli_model(a).unwrap_or_default();
     // Bộ não chưa gắn được phòng dự án (G12.5): chạy như phòng tắt (lượt `/reply` đã bị [`check`] chặn)
@@ -668,6 +718,26 @@ pub fn prepare_as(root: &Path, opts: &Options, target: &str, now: NaiveDateTime,
         Cmd::Review => o.tasks.iter().find(|t| t.id == target).and_then(|t| room_on.then(|| room_context(&o, t, false)).flatten()),
         Cmd::Reply => Some(reply_context(&o, target, &reply_for)),
         Cmd::Plan => None,
+    };
+    // B6: phần repo code thật (worktree, lệnh được phép, test đỏ lần trước / diff cho Reviewer)
+    let extra = match (repo_task, &repo_run) {
+        (Some(t), Some(r)) => {
+            let last = last_test(&o, &t.id);
+            let part = if cmd == Cmd::Work {
+                let red = last.filter(|(_, x)| !x.passed).map(|(run, x)| {
+                    let out = fs::read_to_string(root.join(&x.log)).unwrap_or_default();
+                    (run, x.cmd.clone(), crate::repo::tail(&out, crate::repo::TEST_TAIL_LINES, crate::repo::TEST_TAIL_CHARS))
+                });
+                crate::repo::work_context(root, &r.name, &r.cfg, t, &r.worktree, red)
+            } else {
+                crate::repo::review_context(root, &r.name, &r.cfg, t, &r.worktree, last.map(|(run, x)| (run, x.passed, x.cmd)))
+            };
+            Some(match extra {
+                Some(e) => format!("{part}\n\n---\n\n{e}"),
+                None => part,
+            })
+        }
+        _ => extra,
     };
     let profile_text = profile(root, &agent, &dept, doer.as_deref().filter(|_| cmd == Cmd::Review), extra.as_deref())?;
 
@@ -688,6 +758,14 @@ pub fn prepare_as(root: &Path, opts: &Options, target: &str, now: NaiveDateTime,
     let profile_rel = format!("runs/{}/{run_id}.profile.md", now.format("%Y-%m"));
     let mut args = brain.args(&crate::brain::Invocation { cfg, agent: a, profile: &root.join(&profile_rel) });
     let prompt = brain.full_prompt(root, prompt(root, cmd, target, &run_id)?, &profile_text);
+    // B6: `/work` chạy trong worktree, office/ thêm bằng `--add-dir`; `/review` chạy trong office/, đọc được worktree
+    let cwd = repo_run.as_ref().filter(|_| cmd == Cmd::Work).map(|r| r.worktree.clone());
+    if let Some(r) = &repo_run {
+        let extra_dir = if cmd == Cmd::Work { Some(crate::repo::plain(root)) } else { r.worktree.join(".git").exists().then(|| crate::repo::plain(&r.worktree)) };
+        if let Some(d) = extra_dir {
+            args.extend(["--add-dir".to_string(), d.to_string_lossy().into_owned()]);
+        }
+    }
     fs::create_dir_all(&dir)?;
     write_atomic(&root.join(&profile_rel), profile_text.as_bytes())?;
     // Phòng dự án (G9.2): gắn MCP server `vo mcp` của riêng lần chạy này, cho phép thêm đúng các công cụ của nó (DEC-0033)
@@ -746,6 +824,8 @@ pub fn prepare_as(root: &Path, opts: &Options, target: &str, now: NaiveDateTime,
         budget_left,
         count_cache_reads: cfg.budget.count_cache_reads,
         model,
+        cwd,
+        repo: repo_run,
     })
 }
 
@@ -765,6 +845,10 @@ pub struct Exec {
     pub spawn_error: Option<String>,
     /// Bị dừng vì vượt ngân sách: (token đã dùng, giới hạn)
     pub over_budget: Option<(u64, u64)>,
+    /// B6: commit trong worktree sau lần `/work` (Ok(mã) / Ok(None) = không có gì / Err(lý do))
+    pub repo_commit: Option<std::result::Result<Option<String>, String>>,
+    /// B6: kết quả lệnh test (chỉ khi agent kết thúc ổn và task đã sang `review`)
+    pub test: Option<crate::repo::TestRun>,
 }
 
 #[cfg(windows)]
@@ -796,7 +880,7 @@ pub async fn execute(root: &Path, spec: &Spec, events: &Events, mut stop: tokio:
     let mut log = fs::File::create(&log_path).ok();
 
     let mut c = tokio::process::Command::new(&spec.bin);
-    c.args(&spec.args).current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    c.args(&spec.args).current_dir(spec.cwd.as_deref().unwrap_or(root)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(windows)]
     c.creation_flags(CREATE_NO_WINDOW);
     let mut child = match c.spawn() {
@@ -878,6 +962,26 @@ pub async fn execute(root: &Path, spec: &Spec, events: &Events, mut stop: tokio:
     };
     if let Some(t) = err_task {
         ex.stderr = tokio::time::timeout(Duration::from_secs(5), t).await.ok().and_then(|r| r.ok()).unwrap_or_default();
+    }
+    // B6: commit thay đổi trong worktree, rồi chạy test nếu task đã sang `review`. Làm ở đây (chưa giữ khoá ghi của office/)
+    // vì test có thể chạy lâu. `finalize` chỉ áp kết quả
+    if let Some(r) = spec.repo.as_ref().filter(|_| spec.cmd == Cmd::Work && ex.stopped.is_none() && ex.spawn_error.is_none()) {
+        let (r2, root2, msg) = (r.clone(), root.to_path_buf(), format!("{} {}: {}\n\nLần chạy {} của Virtual Office OS.", spec.target, spec.agent, {
+            let s = spec.brain.parse_stream(&ex.stream).summary;
+            one_line(s.lines().next().unwrap_or("")).chars().take(72).collect::<String>()
+        }, spec.run_id));
+        let commit = tokio::task::spawn_blocking(move || crate::repo::commit_all(&root2, &r2.worktree, &msg, &r2.git_name, &r2.git_email).map_err(|e| format!("{e:#}"))).await.unwrap_or_else(|e| Err(e.to_string()));
+        ex.repo_commit = Some(commit);
+        let ok = spec.brain.has_result(&ex.stream) && spec.brain.parse_stream(&ex.stream).exit == RunExit::Ok;
+        let review = fs::read(root.join(&spec.target_path)).ok().and_then(|b| field(&b, "status")).is_some_and(|s| s == "review");
+        if ok && review && !r.cfg.test.trim().is_empty() {
+            push(vec![LiveEvent { t: secs(), kind: "info", text: format!("Chạy test: {}", r.cfg.test.trim()) }]);
+            let (wt, cmd, to) = (r.worktree.clone(), r.cfg.test.trim().to_string(), Duration::from_secs(r.cfg.test_timeout_minutes.max(1) as u64 * 60));
+            if let Ok(tr) = tokio::task::spawn_blocking(move || crate::repo::run_test(&wt, &cmd, to)).await {
+                push(vec![LiveEvent { t: secs(), kind: if tr.passed { "info" } else { "error" }, text: format!("Test {} ({})", if tr.passed { "xanh" } else { "đỏ" }, tr.why()) }]);
+                ex.test = Some(tr);
+            }
+        }
     }
     ex.duration_ms = t0.elapsed().as_millis() as u64;
     ex
@@ -1277,6 +1381,70 @@ pub fn fix_log_times(root: &Path, before: &Snapshot, changes: &[Changed], starte
     Ok(fixed)
 }
 
+/// B6: lần test gần nhất của task: (mã lần chạy, kết quả).
+pub fn last_test(o: &Office, task: &str) -> Option<(String, crate::model::TestRecord)> {
+    o.runs
+        .iter()
+        .filter(|r| r.task == task)
+        .filter_map(|r| r.test.clone().map(|x| (r.started.as_str(), r.id.as_str(), x)))
+        .max_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)))
+        .map(|(_, id, x)| (id.to_string(), x))
+}
+
+/// B6, sau 1 lần `/work` hợp lệ của task có `repo`: áp kết quả commit và test mà [`execute`] đã làm (ngoài khoá ghi).
+/// Test xanh: giữ `review` cho Reviewer. Đỏ: trả lại người làm ngay (`todo`, `attempts` + 1; tới `max_attempts` thì
+/// `blocked`), không tốn lượt Reviewer. Agent kết thúc không ổn hoặc task không ở `review` thì test không chạy.
+/// Trả (mã commit, (câu báo kết quả, bản ghi test) nếu đã chạy test).
+type AfterWork = (Option<String>, Option<(String, crate::model::TestRecord)>);
+fn repo_after_work(root: &Path, spec: &Spec, r: &RepoRun, ex: &Exec, exit: RunExit, now: NaiveDateTime, files: &mut Vec<String>) -> Result<AfterWork> {
+    let cfg = Office::load(root).config;
+    let commit = match &ex.repo_commit {
+        Some(Ok(h)) => h.clone(),
+        Some(Err(e)) => {
+            set_status(root, &spec.target_path, &[], &format!("- {} [dispatcher] Chưa commit được worktree {}: {} ({})", ts(now), r.worktree_rel, one_line(e), spec.run_id))?;
+            None
+        }
+        None => None,
+    };
+    let cur = fs::read(root.join(&spec.target_path)).ok().and_then(|b| field(&b, "status")).unwrap_or_default();
+    let Some(tr) = ex.test.as_ref().filter(|_| cur == "review" && exit == RunExit::Ok) else {
+        return Ok((commit, None));
+    };
+    let log_rel = spec.test_rel();
+    write_atomic(&root.join(&log_rel), format!("$ {}\n# cwd: {}\n# {} · {} ms\n\n{}", tr.cmd, r.worktree_rel, tr.why(), tr.duration_ms, tr.output).as_bytes())?;
+    files.push(log_rel.clone());
+    let rec = crate::model::TestRecord { cmd: tr.cmd.clone(), passed: tr.passed, code: tr.code, duration_ms: tr.duration_ms, log: log_rel.clone() };
+    let secs = tr.duration_ms.div_ceil(1000);
+    let log = |m: &str| format!("- {} [dispatcher] {} ({})", ts(now), one_line(m), spec.run_id);
+    if tr.passed {
+        set_status(root, &spec.target_path, &[], &log(&format!("Test xanh (`{}`, {secs} giây): chờ Reviewer", tr.cmd)))?;
+        return Ok((commit, Some((format!("Xong. Test xanh (`{}`, {secs} giây). {} chờ Reviewer.", tr.cmd, spec.target), rec))));
+    }
+    let attempts = fs::read(root.join(&spec.target_path)).ok().and_then(|b| field(&b, "attempts")).and_then(|x| x.parse::<u32>().ok()).unwrap_or(0) + 1;
+    let max = cfg.as_ref().map(|c| c.dispatcher.max_attempts).unwrap_or(2);
+    let last = one_line(&crate::repo::tail(&tr.output, 3, 200));
+    let what = format!("{TEST_RED_LOG} (`{}`, {})", tr.cmd, tr.why());
+    let note = if attempts >= max {
+        let reason = format!("{what} lần {attempts}/{max}: CEO xem {log_rel} ({})", spec.run_id);
+        set_status(
+            root,
+            &spec.target_path,
+            &[("status", "blocked".into()), ("attempts", attempts.to_string()), ("blocked_reason", yaml_str(&reason))],
+            &log(&format!("{what}, lần {attempts}/{max}: chặn task. Cuối kết quả: {last}")),
+        )?;
+        format!("{what}. {} bị trả lại {attempts} lần (tối đa {max}): chặn, chờ CEO.", spec.target)
+    } else {
+        set_status(
+            root,
+            &spec.target_path,
+            &[("status", "todo".into()), ("attempts", attempts.to_string())],
+            &log(&format!("{what}: trả lại {} (lần {attempts}/{max}), không qua Reviewer. Cuối kết quả: {last}", spec.agent)),
+        )?;
+        format!("{what}. {} quay về Cần làm cho {} sửa (lần {attempts}/{max}).", spec.target, spec.agent)
+    };
+    Ok((commit, Some((note, rec))))
+}
+
 pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external: &BTreeSet<String>, peers: &[Peer], now: NaiveDateTime) -> Result<Outcome> {
     let has_result = spec.brain.has_result(&ex.stream);
     let mut res = spec.brain.parse_stream(&ex.stream);
@@ -1305,9 +1473,18 @@ pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external
     let (changes, intrusions) = changes_of(root, spec, &ex.stream, Snapshot::diff(before, &after), external, peers);
     let mut viol = violations(root, spec, before, &after, &changes);
     viol.extend(intrusions);
+    // B6: worktree chỉ người làm task đó được ghi. Guard không chụp `.vo/` nên không hoàn tác được: chặn task, CEO xem
+    let own_wt = spec.repo.as_ref().filter(|_| spec.cmd == Cmd::Work).map(|r| format!("{}/", r.worktree_rel));
+    for p in guard::written(&ex.stream, root) {
+        if p.starts_with(&format!("{}/", crate::repo::WORKTREES)) && own_wt.as_ref().is_none_or(|w| !p.starts_with(w.as_str())) {
+            viol.push(format!("ghi vào worktree không phải của lần chạy này: {p}"));
+        }
+    }
     let mut out = Outcome { exit, changed: changes.iter().map(Changed::label).collect(), result: res.clone(), ..Default::default() };
     let mut files: Vec<String> = spec.pre_files.clone();
     files.extend(changes.iter().map(|c| c.path.clone()));
+    let mut repo_commit: Option<String> = None;
+    let mut test_rec: Option<crate::model::TestRecord> = None;
     let log = |m: &str| format!("- {} [dispatcher] {} ({})", ts(now), one_line(m), spec.run_id);
 
     if !viol.is_empty() {
@@ -1405,6 +1582,18 @@ pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external
                 format!("Lần chạy kết thúc `{}`. {} vẫn ở `{cur}`.", e.as_str(), spec.target)
             }
         };
+        // B6: commit thay đổi trong worktree lên nhánh; task sang `review` thì chạy test, đỏ thì trả lại người làm ngay
+        if let Some(r) = spec.repo.as_ref().filter(|_| spec.cmd == Cmd::Work) {
+            let (rc, rt) = repo_after_work(root, spec, r, ex, exit, now, &mut files)?;
+            repo_commit = rc;
+            if let Some((note, rec)) = rt {
+                out.note = note;
+                test_rec = Some(rec);
+            }
+            if let Some(h) = &repo_commit {
+                out.note.push_str(&format!(" Code: commit {h} trên nhánh {}.", r.branch));
+            }
+        }
     }
 
     // RUN-*.json
@@ -1434,6 +1623,12 @@ pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external
         "violations": out.violations,
         "denied_tools": res.denied_tools,
     });
+    if let Some(r) = &spec.repo {
+        json["repo"] = serde_json::json!({"name": r.name, "branch": r.branch, "commit": repo_commit});
+    }
+    if let Some(t) = &test_rec {
+        json["test"] = serde_json::to_value(t)?;
+    }
     if spec.cmd == Cmd::Reply {
         json["thread"] = spec.target.clone().into();
         json["reply_for"] = spec.reply_for.clone().into();

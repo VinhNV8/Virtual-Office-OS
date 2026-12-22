@@ -312,7 +312,7 @@ events = ["blocked", "approval", "room_ceo", "rate_limited"]
 - [ ] 3.2 B3: Lịch định kỳ (`[[schedules]]`) + cảnh báo tắc nâng cao
 - [ ] 3.3 B4: Đọc web an toàn cho `researcher`
 - [ ] 3.4 B5: Lọc từ cấm, render PNG Edge headless, lịch đăng, nhập CSV chỉ số, sổ chi phí ngoài
-- [ ] 3.5 B6: Git worktree repo thật + chạy test + mở PR draft
+- [x] 3.5 B6: Git worktree repo thật + chạy test + mở PR draft (nhánh `b6-repo`, DEC-0049; xem PLAN.md mục B6)
 - [ ] 3.6 Eval suite hồi quy cho prompt
 - [ ] 3.7 Đa provider / fallback runner
 - [ ] 3.8 Truy cập từ xa an toàn & đa workspace

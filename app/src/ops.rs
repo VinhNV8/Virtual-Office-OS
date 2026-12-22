@@ -359,6 +359,8 @@ pub enum TaskAction {
     Accept,
     /// Đổi ưu tiên / hạn.
     Update { priority: String, deadline: String },
+    /// B6: task `done` có `repo` → đẩy nhánh `vo/<mã>`, tạo PR draft, ghi `pr`. Không merge.
+    OpenPr,
 }
 
 fn find_task<'a>(o: &'a Office, id: &str) -> Result<&'a Task> {
@@ -422,6 +424,23 @@ impl Ceo {
                 let dec = self.decide(&mut p, &format!("CEO nghiệm thu {id} · {} (đạt {}/{} tiêu chí), chuyển done.", t.title, t.criteria_done, t.criteria_total), note, &related)?;
                 self.edit(&mut p, &t.path, &[("status", "done".into())], &with_note(&format!("Nghiệm thu, chuyển done ({dec})")))?;
                 self.commit(p, format!("ceo: nghiệm thu {id}"), format!("{dec}. {n}"), format!("Đã nghiệm thu {id}. Ghi {dec}."))
+            }
+            TaskAction::OpenPr => {
+                if t.status != TaskStatus::Done {
+                    bail!("Chỉ tạo PR cho task đã xong (hiện: {st}).");
+                }
+                if t.repo.is_empty() {
+                    bail!("{id} không sửa repo nào (không có `repo`).");
+                }
+                if !t.pr.is_empty() {
+                    bail!("{id} đã có PR: {}", t.pr);
+                }
+                let cfg = o.config.as_ref().context("vo.toml lỗi, xem trang Cần duyệt")?;
+                let url = crate::repo::open_pr(&self.root, cfg, t)?;
+                let br = crate::repo::branch(id);
+                let dec = self.decide(&mut p, &format!("Duyệt code {id} · {}: đẩy nhánh `{br}` của repo `{}`, tạo PR draft {url} (không merge).", t.title, t.repo), note, &related)?;
+                self.edit(&mut p, &t.path, &[("pr", yaml_str(&url))], &with_note(&format!("Tạo PR draft {url} từ nhánh {br} ({dec})")))?;
+                self.commit(p, format!("ceo: PR draft {id}"), format!("{dec}. {url}"), format!("Đã đẩy nhánh {br} và tạo PR draft: {url}. Ghi {dec}."))
             }
             TaskAction::Update { priority, deadline } => {
                 if matches!(t.status, TaskStatus::Done | TaskStatus::Cancelled) {

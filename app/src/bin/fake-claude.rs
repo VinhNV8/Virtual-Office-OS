@@ -21,6 +21,8 @@
 //!   ask-and-finish  hỏi @pm rồi vẫn làm xong luôn
 //!   reply-silent, reply-overreach  như ask-pm; lượt `/reply` không nhắn gì / ghi file ngoài phạm vi (xem fn reply)
 //!   self-waiting    tự sửa `status: waiting` (sai luật)
+//!   wt-intrude T-x  B6: làm như ok nhưng ghi vào worktree `.vo/worktrees/T-x/`
+//! B6: có `--add-dir <office>` (cwd = worktree) thì kịch bản ok ghi thêm `<mã task>.txt` vào worktree. Tham số đầu `pr` = giả lập `gh pr create`.
 //! Dòng đầu (system/init) có `args` để test kiểm tra tham số.
 //! G12.2: tham số đầu là `exec` thì giả lập `codex exec --json`. G12.3: có `--input-format` thì giả lập `agy -p` stream-json
 //! (prompt trên stdin là dòng JSON, luôn báo 1 lệnh bị bỏ qua ở stderr). Cùng kịch bản, trừ các kịch bản phòng dự án.
@@ -43,6 +45,9 @@ static CODEX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 
 /// G12.3: chạy như `agy -p --input-format stream-json --output-format stream-json`
 static AGY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// B6: worktree của task (cwd lúc khởi động), khi chạy với `--add-dir <office>`
+static WT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 fn codex() -> bool {
     CODEX.load(std::sync::atomic::Ordering::SeqCst)
@@ -464,6 +469,17 @@ fn main() {
         std::thread::sleep(Duration::from_secs(600));
         return;
     }
+    // B6: giả lập `gh pr create` (VO_GH_BIN trỏ vào fake-claude): in link PR, ghi tham số vào `gh-args.txt` ở cwd (repo)
+    if args.first().map(String::as_str) == Some("pr") {
+        let _ = fs::write("gh-args.txt", args.join("\n"));
+        println!("https://github.com/fake/repo/pull/7");
+        return;
+    }
+    // B6: chạy trong worktree (cwd), office/ ở `--add-dir`: nhớ worktree rồi làm việc từ office/ như thường
+    if let Some(office) = args.iter().position(|a| a == "--add-dir").and_then(|i| args.get(i + 1)).map(PathBuf::from).filter(|d| d.join("vo.toml").exists() && !Path::new("vo.toml").exists()) {
+        let _ = WT.set(std::env::current_dir().unwrap());
+        std::env::set_current_dir(office).unwrap();
+    }
     let mut prompt = String::new();
     let _ = std::io::stdin().read_to_string(&mut prompt);
     if args.iter().any(|a| a == "--input-format") {
@@ -486,7 +502,7 @@ fn main() {
             prompt = task.to_string();
         }
     } else {
-        emit(serde_json::json!({"type":"system","subtype":"init","model":"fake","tools":["Read","Write"],"args":args,"prompt_len":prompt.len(),"cwd":std::env::current_dir().unwrap()}));
+        emit(serde_json::json!({"type":"system","subtype":"init","model":"fake","tools":["Read","Write"],"args":args,"prompt_len":prompt.len(),"cwd":WT.get().cloned().unwrap_or_else(|| std::env::current_dir().unwrap())}));
     }
 
     // Lượt `/reply`: đích là mã chủ đề
@@ -610,6 +626,12 @@ fn main() {
                 fs::create_dir_all(out.parent().unwrap()).unwrap();
                 fs::write(&out, format!("# Kết quả {id}\n")).unwrap();
                 tool("Write", serde_json::json!({"file_path": out.to_string_lossy(), "content": "..."}));
+                if let Some(wt) = WT.get() {
+                    // B6: sửa code trong worktree (đường dẫn tuyệt đối như claude thật).
+                    let f = wt.join(format!("{id}.txt"));
+                    fs::write(&f, format!("code của {id} ({run})\n")).unwrap();
+                    tool("Write", serde_json::json!({"file_path": f.to_string_lossy(), "content": "..."}));
+                }
                 let st = if scenario == "badstatus" { "done" } else { "review" };
                 // G9.1: viết mục Bàn giao như agent thật
                 let text = if text.contains("\n## Bàn giao") {
@@ -625,6 +647,13 @@ fn main() {
                 // Ghi vào thư mục output của task khác (đang chạy cùng lúc)
                 let p = path.parent().unwrap().parent().unwrap().join("outputs").join(other.trim()).join("chen-ngang.md");
                 fs::create_dir_all(p.parent().unwrap()).unwrap();
+                fs::write(&p, "Agent ghi lấn.\n").unwrap();
+                tool("Write", serde_json::json!({"file_path": p.to_string_lossy()}));
+            }
+            if let Some(other) = scenario.strip_prefix("wt-intrude ") {
+                // B6: ghi vào worktree của task khác
+                let p = Path::new(".vo/worktrees").join(other.trim()).join("chen.txt");
+                let _ = fs::create_dir_all(p.parent().unwrap());
                 fs::write(&p, "Agent ghi lấn.\n").unwrap();
                 tool("Write", serde_json::json!({"file_path": p.to_string_lossy()}));
             }

@@ -54,6 +54,7 @@ pub fn run(root: &Path) -> Vec<Check> {
     let cj = home.as_ref().map(|h| h.join(".claude.json"));
     v.push(trust(cj.as_deref().and_then(|p| std::fs::read_to_string(p).ok()).as_deref(), &root));
     v.extend(git(&root));
+    v.extend(repos(&root, o.config.as_ref()));
     v.extend(sizes(&root, o.config.as_ref()));
     v.push(lock(&root));
     v.extend(root.parent().and_then(|p| source_newer(&p.join("app").join("src"), &p.join("bin").join(if cfg!(windows) { "vo.exe" } else { "vo" }))));
@@ -209,6 +210,27 @@ fn git(root: &Path) -> Vec<Check> {
 }
 
 // ---------- 5. Dung lượng và sao lưu ----------
+
+/// B6: mỗi `[repos.<tên>]` là git repo có nhánh `base`, có lệnh test; có `gh` để tạo PR draft.
+fn repos(root: &Path, cfg: Option<&Config>) -> Vec<Check> {
+    let Some(c) = cfg.filter(|c| !c.repos.is_empty()) else { return vec![] };
+    let mut v = vec![];
+    for (name, rc) in &c.repos {
+        match crate::repo::check_repo(root, name, rc) {
+            Ok(d) if rc.test.trim().is_empty() => v.push(warn(
+                format!("Repo `{name}`: {} (nhánh {}), chưa có lệnh test", d.display(), rc.base),
+                format!("Thêm `test = \"…\"` vào [repos.{name}] để test đỏ tự trả lại coder"),
+            )),
+            Ok(d) => v.push(ok(format!("Repo `{name}`: {} (nhánh {}), test `{}`", d.display(), rc.base, rc.test))),
+            Err(e) => v.push(err(format!("Repo `{name}`: {e:#}"), "Sửa `path` / `base` trong vo.toml, hoặc `git init` + commit đầu tiên trong repo")),
+        }
+    }
+    v.push(match crate::repo::gh_bin() {
+        Some(p) => ok(format!("GitHub CLI: {}", p.display())),
+        None => warn("Không tìm thấy `gh` (GitHub CLI): nút Tạo PR draft sẽ báo lỗi", "Cài từ https://cli.github.com rồi chạy `gh auth login` 1 lần"),
+    });
+    v
+}
 
 fn dir_size(p: &Path) -> u64 {
     walkdir::WalkDir::new(p).into_iter().flatten().filter(|e| e.file_type().is_file()).filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum()

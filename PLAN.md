@@ -661,6 +661,31 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 - [ ] B (sau B6): `tester` chạy test thật sau code
 - [ ] C (tuỳ A3): cặp chỉ đạo ↔ làm nhiều lượt (`pair`, `pair_rounds`)
 
+### B6 · Không gian repo thật cho `coder` (G11 mục 3.5)
+
+**Vì sao:** `coder` chỉ ghi được `office/projects/*/outputs/` và không chạy được lệnh build/test, nên không sửa được code thật. Spec: G11 mục 3.5, `doi-nhan-su-ai-3-mang.md` 5.4. DEC-0049 (office 1243d9f).
+
+**Đã làm (22/12/2026, nhánh `b6-repo`):**
+- `[repos.<tên>]` trong `vo.toml`: `path`, `base`, `test`, `test_timeout_minutes`, `allowed_tools`, `remote`. Task thêm trường `repo` (agent ghi) và `pr` (Rust ghi). `rules.rs` báo lỗi khi `repo` không có trong vo.toml.
+- `repo.rs`: lần `/work` đầu tạo `git worktree` ở `office/.vo/worktrees/<mã task>`, nhánh `vo/<mã task>` tách từ `base` (nhánh đã có thì gắn lại). Claude chạy với cwd = worktree, `--add-dir <office>`, thêm `allowed_tools` của repo. Hồ sơ có mục "Repo code thật": đường dẫn, lệnh được phép, commit đã có, kết quả test đỏ lần trước.
+  - Thử thật (Claude Code 2.1.353, `-p`, `dontAsk`): `cd sub && git status` bị chặn kể cả khi cho phép `Bash(cd:*)`. cwd = thư mục con + `--add-dir` thư mục cha: chạy lệnh và ghi file ở thư mục cha đều được.
+- Sau mỗi `/work`, Rust commit mọi thay đổi trong worktree. Task sang `review` thì Rust chạy `test` (`cmd /D /S /C`, quá giờ thì kill cả cây). Xanh: Log "Test xanh", chờ Reviewer. Đỏ: `todo`, `attempts` + 1 (tới `max_attempts` thì `blocked`), Log "Test đỏ". Dispatcher tự giao lại (không coi là kẹt). Kết quả đầy đủ ở `runs/…/RUN-*.test.log` (log thô). RUN json có `repo` và `test`. Commit và test chạy ở cuối `execute` (chưa giữ khoá ghi của office/, thao tác CEO không bị chờ), màn Live hiện "Chạy test", `finalize` chỉ áp kết quả.
+- `/review`: chạy trong office/, `--add-dir <worktree>`, hồ sơ có `diff --stat`, diff (cắt 15000 ký tự) và kết quả test. Lần chạy nào ghi vào worktree không phải của mình (đọc từ stream) thì vi phạm, task bị chặn.
+- Trang task: khung "Repo code thật" (repo, nhánh, worktree, lệnh test, test gần nhất, link PR). Task `done` có nút "Duyệt code: đẩy nhánh, tạo PR draft": commit nốt, `git push -u <remote> vo/T-…`, `gh pr create --draft --base <base>`, ghi `pr` + DEC, gỡ worktree (giữ nhánh). Không merge. Đã có PR thì `gh` báo lỗi kèm link, dùng link đó.
+- `vo doctor`: mỗi repo (git repo, có nhánh `base`, có lệnh test) và `gh`.
+- Chỉ chạy với bộ não Claude (Codex, Antigravity: báo lỗi rõ).
+- Hồ sơ `coder`, `reviewer`, `pm`, `office/CLAUDE.md`: luật cho task có `repo`.
+- **Test:** `tests/repo.rs` (4 test, repo git tạm + remote trần, `gh` giả = fake-claude): worktree, tham số, commit, test xanh → Reviewer đọc diff → PR draft; test đỏ 2 lần → `todo` rồi `blocked`; ghi lấn worktree; repo không khai báo / không phải git repo. 2 unit test trong `repo.rs`.
+
+**Giới hạn đã biết:**
+- `office/.claude/settings.json` (danh sách `deny`) không có hiệu lực khi cwd = worktree. Guard vẫn hoàn tác mọi file ghi ngoài phạm vi trong office/.
+- Ghi vào worktree bằng lệnh Bash (không qua Write/Edit) thì không phát hiện được. Lệnh Bash chỉ có những lệnh khai báo trong `allowed_tools`.
+- Huỷ task không tự gỡ worktree: chạy `git worktree remove` trong repo.
+
+**Còn lại:**
+- [ ] Merge `b6-repo` vào main, build lại `bin/vo.exe`, khai báo repo thật đầu tiên, chạy thử 1 task nhỏ với Claude thật
+- [ ] G13 bước B: `tester` chạy test thật sau code
+
 ---
 
 ## 6. Thư viện Rust dự kiến

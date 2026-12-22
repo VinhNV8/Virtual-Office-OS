@@ -909,6 +909,8 @@ struct TaskPage {
     raw: String,
     /// G9.5: phần Phòng dự án (HTML dựng sẵn, rỗng nếu không có)
     room: String,
+    /// B6: phần Repo code thật (HTML dựng sẵn, rỗng nếu task không có `repo`)
+    repo: String,
     deps: Vec<DepItem>,
     dependents: Vec<DepItem>,
     used: String,
@@ -1028,6 +1030,7 @@ pub fn task(s: &AppState, id: &str, tab: &str) -> Result<Option<askama::Result<S
         events: event_items(&c, data::events(&c.c, &[id], 500)?),
         runs: run_items(&c, c.runs_all.iter().filter(|r| r.task_id == id)),
         room: super::room::task_panel(&c.c, &t.id, &t.status),
+        repo: super::repo::task_panel(&c.s.0.root, c.s.config().as_ref(), &t.path, &t.id, &t.status, &c.runs_all.iter().filter(|r| r.task_id == id).map(|r| r.id.clone()).collect::<Vec<_>>()),
         raw,
         deps: t.depends_on.iter().map(|d| dep_item(&c, d)).collect(),
         dependents: c.tasks.iter().filter(|x| x.depends_on.iter().any(|d| d == id)).map(|x| dep_item(&c, &x.id)).collect(),

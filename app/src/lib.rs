@@ -21,6 +21,7 @@ pub mod office_view;
 pub mod ops;
 pub mod proposal;
 pub mod report;
+pub mod repo;
 pub mod room;
 pub mod rules;
 pub mod runner;

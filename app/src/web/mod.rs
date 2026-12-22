@@ -6,6 +6,7 @@ mod data;
 pub mod fmt;
 mod pages;
 mod proposals;
+mod repo;
 mod room;
 
 use crate::config::{Config, Workers};
@@ -989,6 +990,7 @@ async fn task_post(State(s): State<AppState>, Path(id): Path<String>, h: HeaderM
         "unblock" => Some(TaskAction::Unblock { reset: val(&f, "reset") == "1" }),
         "cancel" => Some(TaskAction::Cancel),
         "accept" => Some(TaskAction::Accept),
+        "open_pr" => Some(TaskAction::OpenPr),
         "update" => Some(TaskAction::Update { priority: val(&f, "priority").into(), deadline: val(&f, "deadline").into() }),
         _ => None,
     };

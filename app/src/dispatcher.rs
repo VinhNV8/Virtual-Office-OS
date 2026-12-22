@@ -14,7 +14,7 @@
 
 use crate::config::Config;
 use crate::model::{LogEntry, Priority, RequestStatus, TaskStatus};
-use crate::runner::{self, Cmd, RATE_LIMIT_LOG, RECOVER_LOG, REPLIED_LOG, TRANSIENT_LOG};
+use crate::runner::{self, Cmd, RATE_LIMIT_LOG, RECOVER_LOG, REPLIED_LOG, TEST_RED_LOG, TRANSIENT_LOG};
 use crate::store::Office;
 use chrono::NaiveDateTime;
 
@@ -60,7 +60,7 @@ fn prio_rank(p: Priority) -> u8 {
 /// hoặc lỗi tạm thời: xem [`transient_wait`]).
 pub fn stalled(log: &[LogEntry]) -> Option<String> {
     let last = log.last()?;
-    (last.actor == "dispatcher" && ![RATE_LIMIT_LOG, RECOVER_LOG, REPLIED_LOG, TRANSIENT_LOG].iter().any(|m| last.message.contains(m)))
+    (last.actor == "dispatcher" && ![RATE_LIMIT_LOG, RECOVER_LOG, REPLIED_LOG, TRANSIENT_LOG, TEST_RED_LOG].iter().any(|m| last.message.contains(m)))
         .then(|| format!("Lần chạy trước chưa có kết quả ({}). CEO xem rồi bấm ▶ để chạy lại", last.message))
 }
 

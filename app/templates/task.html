@@ -23,6 +23,7 @@
     </div>
 
     {% if tab == "overview" %}
+    {{ repo|safe }}
     {{ room|safe }}
       {% for s in sections %}
       <section class="card pad">

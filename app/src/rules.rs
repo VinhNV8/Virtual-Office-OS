@@ -146,6 +146,18 @@ fn check_refs(o: &Office, v: &mut Vec<Issue>) {
                 format!("`dept: {}` không phải phòng ban. Chọn: {}", t.dept, depts.join(", ")),
             ));
         }
+        // B6: repo code thật phải khai báo trong vo.toml (`[repos.<tên>]`)
+        if let Some(c) = &o.config
+            && !t.repo.is_empty()
+            && !c.repos.contains_key(&t.repo)
+        {
+            let names: Vec<&str> = c.repos.keys().map(String::as_str).collect();
+            v.push(Issue::error(
+                &t.path,
+                t.lines.of("repo"),
+                format!("`repo: {}` không có trong vo.toml. {}", t.repo, if names.is_empty() { "Chưa khai báo repo nào (`[repos.<tên>]`)".to_string() } else { format!("Chọn: {}", names.join(", ")) }),
+            ));
+        }
         for d in &t.depends_on {
             if d == &t.id {
                 v.push(Issue::error(&t.path, t.lines.of("depends_on"), "task phụ thuộc vào chính nó"));
