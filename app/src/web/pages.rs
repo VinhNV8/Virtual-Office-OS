@@ -444,6 +444,8 @@ pub struct DispItem {
     pub prio_label: String,
     pub prio_class: String,
     pub wait: String,
+    /// G12.4: "chạy bằng Codex (dự phòng)" khi bộ não của vai trò đang hết lượt gói
+    pub brain_note: String,
 }
 
 pub struct AgentLine {
@@ -533,8 +535,9 @@ fn disp_items(s: &AppState) -> Vec<DispItem> {
     s.queue()
         .into_iter()
         .enumerate()
-        .map(|(i, q)| {
+        .map(|(i, mut q)| {
             let (pl, pc) = fmt::priority(q.priority.as_str());
+            let brain_note = limit_wait(s, &mut q).map(|b| format!("chạy bằng {} (dự phòng)", b.label())).unwrap_or_default();
             DispItem {
                 n: i + 1,
                 href: q.href(),
@@ -544,10 +547,26 @@ fn disp_items(s: &AppState) -> Vec<DispItem> {
                 prio_label: pl.to_string(),
                 prio_class: pc.to_string(),
                 wait: q.wait.clone().unwrap_or_default(),
+                brain_note,
                 target: q.target,
             }
         })
         .collect()
+}
+
+/// G12.4: việc sẵn sàng mà bộ não của vai trò (và bộ não dự phòng) đang hết lượt gói thì ghi lý do chờ vào `q.wait`.
+/// Trả về bộ não dự phòng nếu việc sẽ chạy bằng nó.
+fn limit_wait(s: &AppState, q: &mut crate::dispatcher::Item) -> Option<crate::brain::Brain> {
+    if !q.ready() {
+        return None;
+    }
+    match s.brain_for(q) {
+        Ok(b) => b,
+        Err(why) => {
+            q.wait = Some(why);
+            None
+        }
+    }
 }
 
 pub fn dashboard(s: &AppState) -> R {
@@ -667,6 +686,10 @@ fn office_input(c: &Ctx) -> Result<office_view::Input> {
             .s
             .queue()
             .into_iter()
+            .map(|mut q| {
+                limit_wait(&c.s, &mut q);
+                q
+            })
             .map(|q| office_view::QueueIn { target: q.target, agent: q.agent, title: q.title, priority: q.priority.as_str().to_string(), wait: q.wait })
             .collect(),
         runs: c
@@ -1140,6 +1163,11 @@ pub struct AgentDetail {
     pub week_pct: i64,
     pub tools: Vec<String>,
     pub write: Vec<String>,
+    /// G12.4: bộ não, bộ não dự phòng, kèm trạng thái giới hạn gói
+    pub brain: String,
+    pub fallback: String,
+    /// Bộ não không lọc được theo công cụ (Codex, Antigravity): nói rõ cái gì giữ phạm vi
+    pub tools_note: String,
     pub counts: Vec<StatusCount>,
     pub owned: usize,
     pub returned: usize,
@@ -1164,6 +1192,7 @@ pub fn agents(s: &AppState, name: Option<&str>) -> R {
     let c = Ctx::load(s)?;
     let pick = name.filter(|n| c.agents.iter().any(|a| a == n)).or(c.agents.first().map(String::as_str)).map(String::from);
     let cfg = s.config();
+    let (limits, now) = (s.limits(), crate::runner::now());
     let cur = pick.as_deref().map(|name| {
         let ac = cfg.as_ref().and_then(|c| c.agents.get(name));
         let owned: Vec<&TaskRow> = c.tasks.iter().filter(|t| t.owner == name).collect();
@@ -1182,6 +1211,14 @@ pub fn agents(s: &AppState, name: Option<&str>) -> R {
             week_pct: fmt::pct(week_used, weekly),
             tools: ac.map(|a| a.allowed_tools.clone()).unwrap_or_default(),
             write: ac.map(|a| a.write.clone()).unwrap_or_default(),
+            brain: ac.map(|a| brain_line(a.brain, &limits, now)).unwrap_or_default(),
+            fallback: ac.and_then(|a| a.fallback.filter(|f| *f != a.brain)).map(|f| brain_line(f, &limits, now)).unwrap_or_else(|| "Không có: bộ não chính hết lượt gói thì việc chờ".into()),
+            tools_note: match ac.map(|a| a.brain) {
+                Some(b @ (crate::brain::Brain::Codex | crate::brain::Brain::Antigravity)) => {
+                    format!("{} không lọc theo danh sách này: phạm vi ghi do hệ thống kiểm sau mỗi lần chạy, file ghi sai chỗ bị hoàn tác.", b.label())
+                }
+                _ => String::new(),
+            },
             counts: ["todo", "doing", "review", "done", "blocked"]
                 .iter()
                 .map(|st| {
@@ -1202,6 +1239,14 @@ pub fn agents(s: &AppState, name: Option<&str>) -> R {
     });
     let list = c.agents.iter().map(|a| AgentLine { selected: pick.as_deref() == Some(a.as_str()), ..agent_line(&c, a) }).collect();
     Ok(AgentsPage { list, cur, nav: c.nav("agents") }.render())
+}
+
+/// "Claude", "Codex · hết lượt gói tới 14:30"
+fn brain_line(b: crate::brain::Brain, limits: &std::collections::BTreeMap<crate::brain::Brain, super::Limit>, now: chrono::NaiveDateTime) -> String {
+    match limits.get(&b).filter(|l| l.active(now)).and_then(|l| l.until) {
+        Some(u) => format!("{} · hết lượt gói tới {}", b.label(), u.format("%H:%M")),
+        None => b.label().to_string(),
+    }
 }
 
 // ---------- Runs & Token ----------

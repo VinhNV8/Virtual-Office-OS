@@ -247,6 +247,14 @@ async fn antigravity_ratelimit_crash_budget() {
 
 // ---------- Giới hạn gói theo từng bộ não, bộ não dự phòng (G12.4) ----------
 
+/// Trang web (G12.4 UI)
+async fn page(s: &AppState, uri: &str) -> String {
+    use tower::ServiceExt;
+    let res = vo::web::router(s.clone()).oneshot(axum::http::Request::get(uri).body(axum::body::Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), axum::http::StatusCode::OK, "{uri}");
+    String::from_utf8_lossy(&axum::body::to_bytes(res.into_body(), 10_000_000).await.unwrap()).into_owned()
+}
+
 fn limited(s: &AppState, b: vo::brain::Brain) -> bool {
     s.0.auto.lock().unwrap().limits.get(&b).is_some_and(|l| l.active(vo::runner::now()))
 }
@@ -264,6 +272,12 @@ async fn limited_claude_falls_back_to_codex() {
         assert!(a.last.starts_with("Bị giới hạn gói Claude: việc dùng Claude chờ 30 phút"), "{}", a.last);
     }
     assert!(limited(&s, vo::brain::Brain::Claude) && !limited(&s, vo::brain::Brain::Codex));
+
+    // Trang web: Nhân viên hiện bộ não và bộ não dự phòng, hàng đợi nói việc sẽ chạy bằng Codex
+    let ag = page(&s, "/agents?name=marketing").await;
+    assert!(ag.contains("<dt>Bộ não</dt><dd>Claude · hết lượt gói tới ") && ag.contains("<dt>Bộ não dự phòng</dt><dd>Codex\n"), "{ag}");
+    let dash = page(&s, "/").await;
+    assert!(dash.contains("chạy bằng Codex (dự phòng)") && !dash.contains("Chờ: Claude hết lượt gói"), "{dash}");
 
     // Dispatcher giao lại T-0002, lần này bằng Codex, không dùng model của Claude
     let ids = s.tick_all();
@@ -297,6 +311,15 @@ async fn limited_brain_waits_while_other_brains_keep_running() {
     assert!(s.tick_all().is_empty());
     let last = s.0.auto.lock().unwrap().last.clone();
     assert!(last.contains("Chờ hết giới hạn gói: ") && last.contains("T-0002 (Claude hết lượt gói tới "), "{last}");
+    // Trang web: hàng đợi ghi lý do chờ từng việc; vai trò không có dự phòng thì nói rõ; Codex không lọc công cụ
+    let dash = page(&s, "/").await;
+    assert!(dash.contains("Chờ: Claude hết lượt gói tới "), "{dash}");
+    let ag = page(&s, "/agents?name=marketing").await;
+    assert!(ag.contains("<dd>Không có: bộ não chính hết lượt gói thì việc chờ"), "{ag}");
+    let eng = page(&s, "/agents?name=engineering").await;
+    assert!(eng.contains("<dt>Bộ não</dt><dd>Codex</dd>") && eng.contains("Codex không lọc theo danh sách này"), "{eng}");
+    let office = page(&s, "/office").await;
+    assert!(office.contains("Claude hết lượt gói tới "), "Văn phòng cũng thấy lý do: {office}");
 
     // CEO bấm Chạy tiếp: bỏ mọi giới hạn
     s.set_paused(false).unwrap();

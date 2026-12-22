@@ -715,6 +715,19 @@ impl AppState {
         self.0.queue.lock().unwrap().clone()
     }
 
+    /// Giới hạn gói theo từng bộ não lúc này (G12.4)
+    pub fn limits(&self) -> std::collections::BTreeMap<crate::brain::Brain, Limit> {
+        self.0.auto.lock().unwrap().limits.clone()
+    }
+
+    /// G12.4, cho trang web: việc sẵn sàng `it` lúc này chạy bằng bộ não nào. `Ok(None)` = bộ não của vai trò,
+    /// `Ok(Some(b))` = bộ não dự phòng `b`, `Err(lý do)` = chờ hết giới hạn gói (như `tick_all`).
+    pub fn brain_for(&self, it: &dispatcher::Item) -> std::result::Result<Option<crate::brain::Brain>, String> {
+        let Some(cfg) = self.config() else { return Ok(None) };
+        let Some(role) = cfg.agents.get(&it.agent) else { return Ok(None) };
+        pick_brain(&cfg, &self.limits(), role, it.cmd, runner::now()).map(|b| (b != role.brain).then_some(b))
+    }
+
     /// Bấm Dừng: báo cho lần chạy kill cả cây tiến trình.
     pub fn stop_run(&self, id: &str) -> bool {
         match self.run_handle(id) {

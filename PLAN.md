@@ -631,7 +631,10 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 - Chỉ khi không vai trò nào chạy được thì cả Dispatcher tạm dừng như trước (`until`). Công ty chỉ dùng Claude chạy y như cũ.
 - Lượt `/reply` không chuyển sang bộ não chưa gắn được phòng dự án. CEO bấm Chạy tiếp thì bỏ mọi giới hạn. Chạy tay 1 việc thì vẫn dùng bộ não của vai trò.
 - **Test:** `tests/brains.rs` thêm 4 test (chuyển sang dự phòng; vai trò khác vẫn chạy; chỉ Claude thì dừng cả; luật chọn bộ não). fake-claude thêm kịch bản `ratelimit-claude`. `tests/dispatcher.rs`: test cũ giả lập hết giờ chờ ở cả 2 nơi.
-- **Chưa làm (để sau khi phần UI của session khác được commit, cùng file):** trang Nhân viên hiện bộ não và bộ não dự phòng của từng vai trò; hàng đợi trên web hiện "chờ hết giới hạn" cho từng việc (giờ chỉ ở dòng trạng thái Dispatcher).
+- **Phần web (làm sau, cùng ngày):**
+  - Trang Nhân viên, mục Cấu hình chạy, có dòng "Bộ não" và "Bộ não dự phòng". Bộ não đang hết lượt thì ghi "· hết lượt gói tới 14:30". Vai trò dùng Codex/Antigravity có ghi chú: danh sách công cụ không được lọc, phạm vi ghi do guard kiểm.
+  - Hàng đợi ở Tổng quan và màn Văn phòng: việc sẵn sàng mà bộ não hết lượt thì ghi "Chờ: Claude hết lượt gói tới …"; chạy bằng bộ não dự phòng thì ghi "chạy bằng Codex (dự phòng)". Cùng luật với Dispatcher (`AppState::brain_for` gọi `pick_brain`).
+  - Test: `tests/brains.rs` kiểm 3 trang trong 2 test giới hạn gói.
 
 **Kết quả 12.5 (22/12/2026), DEC-0041:**
 - **Codex:** `[codex] room = true` (mặc định `false`) thì Runner gắn `vo mcp` bằng `-c mcp_servers.vo.command/args/required/enabled_tools` (`Brain::attach_mcp`), giá trị viết dạng TOML. Danh tính lần chạy nằm trong `args`, như Claude. `required=true`: server lỗi thì Codex dừng. Vai trò dùng Codex khi đó nhận lượt `/reply`; khi tắt thì hàng đợi chỉ cách bật.
