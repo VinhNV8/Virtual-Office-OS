@@ -710,7 +710,7 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 **Còn lại:**
 - [x] Đợt 1 · Trang `/settings`: tab Chung, Mô-đun, Lịch sử (khôi phục). main aba6546, vo.exe đóng gói 22/12/2026 16:29
 - [x] Đợt 2 · Vai trò, phòng ban: form, sửa prompt, tên/màu/thứ tự thay `fmt.rs` và `ROLE_ORDER`. (CEO đồng ý 22/12/2026, đã bỏ dòng "Sửa prompt trực tiếp trên UI" ở mục 9). main ac560c7, đóng gói và chạy 22/12/2026
-- [ ] Đợt 3 · Repo (nút Kiểm tra), `agents/kiem-tra.toml`, `company/*.md`, `knowledge/*.md`. Code xong trên nhánh `g16-dot3` (23/12/2026), chưa merge
+- [x] Đợt 3 · Repo (nút Kiểm tra), `agents/kiem-tra.toml`, `company/*.md`, `knowledge/*.md`. main aefa40c, đóng gói và chạy 23/12/2026 10:04
 - [ ] Đợt 4 · Hằng số ra `[limits]`, `[workflow] planner`/`reviewer`
 
 ### G17 · Giao việc bằng trò chuyện
