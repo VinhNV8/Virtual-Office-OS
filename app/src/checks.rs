@@ -65,7 +65,29 @@ pub struct Loaded {
 /// Đọc [`FILE`]. Không có file = không có luật, không lỗi.
 pub fn load(root: &Path) -> Loaded {
     let Ok(text) = std::fs::read_to_string(root.join(FILE)) else { return Loaded::default() };
-    let parsed: RulesFile = match toml::from_str(&text) {
+    parse_text(&text)
+}
+
+/// G16 Đợt 3: lỗi của nội dung mới cho [`FILE`] trước khi CEO lưu trên web. Ngoài lỗi của [`load`] (luật lỗi bị bỏ qua
+/// lặng lẽ), báo cả `vai_tro` / `phong` không có trong vo.toml (luật sẽ không bao giờ áp). Rỗng = ghi được.
+pub fn check_text(text: &str, cfg: &crate::config::Config) -> Vec<String> {
+    let l = parse_text(text);
+    let mut v = l.problems;
+    for r in &l.rules {
+        let roles: Vec<&str> = r.vai_tro.iter().filter(|x| !cfg.agents.contains_key(*x)).map(String::as_str).collect();
+        if !roles.is_empty() {
+            v.push(format!("{}: `vai_tro` có {} không có trong vo.toml", r.ma, roles.join(", ")));
+        }
+        let depts: Vec<&str> = r.phong.iter().filter(|x| !cfg.depts.contains_key(*x)).map(String::as_str).collect();
+        if !depts.is_empty() {
+            v.push(format!("{}: `phong` có {} không có trong vo.toml", r.ma, depts.join(", ")));
+        }
+    }
+    v
+}
+
+fn parse_text(text: &str) -> Loaded {
+    let parsed: RulesFile = match toml::from_str(text) {
         Ok(p) => p,
         Err(e) => return Loaded { rules: vec![], problems: vec![format!("không đọc được TOML: {}", e.to_string().trim())] },
     };

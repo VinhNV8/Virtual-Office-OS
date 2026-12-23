@@ -1,4 +1,4 @@
-//! Test G16 Đợt 1: trang Cài đặt sửa `vo.toml` qua web (giữ ghi chú, commit git, nạp lại ngay), chặn ghi đè khi file vừa
+//! Test G16 Đợt 1–3: trang Cài đặt sửa `vo.toml` qua web (giữ ghi chú, commit git, nạp lại ngay), chặn ghi đè khi file vừa
 //! đổi, chặn yêu cầu từ trang khác, lịch sử và khôi phục.
 
 use axum::body::Body;
@@ -192,11 +192,11 @@ fn role_form(s: &AppState, root: &Path, name: &str, extra: &[(&str, &str)]) -> S
     let cfg = s.config().unwrap();
     let a = &cfg.agents[name];
     let mut m: HashMap<String, String> = settings::ROLE_ITEMS.iter().filter(|i| !(i.kind == Kind::Bool && (i.get)(a) == "false")).map(|i| (i.key.to_string(), (i.get)(a))).collect();
-    let rel = Group::Roles.prompt_file(name);
+    let rel = Group::Roles.prompt_file(name).unwrap();
     let prompt = fs::read_to_string(root.join(&rel)).map(|t| vo::frontmatter::normalize(&t)).unwrap_or_default();
     m.insert("prompt".into(), prompt.clone());
     m.insert("prompt_base".into(), settings::hash(&prompt));
-    m.insert("base".into(), base(root));
+    m.insert("toml_base".into(), base(root));
     for (k, v) in extra {
         m.insert(k.to_string(), v.to_string());
     }
@@ -293,4 +293,151 @@ async fn add_and_delete_entries() {
     assert!(!root.join("agents/roles/data.md").exists());
     assert_eq!(last_subject(&root), "CEO xoá vai trò data");
     assert_eq!(git_out(&root, &["status", "--porcelain", "--", "agents/roles/data.md", "vo.toml"]), "", "xoá đã commit");
+}
+
+// ---------- Đợt 3: repo, luật máy, tài liệu ----------
+
+fn kv(pairs: &[(&str, &str)]) -> String {
+    pairs.iter().map(|(k, v)| format!("{}={}", enc(k), enc(v))).collect::<Vec<_>>().join("&")
+}
+
+/// Form của 1 repo với giá trị như hiện tại, cộng `extra`.
+fn repo_form(s: &AppState, root: &Path, name: &str, extra: &[(&str, &str)]) -> String {
+    let cfg = s.config().unwrap();
+    let r = &cfg.repos[name];
+    let mut m: HashMap<String, String> = settings::REPO_ITEMS.iter().map(|i| (i.key.to_string(), (i.get)(r))).collect();
+    m.insert("toml_base".into(), base(root));
+    for (k, v) in extra {
+        m.insert(k.to_string(), v.to_string());
+    }
+    m.iter().map(|(k, v)| format!("{}={}", enc(k), enc(v))).collect::<Vec<_>>().join("&")
+}
+
+#[tokio::test]
+async fn repo_tab_add_check_save_delete() {
+    let _serial = SERIAL.lock().await;
+    let (t, root, s) = setup();
+    let (st, body) = send(&s, get("/settings?tab=repo")).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(body.contains("Chưa có repo nào") && body.contains("name=\"new_path\""), "tab Repo rỗng");
+
+    // Repo thật: git init + 1 commit trên main
+    let repo = t.path().join("san pham");
+    fs::create_dir_all(&repo).unwrap();
+    fs::write(repo.join("a.txt"), "a").unwrap();
+    git_out(&repo, &["init", "-q", "-b", "main"]);
+    git_out(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "add", "-A"]);
+    git_out(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "a"]);
+    let path = repo.to_string_lossy().replace('\\', "/");
+
+    // Thiếu path → lỗi, không ghi
+    let before = fs::read_to_string(root.join("vo.toml")).unwrap();
+    let (st, page) = send(&s, post("/settings/repo", kv(&[("new_name", "web"), ("new_path", "")]), true)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(page.contains("cần `path`"), "báo thiếu path");
+    assert_eq!(fs::read_to_string(root.join("vo.toml")).unwrap(), before);
+
+    let (st, _) = send(&s, post("/settings/repo", kv(&[("new_name", "web"), ("new_path", &path)]), true)).await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(last_subject(&root), "CEO thêm repo web");
+    let files = git_out(&root, &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(files, "vo.toml", "repo không có file prompt");
+    assert_eq!(s.config().unwrap().repos["web"].path, path);
+
+    // Kiểm tra: chưa có lệnh test = cảnh báo
+    let (_, page) = send(&s, get("/settings?tab=repo&name=web&kiem=1")).await;
+    assert!(page.contains("CẢNH BÁO") && page.contains("chưa có lệnh test"), "kết quả Kiểm tra");
+    let (_, page) = send(&s, get("/settings?tab=repo&name=web")).await;
+    assert!(!page.contains("CẢNH BÁO"), "chỉ kiểm tra khi bấm");
+    assert!(!page.contains("name=\"prompt\""), "repo không có ô prompt");
+
+    // Lưu: thêm lệnh test, chọn cách duyệt
+    let (st, _) = send(&s, post("/settings/repo/web", repo_form(&s, &root, "web", &[("test", "node --test"), ("approve", "merge")]), true)).await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(last_subject(&root), "CEO sửa repo web: test, approve");
+    let (_, page) = send(&s, get("/settings?tab=repo&name=web&kiem=1")).await;
+    assert!(page.contains("test `node --test`, duyệt code: merge trên máy"), "Kiểm tra sau khi lưu");
+
+    // Nhánh gốc không có → LỖI
+    send(&s, post("/settings/repo/web", repo_form(&s, &root, "web", &[("base", "develop")]), true)).await;
+    let (_, page) = send(&s, get("/settings?tab=repo&name=web&kiem=1")).await;
+    assert!(page.contains("LỖI") && page.contains("develop"), "báo thiếu nhánh");
+
+    // Xoá: còn task ghi repo này thì chặn
+    let t1 = "projects/P-001-gioi-thieu-cong-ty/tasks/T-0001.md";
+    fs::write(root.join(t1), fs::read_to_string(root.join(t1)).unwrap().replace("status: done", "status: todo\nrepo: web")).unwrap();
+    s.refresh().unwrap();
+    send(&s, post("/settings/repo/web/xoa", kv(&[("base", &base(&root))]), true)).await;
+    assert!(s.config().unwrap().repos.contains_key("web"), "còn việc thì không xoá");
+    fs::write(root.join(t1), fs::read_to_string(root.join(t1)).unwrap().replace("status: todo", "status: done")).unwrap();
+    s.refresh().unwrap();
+    let (st, _) = send(&s, post("/settings/repo/web/xoa", kv(&[("base", &base(&root))]), true)).await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert!(!s.config().unwrap().repos.contains_key("web"));
+    assert_eq!(last_subject(&root), "CEO xoá repo web");
+    assert!(repo.join("a.txt").exists(), "thư mục repo không bị xoá");
+}
+
+#[tokio::test]
+async fn docs_tab_saves_checks_and_refuses_other_paths() {
+    let _serial = SERIAL.lock().await;
+    let (_t, root, s) = setup();
+    let (st, body) = send(&s, get("/settings?tab=tai-lieu")).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(body.contains("agents/kiem-tra.toml") && body.contains("company/goals.md") && body.contains("+ Thêm tài liệu"));
+
+    // Sửa 1 file .md: 1 commit, CRLF thành LF
+    let rel = "company/goals.md";
+    let cur = vo::frontmatter::normalize(&fs::read_to_string(root.join(rel)).unwrap());
+    let new = format!("{}\n- Mục tiêu mới\n", cur.trim_end());
+    let (st, _) = send(&s, post("/settings/tai-lieu", kv(&[("file", rel), ("base", &settings::hash(&cur)), ("text", &new.replace('\n', "\r\n")), ("note", "thêm mục tiêu")]), true)).await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(fs::read_to_string(root.join(rel)).unwrap(), new);
+    assert_eq!(last_subject(&root), format!("CEO sửa {rel}"));
+    assert_eq!(git_out(&root, &["show", "--name-only", "--format=", "HEAD"]), rel);
+    let (_, page) = send(&s, get(&format!("/settings?tab=tai-lieu&file={rel}"))).await;
+    assert!(page.contains("Mục tiêu mới") && page.contains(&format!("CEO sửa {rel}")), "hiện nội dung và lần sửa gần nhất");
+    // Base cũ → xung đột, không ghi
+    let (st, page) = send(&s, post("/settings/tai-lieu", kv(&[("file", rel), ("base", &settings::hash(&cur)), ("text", "# khác\n")]), true)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(page.contains("vừa đổi"));
+    assert_eq!(fs::read_to_string(root.join(rel)).unwrap(), new);
+
+    // Luật máy: sai thì không ghi, đúng thì tạo file
+    let k = "agents/kiem-tra.toml";
+    assert!(!root.join(k).exists());
+    let bad = "[[luat]]\nma = \"K-001\"\nvai_tro = [\"nguoi-la\"]\nloai = \"so_tu\"\n";
+    let (st, page) = send(&s, post("/settings/tai-lieu", kv(&[("file", k), ("base", &settings::hash("")), ("text", bad)]), true)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(page.contains("Chưa lưu được") && page.contains("nguoi-la"), "báo luật sai");
+    assert!(!root.join(k).exists(), "không ghi");
+    let good = "[[luat]]\nma = \"K-001\"\nvai_tro = [\"marketing\"]\nloai = \"so_tu\"\nthong_bao = \"Sai số từ\"\n";
+    let (st, _) = send(&s, post("/settings/tai-lieu", kv(&[("file", k), ("base", &settings::hash("")), ("text", good)]), true)).await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(vo::checks::load(&root).rules.len(), 1);
+
+    // Thêm tài liệu mới vào knowledge/ (chưa có thư mục)
+    let (st, _) = send(&s, post("/settings/tai-lieu", kv(&[("new_dir", "knowledge"), ("new_name", "bang-gia")]), true)).await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(fs::read_to_string(root.join("knowledge/bang-gia.md")).unwrap(), "# bang-gia\n");
+    assert_eq!(last_subject(&root), "CEO thêm knowledge/bang-gia.md");
+    let (st, page) = send(&s, post("/settings/tai-lieu", kv(&[("new_dir", "knowledge"), ("new_name", "bang-gia")]), true)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(page.contains("đã có file"));
+
+    // Đường dẫn ngoài danh sách: từ chối, không ghi
+    let vo_before = fs::read_to_string(root.join("vo.toml")).unwrap();
+    let pm_before = fs::read_to_string(root.join("agents/roles/pm.md")).unwrap();
+    for f in ["vo.toml", "../vo.toml", "company/../vo.toml", "agents/roles/pm.md", "knowledge/../agents/roles/pm.md"] {
+        let cur = fs::read_to_string(root.join(f)).map(|t| vo::frontmatter::normalize(&t)).unwrap_or_default();
+        let (st, _) = send(&s, post("/settings/tai-lieu", kv(&[("file", f), ("base", &settings::hash(&cur)), ("text", "x\n")]), true)).await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{f}");
+    }
+    assert_eq!(fs::read_to_string(root.join("vo.toml")).unwrap(), vo_before);
+    assert_eq!(fs::read_to_string(root.join("agents/roles/pm.md")).unwrap(), pm_before);
+    let (_, page) = send(&s, get("/settings?tab=tai-lieu&file=vo.toml")).await;
+    assert!(page.contains("name=\"file\" value=\"agents/kiem-tra.toml\""), "file lạ trên URL = mở file đầu danh sách");
+    // Trang khác gửi tới: chặn
+    let (st, _) = send(&s, post("/settings/tai-lieu", kv(&[("file", rel), ("base", &settings::hash(&new)), ("text", "# x\n")]), false)).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
 }

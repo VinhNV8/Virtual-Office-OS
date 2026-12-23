@@ -354,13 +354,14 @@ pub fn commit_text(diffs: &[Diff], note: &str) -> (String, String) {
 // ---------- Đợt 2: vai trò, phòng ban (spec mục 4b) ----------
 
 use crate::brain::Brain;
-use crate::config::{AgentCfg, DeptCfg};
+use crate::config::{AgentCfg, DeptCfg, RepoCfg};
 
-/// Loại mục có nhiều bản: `[agents.<tên>]` (vai trò) hoặc `[depts.<tên>]` (phòng ban).
+/// Loại mục có nhiều bản: `[agents.<tên>]` (vai trò), `[depts.<tên>]` (phòng ban) hoặc `[repos.<tên>]` (repo, Đợt 3).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Group {
     Roles,
     Depts,
+    Repos,
 }
 
 impl Group {
@@ -368,6 +369,7 @@ impl Group {
         match s {
             "vai-tro" => Some(Group::Roles),
             "phong-ban" => Some(Group::Depts),
+            "repo" => Some(Group::Repos),
             _ => None,
         }
     }
@@ -375,6 +377,7 @@ impl Group {
         match self {
             Group::Roles => "vai-tro",
             Group::Depts => "phong-ban",
+            Group::Repos => "repo",
         }
     }
     /// Mục cha trong vo.toml.
@@ -382,32 +385,41 @@ impl Group {
         match self {
             Group::Roles => "agents",
             Group::Depts => "depts",
+            Group::Repos => "repos",
         }
     }
     pub fn noun(self) -> &'static str {
         match self {
             Group::Roles => "vai trò",
             Group::Depts => "phòng ban",
+            Group::Repos => "repo",
         }
     }
-    /// File prompt, tương đối từ office/.
-    pub fn prompt_file(self, name: &str) -> String {
+    /// File prompt, tương đối từ office/. Repo không có.
+    pub fn prompt_file(self, name: &str) -> Option<String> {
         match self {
-            Group::Roles => crate::store::role_file(name),
-            Group::Depts => crate::store::dept_file(name),
+            Group::Roles => Some(crate::store::role_file(name)),
+            Group::Depts => Some(crate::store::dept_file(name)),
+            Group::Repos => None,
         }
+    }
+    /// Có khoá `enabled` (mục mới thêm vào luôn tắt).
+    pub fn has_enabled(self) -> bool {
+        self != Group::Repos
     }
     /// Tên theo thứ tự hiện.
     pub fn names(self, cfg: &Config) -> Vec<String> {
         match self {
             Group::Roles => cfg.roles_sorted(),
             Group::Depts => cfg.depts_sorted(),
+            Group::Repos => cfg.repos.keys().cloned().collect(),
         }
     }
     pub fn has(self, cfg: &Config, name: &str) -> bool {
         match self {
             Group::Roles => cfg.agents.contains_key(name),
             Group::Depts => cfg.depts.contains_key(name),
+            Group::Repos => cfg.repos.contains_key(name),
         }
     }
 }
@@ -463,6 +475,18 @@ pub const DEPT_ITEMS: &[Item<DeptCfg>] = &[
     it!("color", "Màu", "#RRGGBB. Trống = màu mặc định.", Kind::Color, true, |d| d.color.clone()),
     it!("order", "Thứ tự", "Số nhỏ đứng trước. Trống = mặc định (software 10, …; phòng mới 1000).", int(-100_000, 100_000), true, |d| opt_i64(d.order)),
     it!("weekly_tokens", "Ngân sách token mỗi tuần", "Của cả phòng. 0 = không giới hạn, chỉ thống kê.", int(0, 1_000_000_000_000), false, |d| d.weekly_tokens.to_string()),
+];
+
+const APPROVE: &[&str] = &["merge", "pr", "branch"];
+
+pub const REPO_ITEMS: &[Item<RepoCfg>] = &[
+    it!("path", "Thư mục repo", "Đã git init, có ít nhất 1 commit. Tuyệt đối, hoặc tính từ office/.", TEXT, false, |r| r.path.clone()),
+    it!("base", "Nhánh gốc", "Worktree của task tách từ nhánh này; Duyệt code merge vào đây.", TEXT, false, |r| r.base.clone()),
+    it!("test", "Lệnh test", "Chạy trong worktree khi coder chuyển task sang review. Đỏ thì trả lại coder, không tốn lượt Reviewer. Trống = không chạy test.", TEXT_OPT, true, |r| r.test.clone()),
+    it!("test_timeout_minutes", "Giới hạn thời gian test (phút)", "", int(1, 1440), false, |r| r.test_timeout_minutes.to_string()),
+    it!("allowed_tools", "Công cụ thêm cho người làm", "Cách nhau dấu phẩy, vd Bash(cargo test:*). Cộng thêm vào công cụ của vai trò khi task thuộc repo này.", Kind::StrListOpt, true, |r| join(&r.allowed_tools)),
+    it!("remote", "Remote", "Remote để đẩy nhánh khi tạo PR draft.", TEXT, false, |r| r.remote.clone()),
+    it!("approve", "Bấm Duyệt code thì", "merge = merge vào nhánh gốc trên máy; pr = đẩy nhánh, mở PR draft; branch = chỉ giữ nhánh. Trống = có remote và gh thì pr, không thì merge.", Kind::Choice(APPROVE), true, |r| r.approve.trim().to_string()),
 ];
 
 /// Bảng ở `path` (vd `["agents", "pm"]`); thiếu thì tạo (bảng cha tạo dạng ẩn, không có dòng `[agents]` riêng).
@@ -523,6 +547,7 @@ pub fn edit_entry(text: &str, cfg: &Config, g: Group, name: &str, form: &HashMap
     match g {
         Group::Roles => edit_items(t, &prefix, ROLE_ITEMS, cfg.agents.get(name).ok_or_else(|| one(format!("không có vai trò `{name}`")))?, form, &mut diffs, &mut errs),
         Group::Depts => edit_items(t, &prefix, DEPT_ITEMS, cfg.depts.get(name).ok_or_else(|| one(format!("không có phòng ban `{name}`")))?, form, &mut diffs, &mut errs),
+        Group::Repos => edit_items(t, &prefix, REPO_ITEMS, cfg.repos.get(name).ok_or_else(|| one(format!("không có repo `{name}`")))?, form, &mut diffs, &mut errs),
     }
     if !errs.is_empty() {
         return Err(errs);
@@ -549,8 +574,8 @@ pub fn check_name(cfg: &Config, g: Group, name: &str, file_exists: bool) -> Resu
     if g.has(cfg, name) {
         return Err(format!("đã có {} `{name}`", g.noun()));
     }
-    if file_exists {
-        return Err(format!("đã có file `{}` (không có trong vo.toml). Xoá hoặc đổi tên file đó trước", g.prompt_file(name)));
+    if let (true, Some(f)) = (file_exists, g.prompt_file(name)) {
+        return Err(format!("đã có file `{f}` (không có trong vo.toml). Xoá hoặc đổi tên file đó trước"));
     }
     Ok(())
 }
@@ -569,23 +594,29 @@ fn bump(t: &mut toml_edit::Table, after: isize) {
     }
 }
 
-/// Thêm `[<mục>.<name>]`: sao chép từ `copy` (cấu hình, trừ tên hiển thị, màu, thứ tự, mô tả) hoặc từ mặc định.
-/// Mục mới luôn tắt. Đặt ngay sau các mục cùng loại.
-pub fn add_entry(text: &str, g: Group, name: &str, copy: Option<&str>, label: &str) -> Result<String, String> {
+/// Thêm `[<mục>.<name>]`: sao chép từ `copy` (cấu hình, trừ tên hiển thị, màu, thứ tự, mô tả; với repo trừ `path`)
+/// hoặc từ mặc định, rồi đặt các khoá trong `init` (giá trị trống thì bỏ qua): `label` cho vai trò / phòng ban, `path` cho repo.
+/// Vai trò, phòng ban mới luôn tắt. Đặt ngay sau các mục cùng loại.
+pub fn add_entry(text: &str, g: Group, name: &str, copy: Option<&str>, init: &[(&str, &str)]) -> Result<String, String> {
+    if g == Group::Repos && !init.iter().any(|(k, v)| *k == "path" && !v.trim().is_empty()) {
+        return Err("repo mới cần `path` (thư mục repo)".into());
+    }
     let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| format!("vo.toml lỗi cú pháp: {e}"))?;
     let parent = table_at(&mut doc, &[g.section()])?;
     let mut t = match copy {
         Some(src) => {
             let mut t = parent.get(src).and_then(|i| i.as_table()).cloned().ok_or_else(|| format!("không có {} `{src}` để sao chép", g.noun()))?;
             t.decor_mut().clear();
-            for k in ["label", "color", "order", "description"] {
+            for k in ["label", "color", "order", "description", "path"] {
                 t.remove(k);
             }
             t
         }
         None => {
             let mut t = toml_edit::Table::new();
-            t.insert("enabled", toml_edit::value(false));
+            if g.has_enabled() {
+                t.insert("enabled", toml_edit::value(false));
+            }
             match g {
                 Group::Roles => {
                     t.insert("model", toml_edit::value("sonnet"));
@@ -597,13 +628,21 @@ pub fn add_entry(text: &str, g: Group, name: &str, copy: Option<&str>, label: &s
                 Group::Depts => {
                     t.insert("weekly_tokens", toml_edit::value(0));
                 }
+                Group::Repos => {
+                    t.insert("path", toml_edit::value(""));
+                    t.insert("base", toml_edit::value("main"));
+                }
             }
             t
         }
     };
-    put(&mut t, "enabled", Some(false.into()));
-    if !label.trim().is_empty() {
-        put(&mut t, "label", Some(label.trim().into()));
+    if g.has_enabled() {
+        put(&mut t, "enabled", Some(false.into()));
+    }
+    for (k, v) in init {
+        if !v.trim().is_empty() {
+            put(&mut t, k, Some(v.trim().into()));
+        }
     }
     let last = parent.iter().filter_map(|(_, i)| i.as_table()?.position()).max();
     t.set_position(None);
@@ -640,6 +679,7 @@ pub fn delete_blockers(o: &crate::store::Office, g: Group, name: &str) -> Vec<St
         .filter(|t| match g {
             Group::Roles => t.owner == name,
             Group::Depts => t.dept == name,
+            Group::Repos => t.repo == name,
         })
         .map(|t| t.id.as_str())
         .collect();
@@ -666,7 +706,65 @@ pub fn prompt_template(g: Group, name: &str, label: &str) -> String {
             "# Phòng {label}\n\n## Phục vụ việc gì\n<Phòng này làm cho ai, việc gì.>\n\n## Mục tiêu & KPI\n- <KPI.>\n\n\
              ## Khán giả & giọng văn\n- <Người đọc, giọng văn.>\n\n## Kiến thức cần đọc\n- `knowledge/products.md`\n\n## Lưu ý riêng\n- <Lưu ý.>\n"
         ),
+        Group::Repos => String::new(),
     }
+}
+
+// ---------- Đợt 3: luật máy và tài liệu (spec mục 4c.2) ----------
+
+/// Thư mục có tài liệu `.md` CEO sửa được trên web.
+pub const DOC_DIRS: [&str; 2] = ["company", "knowledge"];
+/// Cỡ tối đa 1 tài liệu `.md`.
+pub const DOC_MAX: usize = 256 * 1024;
+
+/// Các file sửa được ở tab Luật & tài liệu, theo thứ tự hiện: luật máy, rồi `company/*.md`, `knowledge/*.md` (đang có).
+pub fn doc_files(root: &std::path::Path) -> Vec<String> {
+    let mut v = vec![crate::checks::FILE.to_string()];
+    for d in DOC_DIRS {
+        let mut names: Vec<String> = std::fs::read_dir(root.join(d))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .filter_map(|e| e.file_name().to_str().map(str::to_string))
+            .filter(|n| n.ends_with(".md"))
+            .collect();
+        names.sort();
+        v.extend(names.into_iter().map(|n| format!("{d}/{n}")));
+    }
+    v
+}
+
+/// Lỗi của nội dung mới cho `rel` (rỗng = ghi được).
+pub fn check_doc(rel: &str, text: &str, cfg: &Config) -> Vec<String> {
+    if rel == crate::checks::FILE {
+        return crate::checks::check_text(text, cfg);
+    }
+    let mut v = vec![];
+    if text.trim().is_empty() {
+        v.push("nội dung không được để trống".to_string());
+    }
+    if text.len() > DOC_MAX {
+        v.push(format!("file dài {} KB, tối đa {} KB", text.len() / 1024, DOC_MAX / 1024));
+    }
+    v
+}
+
+/// Đường dẫn của tài liệu mới `<dir>/<name>.md` (chưa có).
+pub fn new_doc(root: &std::path::Path, dir: &str, name: &str) -> Result<String, String> {
+    if !DOC_DIRS.contains(&dir) {
+        return Err(format!("chỉ thêm được vào {}", DOC_DIRS.join("/, ") + "/"));
+    }
+    let name = name.trim().trim_end_matches(".md");
+    let ok = !name.is_empty() && name.len() <= 40 && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') && !name.starts_with('-');
+    if !ok {
+        return Err(format!("tên `{name}` chỉ gồm a–z, 0–9 và -, tối đa 40 ký tự"));
+    }
+    let rel = format!("{dir}/{name}.md");
+    if root.join(&rel).exists() {
+        return Err(format!("đã có file `{rel}`"));
+    }
+    Ok(rel)
 }
 
 #[cfg(test)]
@@ -822,7 +920,7 @@ mod tests {
     #[test]
     fn add_copy_and_remove() {
         let c = Config::parse(TEAM).unwrap();
-        let t = add_entry(TEAM, Group::Roles, "tester", Some("coder"), "Kiểm thử").unwrap();
+        let t = add_entry(TEAM, Group::Roles, "tester", Some("coder"), &[("label", "Kiểm thử")]).unwrap();
         let n = Config::parse(&t).unwrap();
         let a = &n.agents["tester"];
         assert!(!a.enabled, "mục mới luôn tắt");
@@ -830,19 +928,96 @@ mod tests {
         let (i_new, i_dept) = (t.find("[agents.tester]").unwrap(), t.find("# ---- Phòng ban ----").unwrap());
         assert!(t.find("[agents.coder]").unwrap() < i_new && i_new < i_dept, "nằm ngay sau các vai trò:\n{t}");
         assert!(!t.contains("[agents.tester]           # người viết code"), "không chép ghi chú tiêu đề");
-        let t2 = add_entry(TEAM, Group::Depts, "hr", None, "").unwrap();
+        let t2 = add_entry(TEAM, Group::Depts, "hr", None, &[]).unwrap();
         let n2 = Config::parse(&t2).unwrap();
         assert!(!n2.depts["hr"].enabled);
         assert!(t2.find("[depts.hr]").unwrap() < t2.find("[room]").unwrap(), "{t2}");
         let back = remove_entry(&t, Group::Roles, "tester").unwrap();
         assert!(!Config::parse(&back).unwrap().agents.contains_key("tester"));
         assert!(remove_entry(TEAM, Group::Roles, "khong-co").is_err());
-        assert!(add_entry(TEAM, Group::Roles, "x", Some("khong-co"), "").is_err());
+        assert!(add_entry(TEAM, Group::Roles, "x", Some("khong-co"), &[]).is_err());
         // Tên
         assert!(check_name(&c, Group::Roles, "data-1", false).is_ok());
         for bad in ["Data", "1a", "a b", "ceo", "all", "coder", ""] {
             assert!(check_name(&c, Group::Roles, bad, false).is_err(), "{bad}");
         }
         assert!(check_name(&c, Group::Roles, "moi", true).unwrap_err().contains("đã có file"));
+    }
+
+    // ---------- Đợt 3 ----------
+
+    fn with_repo() -> String {
+        format!("{TEAM}\n[repos.web]                # repo thử\npath = \"D:/web\"\nbase = \"main\"\ntest = \"npm test\"   # chạy test\ntest_timeout_minutes = 5\nallowed_tools = [\"Bash(npm test:*)\"]\nremote = \"origin\"\n")
+    }
+
+    #[test]
+    fn edit_repo_and_unchanged_form_changes_nothing() {
+        let text = with_repo();
+        let c = Config::parse(&text).unwrap();
+        let mut f = entry_form(REPO_ITEMS, &c.repos["web"]);
+        assert!(edit_entry(&text, &c, Group::Repos, "web", &f).unwrap().diffs.is_empty());
+        f.insert("test".into(), "npm run test".into());
+        f.insert("approve".into(), "branch".into());
+        let e = edit_entry(&text, &c, Group::Repos, "web", &f).unwrap();
+        assert_eq!(e.diffs.len(), 2);
+        assert!(e.text.contains("test = \"npm run test\"   # chạy test") && e.text.contains("[repos.web]                # repo thử"), "{}", e.text);
+        assert_eq!(Config::parse(&e.text).unwrap().repos["web"].approve, "branch");
+        // Bắt buộc và khoảng số
+        f.insert("path".into(), " ".into());
+        f.insert("test_timeout_minutes".into(), "0".into());
+        f.insert("approve".into(), "push".into());
+        let errs = edit_entry(&text, &c, Group::Repos, "web", &f).unwrap_err();
+        assert_eq!(errs.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["path", "test_timeout_minutes", "approve"]);
+    }
+
+    #[test]
+    fn add_repo_sets_path_without_enabled() {
+        let text = with_repo();
+        assert!(add_entry(&text, Group::Repos, "api", None, &[("path", " ")]).unwrap_err().contains("path"));
+        let t = add_entry(&text, Group::Repos, "api", None, &[("path", "D:/api")]).unwrap();
+        let r = &Config::parse(&t).unwrap().repos["api"];
+        assert_eq!((r.path.as_str(), r.base.as_str()), ("D:/api", "main"));
+        let block = &t[t.find("[repos.api]").unwrap()..];
+        assert!(!block.contains("enabled"), "repo không có enabled:\n{block}");
+        // Sao chép: lấy cấu hình, không lấy path
+        let t = add_entry(&text, Group::Repos, "web2", Some("web"), &[("path", "D:/web2")]).unwrap();
+        let r = &Config::parse(&t).unwrap().repos["web2"];
+        assert_eq!((r.path.as_str(), r.test.as_str(), r.test_timeout_minutes), ("D:/web2", "npm test", 5));
+        let c = Config::parse(&text).unwrap();
+        assert!(check_name(&c, Group::Repos, "web", false).is_err());
+        assert!(check_name(&c, Group::Repos, "api", true).is_ok(), "repo không có file prompt");
+    }
+
+    #[test]
+    fn rules_file_checked_before_saving() {
+        let c = Config::parse(TEAM).unwrap();
+        let rel = crate::checks::FILE;
+        assert!(check_doc(rel, "", &c).is_empty(), "file rỗng = không có luật");
+        assert!(check_doc(rel, "[[luat]]\nma = \"K-001\"\nvai_tro = [\"coder\"]\nloai = \"so_tu\"\n", &c).is_empty());
+        assert!(check_doc(rel, "[[luat]\nma = 1", &c)[0].contains("TOML"));
+        let p = check_doc(rel, "[[luat]]\nma = \"K-1\"\nloai = \"so_tu\"\n[[luat]]\nma = \"K-002\"\nloai = \"la\"\n[[luat]]\nma = \"K-003\"\nloai = \"co_file\"\n", &c);
+        assert_eq!(p.len(), 3, "{p:?}");
+        let p = check_doc(rel, "[[luat]]\nma = \"K-001\"\nvai_tro = [\"nguoi-la\"]\nphong = [\"software\", \"hr\"]\nloai = \"so_tu\"\n", &c);
+        assert!(p.len() == 2 && p[0].contains("nguoi-la") && p[1].contains("hr"), "{p:?}");
+        // Tài liệu .md
+        assert!(check_doc("knowledge/a.md", "# A\n", &c).is_empty());
+        assert!(!check_doc("knowledge/a.md", " \n", &c).is_empty());
+        assert!(!check_doc("knowledge/a.md", &"x".repeat(DOC_MAX + 1), &c).is_empty());
+    }
+
+    #[test]
+    fn doc_list_and_new_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        for f in ["knowledge/b.md", "knowledge/a.md", "company/goals.md", "company/ghi-chu.txt"] {
+            std::fs::create_dir_all(r.join(f).parent().unwrap()).unwrap();
+            std::fs::write(r.join(f), "x").unwrap();
+        }
+        assert_eq!(doc_files(r), ["agents/kiem-tra.toml", "company/goals.md", "knowledge/a.md", "knowledge/b.md"]);
+        assert_eq!(new_doc(r, "knowledge", "bang-gia").unwrap(), "knowledge/bang-gia.md");
+        assert_eq!(new_doc(r, "company", "moi.md").unwrap(), "company/moi.md");
+        for (d, n) in [("knowledge", "a"), ("agents", "x"), ("..", "x"), ("knowledge", "../x"), ("knowledge", "Bang Gia"), ("knowledge", ""), ("knowledge", "-x")] {
+            assert!(new_doc(r, d, n).is_err(), "{d}/{n}");
+        }
     }
 }
