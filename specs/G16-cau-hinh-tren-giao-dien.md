@@ -1,6 +1,6 @@
 # G16 · Cấu hình trên giao diện
 
-> Trạng thái: **CEO đã duyệt hướng làm** (22/12/2026, trong phiên Claude Code). **Đợt 1 đang chạy** (main aba6546). **Đợt 2 đang chạy** (main ac560c7). **Đợt 3 code xong** trên nhánh `g16-dot3` (23/12/2026), chưa merge. CEO đồng ý Đợt 2 ngày 22/12/2026, tức là bỏ dòng "Sửa prompt trực tiếp trên UI" khỏi danh sách ngoài phạm vi của PLAN.md mục 9.
+> Trạng thái: **CEO đã duyệt hướng làm** (22/12/2026, trong phiên Claude Code). **Đợt 1 đang chạy** (main aba6546). **Đợt 2 đang chạy** (main ac560c7). **Đợt 3 đang chạy** (main aefa40c). CEO đồng ý Đợt 2 ngày 22/12/2026, tức là bỏ dòng "Sửa prompt trực tiếp trên UI" khỏi danh sách ngoài phạm vi của PLAN.md mục 9.
 > Lý do: mọi thiết lập phải sửa tay trong `office/vo.toml`. Sửa tay lúc có agent đang chạy thì bộ kiểm tra phạm vi ghi (`guard.rs`) đổ lỗi cho agent và hoàn tác cả lần chạy. Việc này đã xảy ra ngày 22/12/2026 (RUN-20261222-122704, office 260315d).
 > Chưa có DEC. Ghi DEC khi CEO nghiệm thu Đợt 1.
 
@@ -221,3 +221,4 @@ CEO đồng ý làm ngày 23/12/2026.
   - `kiem-tra.toml` thật qua bước kiểm tra mới.
   - Nút Kiểm tra báo `sandbox` OK.
   - Chưa xem giao diện trên trình duyệt.
+- 23/12/2026: **Đợt 3 đã merge** vào main aefa40c và đóng gói `bin/vo.exe` (bản cũ ở `bin/vo.exe.truoc-G16-dot3`). Server chạy bản mới từ 10:04; lúc dừng bản cũ không có lần chạy nào. Đã mở được tab Repo, nút Kiểm tra (`sandbox` OK), tab Luật & tài liệu và các trang cũ.
