@@ -386,6 +386,9 @@ impl AppState {
         let external = h.external.lock().unwrap().clone();
         let peers = h.peers.lock().unwrap().clone();
         let mut o = runner::finalize(&self.0.root, &h.spec, before, ex, &external, &peers, runner::now())?;
+        for r in self.active_runs().iter().filter(|r| r.spec.run_id != h.spec.run_id) {
+            r.external.lock().unwrap().extend(o.system_files.iter().cloned());
+        }
         if git::is_repo(&self.0.root) {
             let g = self.config().map(|c| c.git).unwrap_or_default();
             let msg = format!("{}\n\n{}", o.commit_subject, o.note);

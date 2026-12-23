@@ -136,7 +136,8 @@ async fn one_request_runs_to_done_without_ceo() {
     assert_eq!(targets, ["REQ-0003", "T-0002", "T-0002"], "lập kế hoạch → làm → kiểm duyệt");
     let cmds: Vec<Cmd> = runs.iter().map(|(r, _)| s.run_handle(r).unwrap().spec.cmd).collect();
     assert_eq!(cmds, [Cmd::Plan, Cmd::Work, Cmd::Review]);
-    assert_eq!(status(&root, "inbox/REQ-0003.md"), "approved");
+    assert_eq!(status(&root, "inbox/REQ-0003.md"), "done", "duyệt xong task cuối: hệ thống đóng dự án và REQ");
+    assert_eq!(status(&root, "projects/P-003-tu-dong/project.md"), "done");
     assert_eq!(status(&root, "projects/P-003-tu-dong/tasks/T-0002.md"), "done");
     assert_eq!(errors(&root), Vec::<String>::new());
     assert!(s.tick().is_none(), "hết việc");
@@ -549,4 +550,39 @@ async fn auto_workers_halve_on_rate_limit_and_remember() {
     let s2 = AppState::new(root.clone());
     s2.refresh().unwrap();
     assert_eq!(s2.workers(), 2, "mở lại vẫn giữ mức đã học");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reviews_in_one_project_run_together_and_the_system_closes_it() {
+    // Reviewer chỉ ghi file task: 2 lần duyệt cùng dự án chạy cùng lúc. Bài học do hệ thống chép, đánh số lần lượt;
+    // duyệt xong task cuối thì hệ thống đóng dự án và REQ.
+    let (_t, root, s) = setup(&[("T-0002", "review", "high", "[]", "slow lesson"), ("T-0003", "review", "medium", "[]", "slow lesson")], &[]);
+    workers(&s, &root, 3);
+    let runs = s.tick_all();
+    let targets: Vec<String> = runs.iter().map(|r| s.run_handle(r).unwrap().spec.target.clone()).collect();
+    assert_eq!(targets, ["T-0002", "T-0003"], "2 Reviewer cùng dự án chạy cùng lúc");
+    wait_all(&s, &runs).await;
+    for (r, id) in runs.iter().zip(["T-0002", "T-0003"]) {
+        assert_eq!(run_json(&root, r)["violations"], serde_json::json!([]), "{r}");
+        assert_eq!(status(&root, &tf(id)), "done");
+    }
+    let lessons = read(&root, "memory/lessons.md");
+    assert!(lessons.contains("## LES-0003 · ") && lessons.contains("## LES-0004 · "), "{lessons}");
+    assert_eq!(lessons.matches("bài học giả lập của T-000").count(), 2);
+    let (a, b) = (read(&root, &tf("T-0002")), read(&root, &tf("T-0003")));
+    assert!(a.contains("### LES-000") && b.contains("### LES-000") && !a.contains("### [marketing]"), "{a}\n{b}");
+    assert_eq!(status(&root, &format!("{P2}/project.md")), "done", "{}", read(&root, &format!("{P2}/project.md")));
+    assert!(read(&root, &format!("{P2}/project.md")).contains("[system] Dự án P-002 xong: cả 2 task đã done"));
+    assert_eq!(status(&root, "inbox/REQ-0002.md"), "done");
+    let st = Command::new("git").arg("-C").arg(&root).args(["status", "--porcelain"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&st.stdout), "", "bài học, dự án, REQ đều đã commit");
+}
+
+#[test]
+fn reviewer_scope_is_only_the_task_file() {
+    let (_t, root, _s) = setup(&[("T-0002", "review", "high", "[]", "ok")], &[]);
+    let opts = Options { bin: Some(PathBuf::from(FAKE)), timeout: None };
+    let spec = runner::prepare(&root, &opts, "T-0002", runner::now(), &[]).unwrap();
+    assert_eq!(spec.cmd, Cmd::Review);
+    assert_eq!(spec.write, [tf("T-0002")], "không còn memory/lessons.md, project.md, REQ");
 }

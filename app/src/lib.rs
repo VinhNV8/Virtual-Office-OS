@@ -33,6 +33,7 @@ pub mod settings;
 pub mod standup;
 pub mod store;
 pub mod watch;
+pub mod wrapup;
 pub mod web;
 
 use std::path::{Path, PathBuf};

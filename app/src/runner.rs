@@ -1130,6 +1130,9 @@ pub struct Outcome {
     /// Câu báo kết quả cho CEO
     pub note: String,
     pub files: Vec<String>,
+    /// File hệ thống ghi thay agent sau khi duyệt (bài học, đóng dự án): nằm ngoài vùng ghi của lần chạy,
+    /// nên các lần chạy khác đang diễn ra phải coi là thay đổi từ ngoài (như CEO sửa qua web).
+    pub system_files: Vec<String>,
     pub commit_subject: String,
     pub result: RunResult,
 }
@@ -1778,6 +1781,16 @@ pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external
                 format!("Lần chạy kết thúc `{}`. {} vẫn ở `{cur}`.", e.as_str(), spec.target)
             }
         };
+        if spec.cmd == Cmd::Review && exit == RunExit::Ok {
+            match wrap_up(root, spec, now) {
+                Ok((sys, note)) => {
+                    files.extend(sys.iter().cloned());
+                    out.system_files = sys;
+                    out.note.push_str(&note);
+                }
+                Err(e) => out.note.push_str(&format!(" (Chưa chép bài học / đóng dự án được: {e:#})")),
+            }
+        }
         // B6: commit thay đổi trong worktree lên nhánh; task sang `review` thì chạy test, đỏ thì trả lại người làm ngay
         if let Some(r) = spec.repo.as_ref().filter(|_| spec.cmd == Cmd::Work) {
             let (rc, rt) = repo_after_work(root, spec, r, ex, exit, now, &mut files)?;
@@ -1875,6 +1888,28 @@ pub fn finalize(root: &Path, spec: &Spec, before: &Snapshot, ex: &Exec, external
     out.commit_subject = format!("{} {} {}: {}", spec.run_id, spec.target, spec.agent, head);
     out.summary = summary;
     Ok(out)
+}
+
+/// Sau 1 lần duyệt ổn: chép bài học Reviewer viết trong file task sang `memory/lessons.md`, và đóng dự án
+/// (cùng REQ) khi mọi task đã đóng. Reviewer chỉ ghi file task, phần chung này hệ thống ghi ([`crate::wrapup`]).
+/// Trả (file hệ thống đã ghi, câu thêm vào thông báo).
+fn wrap_up(root: &Path, spec: &Spec, now: NaiveDateTime) -> Result<(Vec<String>, String)> {
+    let mut files = vec![];
+    let mut note = String::new();
+    let ids = crate::wrapup::harvest_lessons(root, &spec.target_path, &now.format("%Y-%m-%d").to_string())?;
+    if !ids.is_empty() {
+        files.push(crate::wrapup::LESSONS.to_string());
+        note.push_str(&format!(" Chép bài học {} vào {}.", ids.join(", "), crate::wrapup::LESSONS));
+    }
+    let o = Office::load(root);
+    if let Some(t) = o.tasks.iter().find(|t| t.path == spec.target_path) {
+        let edits = crate::wrapup::close_project(&o, t, None);
+        if !edits.is_empty() {
+            files.extend(crate::wrapup::apply(root, &edits, |m| format!("- {} [system] {} ({})", ts(now), one_line(m), spec.run_id))?);
+            note.push_str(&crate::wrapup::summary(&edits));
+        }
+    }
+    Ok((files, note))
 }
 
 // ---------- 4. Khôi phục khi khởi động (G7.4) ----------

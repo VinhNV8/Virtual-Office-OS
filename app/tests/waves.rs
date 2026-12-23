@@ -248,7 +248,8 @@ fn reviewer_may_not_close_ongoing_project() {
     w(&root, &format!("{OPS}/project.md"), &p);
     let after = Snapshot::take(&root);
     let v = runner::violations(&root, &spec, &before, &after, &Snapshot::diff(&before, &after));
-    assert!(v.iter().any(|x| x.contains("P-000-van-hanh/project.md") && x.contains("`active` → `done`")), "{v:?}");
+    // Reviewer chỉ ghi file task: sửa project.md nào cũng là ghi ngoài phạm vi
+    assert!(v.iter().any(|x| x.contains("ngoài phạm vi") && x.contains("P-000-van-hanh/project.md")), "{v:?}");
 }
 
 #[test]
@@ -295,4 +296,41 @@ async fn pages_show_waves_and_wave_approval() {
 
     let body = get(&s, "/tasks/T-0002").await;
     assert!(body.contains("Đợt REQ-0002 chưa được duyệt"), "nút chạy báo chờ duyệt đợt");
+}
+
+/// Hệ thống (thay Reviewer) đóng theo đợt: đợt xong thì đóng REQ của đợt; dự án chỉ đóng khi không còn đợt nào mở.
+#[test]
+fn last_task_of_a_wave_closes_its_request_then_the_project() {
+    let (_t, root) = setup("approved");
+    w(&root, &format!("{P1}/tasks/T-0002.md"), &task("T-0002", "P-001", "review", "REQ-0002"));
+    w(&root, "inbox/REQ-0003.md", &req("REQ-0003", "awaiting_approval", "P-001"));
+    let p = read(&root, &format!("{P1}/project.md")).replace("requests: [REQ-0001, REQ-0002]", "requests: [REQ-0001, REQ-0002, REQ-0003]");
+    w(&root, &format!("{P1}/project.md"), &p);
+    let ch = ceo(&root).task_action("T-0002", &vo::ops::TaskAction::Accept, "").unwrap();
+    let r = read(&root, "inbox/REQ-0002.md");
+    assert!(r.contains("\nstatus: done\n") && r.contains("[ceo] Đợt xong: cả 1 task của REQ-0002 đã done"), "{r}");
+    assert!(read(&root, &format!("{P1}/project.md")).contains("\nstatus: active\n"), "REQ-0003 còn mở: dự án chưa xong");
+    assert!(ch.flash.contains("Đợt xong") && !ch.flash.contains("Dự án P-001 xong"), "{}", ch.flash);
+
+    // Không còn đợt nào mở: đóng cả dự án
+    w(&root, "inbox/REQ-0003.md", &req("REQ-0003", "rejected", "P-001"));
+    w(&root, "inbox/REQ-0002.md", &req("REQ-0002", "approved", "P-001"));
+    w(&root, &format!("{P1}/tasks/T-0002.md"), &task("T-0002", "P-001", "review", "REQ-0002"));
+    let ch = ceo(&root).task_action("T-0002", &vo::ops::TaskAction::Accept, "").unwrap();
+    assert!(read(&root, &format!("{P1}/project.md")).contains("[ceo] Dự án P-001 xong: cả 2 task đã done"));
+    assert!(read(&root, "inbox/REQ-0002.md").contains("\nstatus: done\n"));
+    assert!(ch.flash.contains("Dự án P-001 xong"), "{}", ch.flash);
+}
+
+#[test]
+fn ongoing_project_only_closes_the_wave() {
+    let (_t, root) = setup("approved");
+    with_ongoing(&root);
+    let p = read(&root, &format!("{OPS}/project.md")).replace("requests: []", "requests: [REQ-0009]");
+    w(&root, &format!("{OPS}/project.md"), &p);
+    w(&root, "inbox/REQ-0009.md", &req("REQ-0009", "approved", "P-000"));
+    w(&root, &format!("{OPS}/tasks/T-0003.md"), &task("T-0003", "P-000", "review", "REQ-0009"));
+    ceo(&root).task_action("T-0003", &vo::ops::TaskAction::Accept, "").unwrap();
+    assert!(read(&root, "inbox/REQ-0009.md").contains("\nstatus: done\n"));
+    assert!(read(&root, &format!("{OPS}/project.md")).contains("\nstatus: active\n"), "dự án thường trực không đóng");
 }
