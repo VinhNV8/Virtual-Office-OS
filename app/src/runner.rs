@@ -877,6 +877,10 @@ pub fn prepare_as(root: &Path, opts: &Options, target: &str, now: NaiveDateTime,
     // Hồ sơ nhân viên ghi ra file cạnh log của lần chạy (để CEO xem lại agent đã được dặn gì)
     let profile_rel = format!("runs/{}/{run_id}.profile.md", now.format("%Y-%m"));
     let mut args = brain.args(&crate::brain::Invocation { cfg, agent: a, profile: &root.join(&profile_rel) });
+    if cmd == Cmd::Intake && cfg.intake.typing {
+        // G17 Đợt 2: chữ của PM hiện dần trong trang chat
+        args.extend(brain.partial_flag().map(String::from));
+    }
     let mut task_prompt = prompt(root, cmd, target, &run_id)?;
     if cmd == Cmd::Intake {
         let c = crate::chat::load(root, target)?;

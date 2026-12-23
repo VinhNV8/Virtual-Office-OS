@@ -20,7 +20,7 @@
 <div class="split">
   <section class="card pad" aria-labelledby="log-h">
     <div class="row between"><h2 id="log-h">Nhật ký chạy</h2>{% if running %}<span class="small muted"><span class="dot dot-doing pulse"></span>Đang chạy · cập nhật mỗi giây</span>{% endif %}</div>
-    <ol class="live" id="live"{% if running %} data-live="{{ id }}" data-next="{{ events.len() }}"{% endif %} aria-live="polite">
+    <ol class="live" id="live"{% if running %} data-live="{{ id }}" data-next="{{ next }}"{% endif %} aria-live="polite">
       {% for e in events %}<li class="lv-{{ e.kind }}"><span class="lv-t">{{ e.t }}s</span><span class="lv-x">{{ e.text }}</span></li>{% else %}<li class="empty">Chưa có dòng nào</li>{% endfor %}
     </ol>
   </section>

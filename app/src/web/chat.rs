@@ -2,7 +2,7 @@
 //! Đọc thẳng file `chat/CHAT-xxxx.jsonl` (nhỏ, chỉ CEO mở). Ghi qua [`crate::ops::Ceo`] (`apply`), lượt PM qua `start_run`.
 
 use super::fmt::{self, esc};
-use super::pages::{self, Nav, Opt};
+use super::pages::{self, ChatFollow, MilestoneItem, Nav, Opt, PlanCard};
 use super::{AppState, F, Page, done, forbidden, html, not_found, val};
 use crate::chat::{Chat, Message, State as CState};
 use askama::Template;
@@ -58,6 +58,15 @@ struct ChatPage {
     req: String,
     draft: Option<DraftView>,
     today: String,
+    /// Đợt 2: thẻ tiến độ của yêu cầu đã giao
+    follow: Option<ChatFollow>,
+}
+
+#[derive(Template)]
+#[template(path = "plan_card_one.html")]
+struct PlanOne<'a> {
+    p: &'a PlanCard,
+    back: String,
 }
 
 fn state(c: &Chat) -> (&'static str, &'static str, String) {
@@ -94,6 +103,48 @@ fn message_html(m: &Message) -> String {
     h + "</li>"
 }
 
+fn milestone_html(m: &MilestoneItem) -> String {
+    let text = if m.href.is_empty() { esc(&m.text) } else { format!("<a href=\"{}\">{}</a>", esc(&m.href), esc(&m.text)) };
+    let unblock = if m.unblock.is_empty() { String::new() } else { format!(" · <a href=\"{}\">Gỡ chặn</a>", esc(&m.unblock)) };
+    format!("<li class=\"cm-ms ms-{}\"><span class=\"ms-t\">{}</span> {text}{unblock}</li>", m.kind, esc(m.ts.get(11..).unwrap_or(&m.ts)))
+}
+
+/// Đợt 2: tin và mốc xen nhau theo giờ (cùng phút thì tin trước), thẻ duyệt kế hoạch ngay sau mốc "Kế hoạch xong" cuối
+/// (không có mốc đó thì ở cuối). Quá [`crate::chat::MILESTONES_SHOWN`] mốc thì các mốc cũ gói trong 1 `<details>`.
+fn timeline(c: &Chat, f: Option<&ChatFollow>, back: &str) -> String {
+    let Some(f) = f else { return c.messages.iter().map(message_html).collect() };
+    let ms = &f.milestones;
+    let hidden = ms.len().saturating_sub(crate::chat::MILESTONES_SHOWN);
+    let plan_at = f.plan.as_ref().map(|_| ms.iter().rposition(|m| m.kind == "plan").map(|i| i + 1).unwrap_or(ms.len()));
+    let plan_html = || {
+        f.plan.as_ref().map(|p| format!("<li class=\"cm-card\">{}</li>", PlanOne { p, back: back.to_string() }.render().unwrap_or_default())).unwrap_or_default()
+    };
+    let mut out = String::new();
+    let mut msgs = c.messages.iter().peekable();
+    for (i, m) in ms.iter().enumerate() {
+        while let Some(x) = msgs.next_if(|x| crate::chat::minute(&x.ts) <= m.ts) {
+            out += &message_html(x);
+        }
+        if hidden > 0 && i == 0 {
+            let list: String = ms[..hidden].iter().map(milestone_html).collect();
+            out += &format!("<li class=\"cm-ms\"><details><summary>Xem tất cả {} mốc</summary><ol class=\"ms-old\">{list}</ol></details></li>", ms.len());
+        }
+        if i >= hidden {
+            out += &milestone_html(m);
+        }
+        if plan_at == Some(i + 1) {
+            out += &plan_html();
+        }
+    }
+    for x in msgs {
+        out += &message_html(x);
+    }
+    if plan_at == Some(0) {
+        out += &plan_html();
+    }
+    out
+}
+
 fn running_of(s: &AppState, id: &str) -> String {
     s.active_runs().iter().find(|r| r.spec.target == id && r.spec.cmd == crate::runner::Cmd::Intake).map(|r| r.spec.run_id.clone()).unwrap_or_default()
 }
@@ -104,6 +155,7 @@ fn chat_page(s: &AppState, c: Option<&Chat>) -> anyhow::Result<askama::Result<St
     let Some(c) = c else {
         return Ok(ChatPage {
             nav: pages::nav_for(s, "inbox")?,
+            follow: None,
             id: String::new(),
             messages: String::new(),
             running: String::new(),
@@ -134,10 +186,15 @@ fn chat_page(s: &AppState, c: Option<&Chat>) -> anyhow::Result<askama::Result<St
             needs_plan_approval: d.needs_plan_approval,
         })
     });
+    let giao = c.messages.iter().rev().find(|m| m.kind == "giao" && !m.req.is_empty());
+    let back = format!("/chat/{}", c.id);
+    let (nav, follow) = pages::chat_follow(s, giao.map(|m| (m.req.as_str(), m.ts.as_str())), &back)?;
+    let messages = timeline(c, follow.as_ref(), &back);
     Ok(ChatPage {
-        nav: pages::nav_for(s, "inbox")?,
+        nav,
+        follow,
         id: c.id.clone(),
-        messages: c.messages.iter().map(message_html).collect(),
+        messages,
         stalled: running.is_empty() && c.awaiting_pm() && c.pm_turns() < cfg.max_turns,
         running,
         open: c.is_open(),

@@ -7,7 +7,7 @@ use serde_json::Value;
 pub struct LiveEvent {
     /// Giây kể từ lúc bắt đầu chạy.
     pub t: u64,
-    /// `tool` · `text` · `error` · `result` · `info`
+    /// `tool` · `text` · `error` · `result` · `info` · `delta` (mẩu chữ đang viết, G17 Đợt 2)
     pub kind: &'static str,
     pub text: String,
 }
@@ -83,6 +83,11 @@ pub fn describe(line: &str, t: u64, root: &str) -> Vec<LiveEvent> {
                 ),
             )]
         }
+        // G17 Đợt 2 (`--include-partial-messages`): mẩu chữ mới của đoạn đang viết. Đoạn đủ vẫn đến sau bằng dòng `assistant`
+        "stream_event" => match (v["event"]["type"].as_str(), v["event"]["delta"]["type"].as_str(), v["event"]["delta"]["text"].as_str()) {
+            (Some("content_block_delta"), Some("text_delta"), Some(s)) if !s.is_empty() => vec![ev("delta", s.to_string())],
+            _ => vec![],
+        },
         "rate_limit_event" if !v["rate_limit_info"]["status"].as_str().unwrap_or("allowed").starts_with("allowed") => {
             vec![ev("error", "Bị giới hạn gói (rate limit)".into())]
         }
@@ -146,6 +151,28 @@ mod tests {
         assert!(ev.iter().any(|e| e.kind == "tool" && e.text == "Write hello.txt"), "{ev:?}");
         assert!(ev.iter().any(|e| e.kind == "text"));
         assert_eq!(ev.last().unwrap().kind, "result");
+    }
+
+    /// G17 Đợt 2: mẫu thật của `claude -p --include-partial-messages` (haiku, 23/12/2026).
+    #[test]
+    fn partial_messages_stream() {
+        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/claude-output/08-stream-partial.jsonl")).unwrap();
+        let ev: Vec<LiveEvent> = text.lines().flat_map(|l| describe(l, 0, "")).collect();
+        let deltas: String = ev.iter().filter(|e| e.kind == "delta").map(|e| e.text.as_str()).collect();
+        let full: Vec<&LiveEvent> = ev.iter().filter(|e| e.kind == "text").collect();
+        assert_eq!(full.len(), 1, "{ev:?}");
+        assert_eq!(deltas, full[0].text, "nối các delta = đoạn đủ");
+        let first_delta = ev.iter().position(|e| e.kind == "delta").unwrap();
+        let text_at = ev.iter().position(|e| e.kind == "text").unwrap();
+        assert!(first_delta < text_at, "delta đến trước đoạn đủ");
+        assert!(ev.iter().any(|e| e.kind == "tool" && e.text.starts_with("Read")));
+        assert_eq!(ev.iter().filter(|e| e.kind == "tool").count(), 1, "input_json_delta không thành dòng tool");
+        assert_eq!(ev.last().unwrap().kind, "result");
+        // Không đếm token 2 lần: bỏ hết dòng stream_event thì tổng vẫn vậy
+        let plain: String = text.lines().filter(|l| !l.contains("\"type\":\"stream_event\"")).map(|l| format!("{l}\n")).collect();
+        assert!(text.lines().count() > plain.lines().count() + 10);
+        assert_eq!(usage_total(&text), usage_total(&plain));
+        assert!(usage_total(&text).iter().sum::<u64>() > 0);
     }
 
     #[test]

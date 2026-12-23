@@ -157,6 +157,11 @@ impl Brain {
     }
 
     /// Tham số dòng lệnh (prompt đi qua stdin). Claude: DEC-0015. Codex: DEC-0038. Antigravity: DEC-0042.
+    /// G17 Đợt 2: cờ để CLI in chữ ra dần (dòng `stream_event`). Chỉ Claude có; Codex và Antigravity không.
+    pub fn partial_flag(self) -> Option<&'static str> {
+        matches!(self, Brain::Claude).then_some("--include-partial-messages")
+    }
+
     pub fn args(self, inv: &Invocation) -> Vec<String> {
         let a = inv.agent;
         let model = self.cli_model(a);
@@ -351,6 +356,13 @@ mod tests {
         assert_eq!(Brain::Codex.cli_model(&a).as_deref(), Some("gpt-5-codex"));
         let a: AgentCfg = toml::from_str(base).unwrap();
         assert_eq!(Brain::Claude.cli_model(&a), None);
+    }
+
+    #[test]
+    fn partial_flag_only_claude() {
+        assert_eq!(Brain::Claude.partial_flag(), Some("--include-partial-messages"));
+        assert_eq!(Brain::Codex.partial_flag(), None);
+        assert_eq!(Brain::Antigravity.partial_flag(), None);
     }
 
     #[test]

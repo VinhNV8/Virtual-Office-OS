@@ -97,6 +97,11 @@ pub fn ceo_waiting(c: &Connection) -> usize {
     c.query_row("SELECT count(*) FROM threads WHERE closed = 0 AND waiting_on LIKE '%\"ceo\"%'", [], |r| r.get::<_, i64>(0)).map(|n| n as usize).unwrap_or(0)
 }
 
+/// G17 Đợt 2: các chủ đề đang chờ CEO trả lời, thuộc 1 trong các task `tasks`.
+pub fn ceo_waiting_of(c: &Connection, tasks: &[&str]) -> Vec<ThreadRow> {
+    threads_where(c, "WHERE closed = 0 AND waiting_on LIKE '%\"ceo\"%'", &[]).unwrap_or_default().into_iter().filter(|t| tasks.contains(&t.task.as_str())).collect()
+}
+
 /// Nhãn + lớp CSS của trạng thái chủ đề.
 fn state(t: &ThreadRow) -> (String, &'static str) {
     if t.closed {
