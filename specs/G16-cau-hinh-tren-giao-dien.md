@@ -123,7 +123,7 @@ Không ghi DEC cho mỗi lần sửa: commit git đã là bản ghi. Ô **Ghi ch
 
 ### 4b.3 PM biết đội hiện có
 
-`pm.md` đang ghi cứng danh sách `owner` được phép. Vai trò thêm trên web mà PM không biết thì không bao giờ được giao việc. Vì vậy hồ sơ của PM (lượt lập kế hoạch và lượt trả lời `/reply`) có thêm mục **"Đội hiện có (hệ thống nạp sẵn từ vo.toml)"**: bảng các vai trò thực thi đang bật (trừ `pm`, `reviewer`) và các phòng ban đang bật, kèm tên hiển thị và `description`. Sau khi triển khai, sửa dòng `owner chỉ được là …` trong `office/agents/roles/pm.md` thành "theo mục Đội hiện có" (sửa qua chính trang Vai trò, lúc không có lần chạy nào).
+`pm.md` đang ghi cứng danh sách `owner` được phép. Vai trò thêm trên web mà PM không biết thì không bao giờ được giao việc. Vì vậy hồ sơ của PM (lượt lập kế hoạch và lượt trả lời `/reply`) có thêm mục **"Đội hiện có (hệ thống nạp sẵn từ vo.toml)"**: bảng các vai trò thực thi đang bật (trừ `pm`, `reviewer`) và các phòng ban đang bật, kèm tên hiển thị và `description`. Sau khi triển khai, sửa dòng `owner chỉ được là …` trong `office/agents/roles/pm.md` thành "theo mục Đội hiện có" (sửa qua chính trang Vai trò, lúc không có lần chạy nào). Đã làm ngày 23/12/2026 (mục 7).
 
 ### 4b.4 Test
 
@@ -154,4 +154,7 @@ Không ghi DEC cho mỗi lần sửa: commit git đã là bản ghi. Ô **Ghi ch
   - `settings.rs`: `ROLE_ITEMS`, `DEPT_ITEMS`, `edit_entry`, `add_entry` (chèn ngay sau mục cùng loại), `remove_entry`, `check_name`, `delete_blockers`, prompt mẫu. `Ceo::save_files` ghi và xoá nhiều file trong 1 commit.
   - Tab Vai trò và Phòng ban trên `/settings`.
 - Test: 11 test đơn vị trong `settings.rs`, 8 test web trong `tests/settings.rs`; cả bộ test qua. Các test trong `tests/settings.rs` chạy lần lượt vì bảng tên/màu là bảng chung của tiến trình. Trên bản sao `office/` thật (server tạm cổng 7879, Điều phối tạm dừng): mở được 11 trang vai trò và 6 trang phòng ban; mở form rồi lưu không đổi gì thì ra 0 thay đổi; thêm rồi xoá 1 vai trò tạo 2 commit đúng, bảng mới nằm ngay sau vai trò cuối cùng.
-- Sau khi triển khai: sửa dòng `owner chỉ được là …` trong `office/agents/roles/pm.md` (mục 4b.3), và điền `description` cho các vai trò, phòng ban.
+- 23/12/2026: **đã làm các việc sau triển khai Đợt 2**, qua chính tab Vai trò và Phòng ban trên server đang chạy (không có lần chạy nào), office 62f3cc2..2b26375, 17 commit:
+  - Dòng `owner chỉ được là …` trong `agents/roles/pm.md` (mục 4b.3) giờ trỏ sang bảng "Đội hiện có", không còn liệt kê vai trò.
+  - Cả 11 vai trò và 6 phòng ban đã có `description` (1 câu, tóm từ mục "Kỹ năng" / "Phục vụ việc gì" của file prompt).
+  - Chưa xem lượt lập kế hoạch thật nào của PM có cột "Làm gì".
