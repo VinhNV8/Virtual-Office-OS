@@ -504,7 +504,7 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 - **Reviewer chỉ ghi file task (thêm sau, cùng ngày):** chạy thử REQ-0005 (4 bài độc lập) cho thấy duyệt là điểm nghẽn. Mọi Reviewer cùng ghi `memory/lessons.md` (và `project.md`, REQ), nên 2 lần duyệt bất kỳ phải chạy lần lượt, dù đã mở 4 chỗ.
   - Reviewer: `write = ["<task>"]`. Bài học viết vào mục `## Bài học` của file task (khối `### [vai trò] [phòng ban]`, không ghi số).
   - Hệ thống (`wrapup`, lúc kết thúc lần duyệt, đã giữ khoá ghi): đánh số LES tiếp theo, chép sang cuối `memory/lessons.md`, đổi tiêu đề khối thành `### LES-xxxx · …`. Hết lỗi trùng số LES.
-  - Mọi task của dự án đã `done`/`cancelled` thì hệ thống đổi `project.md` và REQ sang `done` (Log `[system]`). CEO nghiệm thu hoặc huỷ task cuối cũng đóng dự án (trước đây dự án kẹt ở `active`).
+  - Đóng theo đợt (G14, sửa khi merge 23/12/2026): mọi task cùng REQ đã `done`/`cancelled` thì hệ thống đổi REQ đó sang `done`; `project.md` chỉ sang `done` khi mọi task đã đóng, không còn REQ khác mở và dự án không thường trực (Log `[system]`). CEO nghiệm thu hoặc huỷ task cuối cũng đóng như vậy. Triển khai 23/12/2026.
   - File hệ thống ghi được báo cho các lần chạy khác đang diễn ra như thay đổi từ ngoài, để không bị tính cho chúng.
   - Test thêm: 3 unit test (`wrapup`), 3 test tích hợp (2 lần duyệt cùng dự án chạy cùng lúc rồi đóng dự án; vùng ghi Reviewer; CEO đóng task cuối).
 - **Còn biết:** file sửa ngoài web (VS Code) trong lúc agent chạy vẫn bị tính cho agent, như trước G8. Test `web_run_button_live_page_and_stop` có thể lỗi khi máy rất bận: test đọc `/runs` trước khi index được dựng lại (có từ trước G8).
