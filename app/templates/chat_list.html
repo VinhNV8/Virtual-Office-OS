@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Trò chuyện giao việc{% endblock %}
+{% block content %}
+<nav class="crumb" aria-label="Breadcrumb"><a href="/inbox">Yêu cầu</a> / <span>Trò chuyện giao việc</span></nav>
+<header class="page-h">
+  <div><h1>Trò chuyện giao việc</h1><span class="sub">Các lần bạn nói chuyện với PM để giao việc. {{ rows.len() }} hội thoại.</span></div>
+  <div class="actions"><a class="btn primary" href="/chat/new">+ Giao việc mới</a></div>
+</header>
+
+<section class="card">
+<div class="tbl-wrap">
+<table class="tbl">
+  <thead><tr><th>Hội thoại</th><th>Trạng thái</th><th>Yêu cầu</th><th>Bắt đầu</th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr>
+      <td><a href="/chat/{{ r.id }}"><code>{{ r.id }}</code></a> {{ r.title }}</td>
+      <td><span class="tag {{ r.state_class }}">{{ r.state }}</span></td>
+      <td>{% if !r.req.is_empty() %}<a href="/inbox#{{ r.req }}"><code>{{ r.req }}</code></a>{% endif %}</td>
+      <td class="nowrap">{{ r.started }}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="4" class="empty">Chưa có hội thoại nào. Bấm <b>Giao việc mới</b> để bắt đầu.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+</section>
+{% endblock %}

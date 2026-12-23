@@ -46,6 +46,9 @@ pub struct Config {
     /// Luật máy trước Reviewer (G15 bước B, DEC-0053): `[checks]`. Thiếu = bật (luật ở `agents/kiem-tra.toml`).
     #[serde(default)]
     pub checks: ChecksCfg,
+    /// Giao việc bằng trò chuyện (G17): `[intake]`. Thiếu = bật, mặc định như dưới.
+    #[serde(default)]
+    pub intake: IntakeCfg,
 }
 
 /// `[checks]` (G15 bước B). `enabled = false` = không chạy luật máy, task sang Reviewer như trước.
@@ -429,6 +432,32 @@ impl Default for RoomCfg {
             spawn_tasks_per_thread: 2,
             standup_at: "08:30".into(),
         }
+    }
+}
+
+/// `[intake]` (G17): CEO trò chuyện với PM để giao việc. Mỗi lượt PM trả lời là 1 lần chạy chỉ đọc (`/intake`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct IntakeCfg {
+    /// `false` = nút Giao việc mở form cũ (`/inbox/new`) như trước G17.
+    pub enabled: bool,
+    /// Model của lượt trò chuyện. Rỗng = model của `[agents.pm]`.
+    pub model: String,
+    /// Lượt trả lời của PM mỗi hội thoại.
+    pub max_turns: u32,
+    /// Ký tự tối đa mỗi tin của CEO.
+    pub max_text: u32,
+    /// Độ dài hội thoại tối đa đưa vào prompt (ký tự).
+    pub history_chars: u32,
+    /// Thời gian tối đa 1 lượt trả lời (giây).
+    pub timeout_secs: u64,
+    /// Số lượt trò chuyện chạy cùng lúc trên cả hệ thống (không tính vào `workers`).
+    pub parallel: u32,
+}
+
+impl Default for IntakeCfg {
+    fn default() -> Self {
+        IntakeCfg { enabled: true, model: String::new(), max_turns: 8, max_text: 4000, history_chars: 12000, timeout_secs: 180, parallel: 2 }
     }
 }
 

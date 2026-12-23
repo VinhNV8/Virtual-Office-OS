@@ -16,6 +16,17 @@
     document.body.appendChild(d);
   }
 
+  // G17 trò chuyện: Enter gửi, Shift+Enter xuống dòng; cuộn xuống tin cuối
+  document.addEventListener('keydown', function (e) {
+    var t = e.target;
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && t.hasAttribute && t.hasAttribute('data-enter-submit') && t.value.trim()) {
+      e.preventDefault();
+      if (t.form.requestSubmit) t.form.requestSubmit(); else t.form.submit();
+    }
+  });
+  var cms = document.getElementById('cms');
+  if (cms) { var lastCm = cms.lastElementChild; if (lastCm) lastCm.scrollIntoView({ block: 'end' }); }
+
   // Màn Live run: hỏi sự kiện mới mỗi giây, không tự tải lại theo phiên bản (agent đổi file liên tục)
   var live = document.querySelector('[data-live]');
   if (live) {

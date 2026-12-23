@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}{% if id.is_empty() %}Giao việc mới{% else %}{{ id }} · Trò chuyện giao việc{% endif %}{% endblock %}
+{% block content %}
+<nav class="crumb" aria-label="Breadcrumb"><a href="/inbox">Yêu cầu</a> / <a href="/chat">Trò chuyện</a> / <span>{% if id.is_empty() %}Mới{% else %}{{ id }}{% endif %}</span></nav>
+<header class="page-h">
+  <div>
+    <h1>Giao việc mới</h1>
+    <span class="sub">Nói với PM bạn muốn kết quả gì. PM sẽ hỏi lại chỗ còn thiếu, rồi gửi <b>bản nháp yêu cầu</b> để bạn sửa và bấm Giao việc.</span>
+  </div>
+  <div class="actions">
+    <a class="muted small" href="/inbox/new">Điền form</a>
+    {% if !id.is_empty() && open && running.is_empty() %}
+    <form method="post" action="/chat/{{ id }}/dong"><button class="btn sm">Đóng hội thoại</button></form>
+    {% endif %}
+  </div>
+</header>
+
+<section class="card pad chat">
+  <ol class="cms" id="cms">
+    {% if messages.is_empty() %}<li class="cm cm-sys"><div class="cm-b"><p class="muted">Ví dụ: "Làm cho tôi landing page bán khoá học tiếng Anh cho người đi làm, cần xong trước Tết."</p></div></li>{% endif %}
+    {{ messages|safe }}
+    {% if !running.is_empty() %}
+    <li class="cm cm-pm cm-typing">
+      <div class="cm-h"><strong>PM</strong> <span class="small muted">đang trả lời…</span> · <a class="small muted" href="/runs/{{ running }}">{{ running }}</a></div>
+      <ol class="live" data-live="{{ running }}" data-next="0" aria-live="polite"><li class="empty lv-info"><span class="lv-x">PM đang đọc hội thoại…</span></li></ol>
+      <form method="post" action="/chat/{{ id }}/stop"><button class="btn sm">Dừng</button></form>
+    </li>
+    {% endif %}
+  </ol>
+
+  {% if !req.is_empty() %}
+  <div class="alert ok">Đã giao thành <a href="/inbox#{{ req }}"><code>{{ req }}</code></a>. PM sẽ lập kế hoạch như mọi yêu cầu khác.</div>
+  {% endif %}
+
+  {% match draft %}{% when Some with (d) %}
+  <form method="post" action="/chat/{{ id }}/giao" class="card pad act-form draft">
+    <input type="hidden" name="msg" value="{{ d.msg }}">
+    <h2>Bản nháp yêu cầu</h2>
+    <p class="small muted">Sửa được mọi ô. Bấm <b>Giao việc</b> thì mới tạo yêu cầu.</p>
+    <label for="d-title">Tên yêu cầu <span class="red">*</span></label>
+    <input id="d-title" name="title" value="{{ d.title }}" maxlength="120" required>
+    <div class="form-row">
+      <div><label for="d-pr">Ưu tiên</label>
+        <select id="d-pr" name="priority">{% for o in d.prio_opts %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select></div>
+      <div><label for="d-dl">Hạn <span class="muted small">(tuỳ chọn)</span></label>
+        <input id="d-dl" type="date" name="deadline" value="{{ d.deadline }}" min="{{ today }}"></div>
+    </div>
+    <label for="d-out">Kết quả mong muốn <span class="red">*</span></label>
+    <textarea id="d-out" name="outcome" rows="4" required>{{ d.outcome }}</textarea>
+    <label for="d-con">Ràng buộc <span class="muted small">(mỗi dòng 1 ý)</span></label>
+    <textarea id="d-con" name="constraints" rows="3">{{ d.constraints }}</textarea>
+    <label for="d-note">Ghi chú thêm</label>
+    <textarea id="d-note" name="notes" rows="2">{{ d.notes }}</textarea>
+    <label class="check"><input type="checkbox" name="needs_plan_approval"{% if d.needs_plan_approval %} checked{% endif %}> Tôi muốn duyệt kế hoạch của PM trước khi làm</label>
+    <div class="actions"><button class="btn primary">Giao việc</button><span class="small muted">Hoặc gõ tiếp ở dưới để PM sửa bản nháp.</span></div>
+  </form>
+  {% when None %}{% endmatch %}
+
+  {% if open && running.is_empty() %}
+    {% if stalled %}
+    <form method="post" action="/chat/{{ id }}/retry" class="row gap10"><span class="small">PM chưa trả lời tin cuối của bạn.</span><button class="btn sm">Gửi lại cho PM</button></form>
+    {% endif %}
+    {% if out_of_turns %}
+    <div class="alert small">PM đã trả lời đủ {{ max_turns }} lượt. Bấm <b>Giao việc</b> trên bản nháp, hoặc dùng <a href="/inbox/new">form Giao việc</a>.</div>
+    {% else %}
+    <form method="post" action="{% if id.is_empty() %}/chat/new{% else %}/chat/{{ id }}/send{% endif %}" class="act-form chat-in">
+      <label for="c-text" class="sr">Tin nhắn cho PM</label>
+      <textarea id="c-text" name="text" rows="3" maxlength="{{ max_text }}" required autofocus placeholder="Nhắn cho PM… (Enter để gửi, Shift+Enter để xuống dòng)" data-enter-submit></textarea>
+      <div class="row between"><span class="small muted">{% if !id.is_empty() %}PM đã trả lời {{ turns }}/{{ max_turns }} lượt.{% endif %}</span><button class="btn primary">Gửi</button></div>
+    </form>
+    {% endif %}
+  {% endif %}
+  {% if !open && req.is_empty() %}<p class="muted small">Hội thoại đã đóng.</p>{% endif %}
+</section>
+<noscript>{% if !running.is_empty() %}<meta http-equiv="refresh" content="3">{% endif %}</noscript>
+{% endblock %}
