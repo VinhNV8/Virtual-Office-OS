@@ -477,3 +477,19 @@ pre.diff span { display: block; }
 pre.diff .add { background: #ECFDF3; color: #05603A; }
 pre.diff .del { background: #FEF3F2; color: #912018; }
 pre.diff .hunk { color: var(--text3); }
+
+/* G17: trò chuyện giao việc */
+.chat { display: flex; flex-direction: column; gap: 14px; }
+.cms { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.cm { max-width: 78%; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--line2); background: var(--card); }
+.cm-ceo { align-self: flex-end; background: #EEF4FF; border-color: #C7D7FE; }
+.cm-pm { align-self: flex-start; }
+.cm-sys { align-self: center; background: #F9FAFB; font-size: 13px; }
+.cm-err { align-self: center; background: #FEF3F2; border-color: #FDA29B; font-size: 13px; }
+.cm-h { margin-bottom: 4px; font-size: 13px; }
+.cm-b > :first-child { margin-top: 0; } .cm-b > :last-child { margin-bottom: 0; }
+.cm-typing { width: 78%; }
+.cm-typing .live { max-height: 260px; }
+.draft { border-color: #C7D7FE; background: #FBFCFF; }
+.chat-in textarea { width: 100%; resize: vertical; }
+@media (max-width: 700px) { .cm, .cm-typing { max-width: 100%; width: auto; } }

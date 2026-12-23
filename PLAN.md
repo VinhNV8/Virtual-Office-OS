@@ -713,6 +713,17 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 - [ ] Đợt 3 · Repo (nút Kiểm tra), `agents/kiem-tra.toml`, `company/*.md`, `knowledge/*.md`
 - [ ] Đợt 4 · Hằng số ra `[limits]`, `[workflow] planner`/`reviewer`
 
+### G17 · Giao việc bằng trò chuyện
+
+**Vì sao:** form Giao việc bắt CEO tự tách yêu cầu thành các ô; yêu cầu mơ hồ thì PM đoán, hoặc hỏi lại sau khi đã lập kế hoạch. Spec: [specs/G17-giao-viec-bang-tro-chuyen.md](specs/G17-giao-viec-bang-tro-chuyen.md). CEO chốt 22/12/2026: mỗi lượt gửi lại cả lịch sử (không `--resume`), commit mỗi tin, model của PM, token tính vào ngân sách PM.
+
+**Nguyên tắc:** hội thoại là file JSONL `chat/CHAT-xxxx.jsonl` chỉ ghi thêm; lượt PM (`/intake`) chỉ đọc, tin PM do Runner ghi sau guard; chỉ CEO bấm Giao việc mới tạo REQ (`create_request` như form).
+
+**Còn lại:**
+- [ ] Đợt 1 · `/chat`, lệnh `/intake`, thẻ bản nháp, `[intake]` trên trang Cài đặt. Code xong 23/12/2026 trên nhánh `g17-dot1`, **chưa merge, chưa triển khai** (cần thêm `office/.claude/commands/intake.md`)
+- [ ] Đợt 2 · Trò chuyện tiếp sau khi giao (hỏi tiến độ, duyệt kế hoạch trong chat), hiện từng chữ
+- [ ] Đợt 3 · Đính kèm file, gợi ý từ REQ cũ, chọn dự án trên thẻ
+
 ---
 
 ## 6. Thư viện Rust dự kiến

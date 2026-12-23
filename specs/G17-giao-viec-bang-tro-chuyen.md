@@ -1,6 +1,6 @@
 # G17 · Giao việc bằng trò chuyện
 
-> Trạng thái: **CEO đã chốt mục 7** (22/12/2026, trong phiên Claude Code). Chưa bắt đầu làm. CEO chọn hướng "Cách 1": mỗi lượt gửi lại toàn bộ lịch sử chat, không dùng `--resume`.
+> Trạng thái: **CEO đã chốt mục 7** (22/12/2026, trong phiên Claude Code). **Đợt 1 code xong** 23/12/2026 trên nhánh `g17-dot1`, chưa merge, chưa triển khai. CEO chọn hướng "Cách 1": mỗi lượt gửi lại toàn bộ lịch sử chat, không dùng `--resume`.
 > Lý do: form Giao việc (`/inbox/new`) bắt CEO tự tách yêu cầu thành tên, kết quả, ràng buộc. Yêu cầu mơ hồ thì PM phải đoán, hoặc hỏi lại trong phòng dự án sau khi đã lập kế hoạch, nên mất thêm 1 vòng.
 > Chưa có DEC. Ghi DEC khi CEO nghiệm thu Đợt 1.
 
@@ -21,7 +21,7 @@
 | Tạo REQ, kiểm tra ô | `ops.rs` `NewRequest::check`, `Ceo::create_request`, `render_request_by` | Tạo REQ khi bấm Giao việc |
 | Bắt đầu lần chạy, guard, commit | `web/mod.rs` `start_run_as`, `finish_run` | Mỗi lượt PM trả lời |
 | Sự kiện trực tiếp của lần chạy | `live.rs`, `/api/runs/{id}`, `data-live` trong `run.html` + `app.js` | Hiện chữ PM đang viết |
-| Bối cảnh đội và dự án | `runner.rs` `team_context`, `plan_context`, `profile` | Nạp cho PM trong lượt trò chuyện |
+| Bối cảnh đội và dự án | `runner.rs` `plan_context`, `profile` (`team_context` chỉ có từ G16 Đợt 2) | Nạp cho PM trong lượt trò chuyện |
 | Thao tác CEO an toàn khi agent đang chạy | `AppState::apply` (đánh dấu file vào `external`) | Ghi tin của CEO |
 | Lệnh có sẵn | `.claude/commands/{plan,work,review,reply}.md` | Thêm `intake.md` |
 
@@ -76,7 +76,7 @@ Chưa có: trang chat, lệnh `Cmd::Intake`, thư mục `office/chat/`.
 - **Song song:** lượt intake không chiếm chỗ `workers` và không khoá vùng ghi nào (agent chỉ đọc), nên không phải chờ PM làm xong Plan. Tối đa 1 lượt cho mỗi hội thoại, và `[intake] parallel` lượt cho cả hệ thống. Vượt giới hạn thì báo "PM đang trả lời hội thoại khác, thử lại sau ít giây"; tin của CEO vẫn được lưu.
 - **Prompt** gồm, theo thứ tự:
   1. Nội dung `.claude/commands/intake.md` (mục 4.4).
-  2. Bối cảnh đội: `team_context`.
+  2. Bối cảnh đội: hồ sơ PM (`agents/roles/pm.md`). `team_context` của G16 Đợt 2 chưa có trên main: thêm vào khi G16 Đợt 2 merge.
   3. Dự án đang mở: mã, tên, trạng thái.
   4. 10 REQ gần nhất: mã, tên, trạng thái.
   5. Hội thoại: mọi tin theo thứ tự, mỗi tin ghi `[ceo]`/`[pm]` và giờ. Dài quá `[intake] history_chars` thì giữ tin đầu và các tin cuối, ở giữa ghi `…(đã lược N tin)`.
@@ -195,9 +195,17 @@ Thêm vào bảng `FIELDS` của G16, tab **Mô-đun**, để sửa được tr�
 ## 8. Tiến độ
 
 - [x] CEO chốt mục 7 (22/12/2026)
-- [ ] 4.1–4.2 file chat, ghi và commit
-- [ ] 4.3–4.5 `Cmd::Intake`, `intake.md`, đọc bản nháp
-- [ ] 4.6 giao diện
-- [ ] 4.7 cấu hình và tab Mô-đun
-- [ ] 4.9 test
-- [ ] Đóng gói `vo.exe`, CEO nghiệm thu, ghi DEC
+- [x] 4.1–4.2 file chat, ghi và commit (`chat.rs`, `ops.rs` `chat_*`)
+- [x] 4.3–4.5 `Cmd::Intake`, `intake.md` (office mẫu của test), đọc bản nháp
+- [x] 4.6 giao diện (`web/chat.rs`, `chat.html`, `chat_list.html`)
+- [x] 4.7 cấu hình và tab Mô-đun
+- [x] 4.9 test: 10 test đơn vị (`chat.rs`), 7 test tích hợp (`tests/chat.rs`), toàn bộ test cũ vẫn qua
+- [ ] Thêm `office/.claude/commands/intake.md` vào office thật (chép từ `app/tests/fixtures/office-sample/.claude/commands/intake.md`), khi không có lần chạy nào
+- [ ] Merge vào main, đóng gói `vo.exe`, khởi động lại, CEO thử 1 hội thoại thật, nghiệm thu, ghi DEC
+
+### 8.1 Làm khác bản nháp
+
+- **Dấu lần chạy `runs/<tháng>/RUN-….chat`** (chứa mã hội thoại): file chat là JSONL, không có mục Log để ghi dòng giao việc như task/REQ. Khi app tắt giữa lượt, `recover` dùng dấu này để ghi RUN json và thêm tin `loi` vào hội thoại.
+- **`Peer::owns` tính cả đúng đường dẫn trong vùng khoá**: vì `chat/` nằm ngoài mọi phạm vi ghi, `guard::allowed` luôn `false` với file chat. Không có sửa này thì lần chạy khác đang diễn ra sẽ bị đổ lỗi khi tin PM được ghi.
+- **Số lượt của PM tính cả lượt lỗi** (tin có mã lần chạy), vì mỗi lượt đều tốn token.
+- **Đang trả lời thì không gửi chen được**: `apply(CHAT-…)` từ chối khi có lần chạy trên hội thoại đó.

@@ -8,6 +8,7 @@ mod pages;
 mod proposals;
 mod repo;
 mod room;
+mod chat;
 mod settings;
 
 use crate::config::{Config, Workers};
@@ -306,9 +307,22 @@ impl AppState {
     pub fn start_run_as(&self, target: &str, brain: Option<crate::brain::Brain>) -> Result<String> {
         let _g = self.0.write_lock.lock().unwrap();
         let active = self.active_runs();
+        let chat = target.starts_with("CHAT-");
+        // G17: lượt trò chuyện chỉ đọc, không chiếm chỗ `workers`; có giới hạn riêng `[intake] parallel`
+        if chat {
+            let par = self.config().map(|c| c.intake.parallel).unwrap_or(2).max(1) as usize;
+            let chats: Vec<&Arc<RunHandle>> = active.iter().filter(|r| r.spec.cmd == runner::Cmd::Intake).collect();
+            if chats.iter().any(|r| r.spec.target == target) {
+                anyhow::bail!("PM đang trả lời {target}.");
+            }
+            if chats.len() >= par {
+                anyhow::bail!("PM đang trả lời {} hội thoại khác (tối đa {par} cùng lúc). Thử lại sau ít giây.", chats.len());
+            }
+        }
+        let tasks: Vec<&Arc<RunHandle>> = active.iter().filter(|r| r.spec.cmd != runner::Cmd::Intake).collect();
         let workers = self.workers();
-        if active.len() >= workers {
-            let ids: Vec<String> = active.iter().map(|r| format!("{} ({})", r.spec.run_id, r.spec.target)).collect();
+        if !chat && tasks.len() >= workers {
+            let ids: Vec<String> = tasks.iter().map(|r| format!("{} ({})", r.spec.run_id, r.spec.target)).collect();
             anyhow::bail!("Đang chạy đủ {workers} việc: {}. Chờ 1 việc xong (số việc chạy cùng lúc: `workers` trong vo.toml).", ids.join(", "));
         }
         let opts = self.0.run_opts.lock().unwrap().clone();
@@ -602,7 +616,7 @@ impl AppState {
                 None => {}
             }
         }
-        let running = self.active_runs().len();
+        let running = self.active_runs().iter().filter(|r| r.spec.cmd != runner::Cmd::Intake).count();
         let mut free = self.workers().saturating_sub(running);
         if free == 0 {
             // Hết chỗ mà vẫn có việc sẵn sàng (hàng đợi đã tính cả vùng ghi và ngân sách): `auto` được phép tăng
@@ -790,6 +804,10 @@ pub fn router(state: AppState) -> Router {
         .route("/runs", get(runs))
         .route("/inbox", get(inbox))
         .route("/inbox/new", get(new_request).post(new_request_post))
+        .route("/chat", get(chat::list_get))
+        .route("/chat/new", get(chat::new_get).post(chat::new_post))
+        .route("/chat/{id}", get(chat::get))
+        .route("/chat/{id}/{action}", post(chat::post))
         .route("/requests/{id}/plan", post(plan_post))
         .route("/tasks/{id}/action", post(task_post))
         .route("/tasks/{id}/run", post(run_post))

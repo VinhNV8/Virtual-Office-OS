@@ -605,6 +605,106 @@ impl Ceo {
     }
 }
 
+// ---------- G17: giao việc bằng trò chuyện ----------
+
+impl Ceo {
+    fn intake_cfg(&self) -> crate::config::IntakeCfg {
+        self.load().config.map(|c| c.intake).unwrap_or_default()
+    }
+
+    fn chat_text(&self, text: &str) -> Result<String> {
+        let t = text.replace("\r\n", "\n").trim().to_string();
+        let max = self.intake_cfg().max_text as usize;
+        if t.is_empty() {
+            bail!("Tin nhắn trống.");
+        }
+        if t.chars().count() > max {
+            bail!("Tin nhắn dài {} ký tự, tối đa {max}.", t.chars().count());
+        }
+        Ok(t)
+    }
+
+    fn chat_open(&self, id: &str) -> Result<crate::chat::Chat> {
+        let c = crate::chat::load(&self.root, id)?;
+        match c.state() {
+            crate::chat::State::Open => Ok(c),
+            crate::chat::State::Assigned(r) => bail!("{id} đã giao thành {r}."),
+            crate::chat::State::Closed => bail!("{id} đã đóng."),
+        }
+    }
+
+    /// Mở hội thoại mới với tin đầu của CEO. Trả mã `CHAT-xxxx`.
+    pub fn chat_start(&self, text: &str) -> Result<(String, Change)> {
+        let t = self.chat_text(text)?;
+        let id = crate::chat::next_id(&self.root);
+        let c = crate::chat::Chat { id: id.clone(), messages: vec![] };
+        if self.root.join(c.rel()).exists() {
+            bail!("{} đã tồn tại, thử lại", c.rel());
+        }
+        let m = c.message("ceo", "tin", &t, self.now);
+        let mut p = Pending::default();
+        p.put(&c.rel(), c.with(&m)?);
+        let ch = self.commit(p, format!("ceo: trò chuyện {id} · {}", one_line(&t).chars().take(60).collect::<String>()), String::new(), String::new())?;
+        Ok((id, ch))
+    }
+
+    /// CEO gửi thêm 1 tin. Từ chối khi hội thoại đã giao/đóng hoặc PM đã hết lượt.
+    pub fn chat_send(&self, id: &str, text: &str) -> Result<Change> {
+        let t = self.chat_text(text)?;
+        let c = self.chat_open(id)?;
+        let max = self.intake_cfg().max_turns;
+        if c.pm_turns() >= max {
+            bail!("PM đã trả lời đủ {max} lượt trong {id}. Bấm Giao việc trên bản nháp, hoặc dùng form Giao việc.");
+        }
+        let m = c.message("ceo", "tin", &t, self.now);
+        let mut p = Pending::default();
+        p.put(&c.rel(), c.with(&m)?);
+        self.commit(p, format!("ceo: trò chuyện {id}"), String::new(), String::new())
+    }
+
+    /// CEO bấm Giao việc trên bản nháp `msg` (CEO có thể đã sửa các ô): tạo REQ như form, ghi tin `giao`, khoá hội thoại.
+    pub fn chat_assign(&self, id: &str, msg: &str, r: &NewRequest) -> Result<(String, Change)> {
+        let c = self.chat_open(id)?;
+        if c.last_draft().map(|m| m.id.as_str()) != Some(msg) {
+            bail!("Bản nháp này đã cũ: PM đã gửi tin mới hơn. Dùng bản nháp mới nhất.");
+        }
+        let errs = r.check(&self.today());
+        if !errs.is_empty() {
+            bail!("{}", errs.join(" "));
+        }
+        let req = self.next_request_id();
+        let req_rel = format!("inbox/{req}.md");
+        if self.root.join(&req_rel).exists() {
+            bail!("{req_rel} đã tồn tại, thử lại");
+        }
+        let mut r = r.clone();
+        let link = format!("Hội thoại: {}", c.rel());
+        r.notes = if r.notes.trim().is_empty() { link } else { format!("{}\n\n{link}", r.notes.trim_end()) };
+        let mut g = c.message("system", "giao", &format!("Đã tạo {req} · {}", one_line(&r.title)), self.now);
+        g.req = req.clone();
+        let mut p = Pending::default();
+        p.put(&req_rel, self.render_request_by(&req, &r, "ceo", &format!("Giao việc qua trò chuyện {id}")));
+        p.put(&c.rel(), c.with(&g)?);
+        let title = one_line(&r.title);
+        let ch = self.commit(
+            p,
+            format!("ceo: giao việc {req} qua trò chuyện {id} · {title}"),
+            format!("Ưu tiên: {}. Duyệt kế hoạch: {}.", r.priority, if r.needs_plan_approval { "có" } else { "không" }),
+            format!("Đã tạo {req}. PM sẽ lập kế hoạch cho yêu cầu này."),
+        )?;
+        Ok((req, ch))
+    }
+
+    /// CEO đóng hội thoại, không tạo REQ.
+    pub fn chat_close(&self, id: &str) -> Result<Change> {
+        let c = self.chat_open(id)?;
+        let m = c.message("ceo", "dong", "Đóng hội thoại, không giao việc.", self.now);
+        let mut p = Pending::default();
+        p.put(&c.rel(), c.with(&m)?);
+        self.commit(p, format!("ceo: đóng trò chuyện {id}"), String::new(), format!("Đã đóng {id}."))
+    }
+}
+
 // ---------- Đề xuất của nhân viên (B2.5) ----------
 
 impl Ceo {

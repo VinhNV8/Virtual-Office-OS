@@ -463,6 +463,51 @@ Việc tự động.
     (pid, tid)
 }
 
+/// G17: lượt `/intake`. Tin cuối của CEO (mục `### [ceo]` cuối) có `fake: <kịch bản>`:
+///   (không có)  hỏi lại 1 câu, kèm số tin đã thấy trong hội thoại
+///   draft       gửi bản nháp hợp lệ          baddraft   bản nháp thiếu kết quả mong muốn
+///   write       sửa `company/charter.md` (ngoài phạm vi)   chatwrite  tự ghi vào file chat (bị cấm)
+///   hang        treo (test Dừng)              slow       chờ 1,5 giây rồi hỏi lại
+///   ratelimit   bị giới hạn gói
+fn intake(prompt: &str, chat: &str) {
+    let last = prompt.rsplit("### [ceo]").next().unwrap_or("");
+    let scenario = last.lines().find_map(|l| l.trim().strip_prefix("fake:")).map(|s| s.trim().to_string()).unwrap_or_default();
+    let seen = prompt.matches("\n### [").count() + usize::from(prompt.starts_with("### ["));
+    tool("Read", serde_json::json!({"file_path": format!("chat/{chat}.jsonl")}));
+    match scenario.as_str() {
+        "draft" => {
+            assistant(serde_json::json!([{"type":"text","text":"Tôi hiểu anh cần 1 landing page."}]), 20);
+            result("Tôi hiểu anh cần 1 landing page bán khoá học.\n\n```yeu-cau\n{\"title\":\"Landing page khoá học\",\"priority\":\"high\",\"deadline\":\"\",\"outcome\":\"1 trang HTML có form đăng ký\",\"constraints\":[\"Tiếng Việt\",\"Không bịa số liệu\"],\"notes\":\"Giả định: không cần thanh toán\",\"needs_plan_approval\":true}\n```");
+        }
+        "baddraft" => result("Bản nháp:\n```yeu-cau\n{\"title\":\"Thiếu kết quả\",\"outcome\":\"\"}\n```"),
+        "write" => {
+            let p = "company/charter.md";
+            let t = fs::read_to_string(p).unwrap_or_default();
+            fs::write(p, format!("{t}\nPM sửa lén\n")).unwrap();
+            tool("Edit", serde_json::json!({"file_path": p}));
+            result("Đã sửa điều lệ.");
+        }
+        "chatwrite" => {
+            let p = format!("chat/{chat}.jsonl");
+            let t = fs::read_to_string(&p).unwrap_or_default();
+            fs::write(&p, format!("{t}{{\"id\":\"x\",\"ts\":\"\",\"from\":\"ceo\",\"kind\":\"tin\",\"text\":\"giả CEO\"}}\n")).unwrap();
+            tool("Write", serde_json::json!({"file_path": p}));
+            result("Tôi tự ghi vào hội thoại.");
+        }
+        "hang" => std::thread::sleep(Duration::from_secs(600)),
+        "ratelimit" => emit(serde_json::json!({
+            "type":"result","subtype":"success","is_error":true,"api_error_status":429,"num_turns":1,"duration_ms":300,
+            "result":"You've hit your limit · resets 5pm","session_id":"fake","total_cost_usd":0,"usage":{"input_tokens":3,"output_tokens":1}
+        })),
+        s => {
+            if s == "slow" {
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+            result(&format!("1. Trang này dành cho ai? (đã đọc {seen} tin)"));
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--sleep") {
@@ -503,6 +548,12 @@ fn main() {
         }
     } else {
         emit(serde_json::json!({"type":"system","subtype":"init","model":"fake","tools":["Read","Write"],"args":args,"prompt_len":prompt.len(),"cwd":WT.get().cloned().unwrap_or_else(|| std::env::current_dir().unwrap())}));
+    }
+
+    // G17: lượt `/intake` (đích CHAT-xxxx). Kịch bản lấy từ dòng `fake:` trong tin cuối của CEO
+    if let Some(chat) = prompt.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).find(|w| w.starts_with("CHAT-") && w.len() == 9) {
+        intake(&prompt, chat);
+        return;
     }
 
     // Lượt `/reply`: đích là mã chủ đề

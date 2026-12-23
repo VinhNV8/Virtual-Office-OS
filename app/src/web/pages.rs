@@ -229,6 +229,8 @@ fn ref_href(c: &Ctx, id: &str) -> String {
         format!("/tasks/{id}")
     } else if id.starts_with("P-") {
         format!("/projects?id={id}")
+    } else if crate::chat::valid_id(id) {
+        format!("/chat/{id}")
     } else if let Some(r) = c.requests.iter().find(|r| r.id == id) {
         file_href(&r.path)
     } else {
@@ -334,7 +336,7 @@ pub struct Opt {
     pub selected: bool,
 }
 
-fn prio_opts(sel: &str) -> Vec<Opt> {
+pub(super) fn prio_opts(sel: &str) -> Vec<Opt> {
     ["urgent", "high", "medium", "low"]
         .iter()
         .map(|p| Opt { value: p.to_string(), label: fmt::priority(p).0.into(), selected: *p == sel })

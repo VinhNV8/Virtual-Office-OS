@@ -3,6 +3,7 @@
 pub mod antigravity_output;
 pub mod backup;
 pub mod brain;
+pub mod chat;
 pub mod checks;
 pub mod claude_output;
 pub mod codex_output;

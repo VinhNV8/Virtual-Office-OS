@@ -402,7 +402,13 @@ pub fn ago(mins: i64) -> String {
 }
 
 fn href(target: &str) -> String {
-    if target.starts_with("REQ-") { "/inbox".into() } else { format!("/tasks/{target}") }
+    if target.starts_with("REQ-") {
+        "/inbox".into()
+    } else if target.starts_with("CHAT-") {
+        format!("/chat/{target}")
+    } else {
+        format!("/tasks/{target}")
+    }
 }
 
 struct B<'a> {
@@ -436,8 +442,9 @@ pub fn build(i: &Input) -> View {
     let mut seen: Vec<String> = vec![];
 
     // Phòng của 1 việc: REQ → Kế hoạch, task chờ review → Kiểm duyệt, còn lại theo `dept`
+    // G17: lượt trò chuyện giao việc của PM ngồi ở phòng Kế hoạch
     let room_of = |target: &str| -> String {
-        if target.starts_with("REQ-") {
+        if target.starts_with("REQ-") || target.starts_with("CHAT-") {
             return "plan".into();
         }
         match b.task(target) {
