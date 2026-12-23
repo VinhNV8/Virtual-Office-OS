@@ -140,6 +140,11 @@ async fn chat_to_request_end_to_end() {
     // Lần chạy chỉ đọc, không gắn MCP, không ghi Log vào file nào
     let json: serde_json::Value = serde_json::from_str(&read(&root, &format!("runs/{}-{}/{}.json", &m.run[4..8], &m.run[8..10], m.run))).unwrap();
     assert_eq!((json["command"].as_str(), json["task"].as_str(), json["agent"].as_str()), (Some("intake"), Some("CHAT-0001"), Some("pm")));
+    // Hồ sơ: đội hiện có (G16), dự án đang có, yêu cầu gần đây
+    let profile = read(&root, &format!("runs/{}-{}/{}.profile.md", &m.run[4..8], &m.run[8..10], m.run));
+    for x in [vo::runner::TEAM_TITLE, "## Dự án đang có", "## Yêu cầu gần đây", "REQ-0002"] {
+        assert!(profile.contains(x), "hồ sơ thiếu {x:?}");
+    }
 
     // CEO trả lời, PM gửi bản nháp. Hội thoại được gửi lại đủ
     post(&s, "/chat/CHAT-0001/send", &[("text", "Cho người đi làm.\nfake: draft")]).await;

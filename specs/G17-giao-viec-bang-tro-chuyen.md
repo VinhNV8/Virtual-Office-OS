@@ -21,7 +21,7 @@
 | Tạo REQ, kiểm tra ô | `ops.rs` `NewRequest::check`, `Ceo::create_request`, `render_request_by` | Tạo REQ khi bấm Giao việc |
 | Bắt đầu lần chạy, guard, commit | `web/mod.rs` `start_run_as`, `finish_run` | Mỗi lượt PM trả lời |
 | Sự kiện trực tiếp của lần chạy | `live.rs`, `/api/runs/{id}`, `data-live` trong `run.html` + `app.js` | Hiện chữ PM đang viết |
-| Bối cảnh đội và dự án | `runner.rs` `plan_context`, `profile` (`team_context` chỉ có từ G16 Đợt 2) | Nạp cho PM trong lượt trò chuyện |
+| Bối cảnh đội và dự án | `runner.rs` `plan_context`, `profile` (`team_context` từ G16 Đợt 2) | Nạp cho PM trong lượt trò chuyện |
 | Thao tác CEO an toàn khi agent đang chạy | `AppState::apply` (đánh dấu file vào `external`) | Ghi tin của CEO |
 | Lệnh có sẵn | `.claude/commands/{plan,work,review,reply}.md` | Thêm `intake.md` |
 
@@ -76,7 +76,7 @@ Chưa có: trang chat, lệnh `Cmd::Intake`, thư mục `office/chat/`.
 - **Song song:** lượt intake không chiếm chỗ `workers` và không khoá vùng ghi nào (agent chỉ đọc), nên không phải chờ PM làm xong Plan. Tối đa 1 lượt cho mỗi hội thoại, và `[intake] parallel` lượt cho cả hệ thống. Vượt giới hạn thì báo "PM đang trả lời hội thoại khác, thử lại sau ít giây"; tin của CEO vẫn được lưu.
 - **Prompt** gồm, theo thứ tự:
   1. Nội dung `.claude/commands/intake.md` (mục 4.4).
-  2. Bối cảnh đội: hồ sơ PM (`agents/roles/pm.md`). `team_context` của G16 Đợt 2 chưa có trên main: thêm vào khi G16 Đợt 2 merge.
+  2. Bối cảnh đội: `team_context` (G16 Đợt 2, đội đang có trong vo.toml).
   3. Dự án đang mở: mã, tên, trạng thái.
   4. 10 REQ gần nhất: mã, tên, trạng thái.
   5. Hội thoại: mọi tin theo thứ tự, mỗi tin ghi `[ceo]`/`[pm]` và giờ. Dài quá `[intake] history_chars` thì giữ tin đầu và các tin cuối, ở giữa ghi `…(đã lược N tin)`.

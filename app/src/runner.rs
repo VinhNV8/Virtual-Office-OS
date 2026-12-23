@@ -849,7 +849,8 @@ pub fn prepare_as(root: &Path, opts: &Options, target: &str, now: NaiveDateTime,
         _ => extra,
     };
     // G16 (spec mục 4b.3): PM lập kế hoạch / tạo task phát sinh theo đội đang có trong vo.toml, không theo danh sách cứng trong pm.md
-    let extra = if agent == "pm" && matches!(cmd, Cmd::Plan | Cmd::Reply) {
+    // G17: lượt trò chuyện cũng cần biết đội, để hỏi CEO đúng việc mà đội làm được
+    let extra = if agent == "pm" && matches!(cmd, Cmd::Plan | Cmd::Reply | Cmd::Intake) {
         let team = team_context(cfg);
         Some(match extra {
             Some(e) => format!("{e}\n\n---\n\n{team}"),
