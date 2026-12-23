@@ -1,0 +1,241 @@
+{% extends "base.html" %}
+{% block title %}Cài đặt{% endblock %}
+{% block content %}
+<header class="page-h">
+  <div>
+    <h1>Cài đặt</h1>
+    <span class="sub">Sửa <code>vo.toml</code> ngay trên web. Mỗi lần lưu là 1 commit git, sửa lúc nhân viên đang chạy vẫn an toàn. Lần chạy sau dùng cài đặt mới.</span>
+  </div>
+</header>
+
+<div class="tabs" role="tablist" aria-label="Nhóm cài đặt">
+  <a role="tab" href="?tab=chung" aria-selected="{% if tab == "chung" %}true{% else %}false{% endif %}">Chung</a>
+  <a role="tab" href="?tab=mo-dun" aria-selected="{% if tab == "mo-dun" %}true{% else %}false{% endif %}">Mô-đun</a>
+  <a role="tab" href="?tab=vai-tro" aria-selected="{% if tab == "vai-tro" %}true{% else %}false{% endif %}">Vai trò</a>
+  <a role="tab" href="?tab=phong-ban" aria-selected="{% if tab == "phong-ban" %}true{% else %}false{% endif %}">Phòng ban</a>
+  <a role="tab" href="?tab=repo" aria-selected="{% if tab == "repo" %}true{% else %}false{% endif %}">Repo</a>
+  <a role="tab" href="?tab=tai-lieu" aria-selected="{% if tab == "tai-lieu" %}true{% else %}false{% endif %}">Luật &amp; tài liệu</a>
+  <a role="tab" href="?tab=lich-su" aria-selected="{% if tab == "lich-su" %}true{% else %}false{% endif %}">Lịch sử</a>
+</div>
+
+{% if !errors.is_empty() %}
+<div class="alert" role="alert"><strong>Chưa lưu được:</strong><ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
+{% endif %}
+
+{% if tab == "lich-su" %}
+<section class="card pad">
+  <h2>Các lần sửa <code>vo.toml</code></h2>
+  {% if !git %}
+  <p class="empty">office/ chưa là git repo nên chưa có lịch sử.</p>
+  {% else if history.is_empty() %}
+  <p class="empty">Chưa có lần sửa nào.</p>
+  {% else %}
+  <div class="tbl-wrap"><table class="tbl">
+    <thead><tr><th>Mã</th><th>Lúc</th><th>Người</th><th>Nội dung</th><th></th></tr></thead>
+    <tbody>
+    {% for c in history %}
+      <tr{% if c.open %} class="on"{% endif %}>
+        <td><a href="?tab=lich-su&amp;commit={{ c.hash }}"><code>{{ c.hash }}</code></a></td>
+        <td>{{ c.date }}</td>
+        <td>{{ c.author }}</td>
+        <td>{{ c.subject }}</td>
+        <td>
+          {% if loop.index > 1 %}
+          <form method="post" action="/settings/restore">
+            <input type="hidden" name="hash" value="{{ c.hash }}">
+            <input type="hidden" name="base" value="{{ base }}">
+            <button class="btn sm" data-confirm="Khôi phục vo.toml về bản {{ c.hash }}? Đây là 1 commit mới, khôi phục lại được.">Khôi phục bản này</button>
+          </form>
+          {% else %}<span class="muted small">Bản mới nhất</span>{% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+</section>
+{% if !diff.is_empty() %}
+<section class="card pad">
+  <h2>Khác biệt</h2>
+  <pre class="raw diff">{% for l in diff %}<span class="{{ l.class }}">{{ l.text }}</span>
+{% endfor %}</pre>
+</section>
+{% endif %}
+
+{% else if tab == "tai-lieu" %}
+<div class="set-split">
+  <aside class="card pad set-list" aria-label="Danh sách file">
+    <ul>
+    {% for d in docs %}
+      <li><a href="?tab=tai-lieu&amp;file={{ d.rel }}"{% if d.on %} class="on" aria-current="true"{% endif %}><code class="small">{{ d.rel }}</code></a></li>
+    {% endfor %}
+    </ul>
+    <details class="set-add"{% if !new_name.is_empty() %} open{% endif %}>
+      <summary>+ Thêm tài liệu</summary>
+      <form method="post" action="/settings/tai-lieu" class="act-form">
+        <label for="n-dir">Thư mục</label>
+        <select id="n-dir" name="new_dir">{% for d in doc_dirs %}<option{% if *d == new_dir %} selected{% endif %}>{{ d }}</option>{% endfor %}</select>
+        <label for="n-name">Tên file <span class="red">*</span></label>
+        <input id="n-name" name="new_name" value="{{ new_name }}" required pattern="[a-z0-9][a-z0-9\-]{0,39}" placeholder="vd bang-gia">
+        <span class="muted small">Thành <code>&lt;thư mục&gt;/&lt;tên&gt;.md</code>. Nhớ ghi tên file vào prompt của vai trò / phòng ban cần đọc nó.</span>
+        <div class="actions"><button class="btn primary">Thêm</button></div>
+      </form>
+    </details>
+  </aside>
+  <div class="min0">
+  {% if let Some(d) = doc %}
+  {% for w in d.warnings %}<div class="alert warn">{{ w }}</div>{% endfor %}
+  <form method="post" action="/settings/tai-lieu" class="settings-form">
+    <input type="hidden" name="file" value="{{ d.rel }}">
+    <input type="hidden" name="base" value="{{ d.base }}">
+    <section class="card pad act-form">
+      <label for="s-text"><code>{{ d.rel }}</code></label>
+      <textarea id="s-text" name="text" rows="28" class="mono" spellcheck="false">{{ d.text }}</textarea>
+      <span class="muted small">{% if d.rel.ends_with(".toml") %}Kiểm tra cú pháp và từng luật trước khi ghi; có lỗi thì không ghi gì.{% else %}Nhân viên đọc file này lúc làm việc. Lần chạy đang diễn ra vẫn dùng bản cũ.{% endif %}</span>
+      <label for="s-note">Ghi chú <span class="muted small">(tuỳ chọn, ghi vào commit)</span></label>
+      <input id="s-note" name="note" value="{{ note }}" placeholder="Vì sao đổi?">
+      <div class="actions"><button class="btn primary">Lưu</button> <a href="?tab=tai-lieu&amp;file={{ d.rel }}" class="muted">Huỷ thay đổi</a></div>
+    </section>
+  </form>
+  <section class="card pad">
+    <h2>Lần sửa gần nhất</h2>
+    {% if d.history.is_empty() %}<p class="empty">Chưa có commit nào cho file này.</p>{% else %}
+    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Mã</th><th>Lúc</th><th>Người</th><th>Nội dung</th></tr></thead><tbody>
+    {% for c in d.history %}<tr><td><code>{{ c.hash }}</code></td><td>{{ c.date }}</td><td>{{ c.author }}</td><td>{{ c.subject }}</td></tr>{% endfor %}
+    </tbody></table></div>
+    <p class="muted small">Muốn quay lại bản cũ hoặc xoá file: dùng git trong office/.</p>
+    {% endif %}
+  </section>
+  {% else %}
+  <section class="card pad"><p class="empty">Chưa có file nào.</p></section>
+  {% endif %}
+  </div>
+</div>
+
+{% else if !config_ok %}
+<section class="card pad"><p class="alert">vo.toml đang lỗi nên chưa sửa trên web được. Xem lỗi ở trang <a href="/decisions">Cần duyệt</a>, khôi phục bản tốt ở tab <a href="?tab=lich-su">Lịch sử</a>, hoặc sửa tay.</p></section>
+
+{% else if tab == "vai-tro" || tab == "phong-ban" || tab == "repo" %}
+<datalist id="models"><option value="haiku"><option value="sonnet"><option value="opus"></datalist>
+<div class="set-split">
+  <aside class="card pad set-list" aria-label="Danh sách {{ noun }}">
+    <ul>
+    {% for e in entries %}
+      <li><a href="?tab={{ tab }}&amp;name={{ e.name }}"{% if e.on %} class="on" aria-current="true"{% endif %}{% if !e.enabled %} title="Đang tắt"{% endif %}><i class="dot-c" style="background: {{ e.color }}"></i><span{% if !e.enabled %} class="muted"{% endif %}>{{ e.label }}</span>{% if e.label != e.name %} <code class="muted small">{{ e.name }}</code>{% endif %}{% if !e.enabled %} <span class="muted small">(tắt)</span>{% endif %}</a></li>
+    {% endfor %}
+    </ul>
+    <details class="set-add"{% if !new_name.is_empty() %} open{% endif %}>
+      <summary>+ Thêm {{ noun }}</summary>
+      <form method="post" action="/settings/{{ tab }}" class="act-form">
+        <label for="n-name">Tên (mã) <span class="red">*</span></label>
+        <input id="n-name" name="new_name" value="{{ new_name }}" required pattern="[a-z][a-z0-9_\-]{0,30}" placeholder="vd data-analyst">
+        {% if tab == "repo" %}
+        <label for="n-path">Thư mục repo <span class="red">*</span></label>
+        <input id="n-path" name="new_path" value="{{ new_path }}" required placeholder="vd D:/Projects/san-pham">
+        <label for="n-copy">Sao chép cấu hình từ</label>
+        <select id="n-copy" name="copy"><option value="">(không)</option>{% for (n, l) in copy_opts %}<option value="{{ n }}">{{ n }}</option>{% endfor %}</select>
+        <span class="muted small">Repo dùng được ngay khi có task ghi <code>repo: &lt;tên&gt;</code>. Bấm Kiểm tra sau khi thêm.</span>
+        {% else %}
+        <label for="n-label">Tên hiển thị</label>
+        <input id="n-label" name="new_label" value="{{ new_label }}" placeholder="vd Phân tích dữ liệu">
+        <label for="n-copy">Sao chép từ</label>
+        <select id="n-copy" name="copy"><option value="">(không, dùng prompt mẫu)</option>{% for (n, l) in copy_opts %}<option value="{{ n }}">{{ l }} ({{ n }})</option>{% endfor %}</select>
+        <span class="muted small">Mục mới luôn tắt. Đọc lại prompt và cấu hình rồi bật.</span>
+        {% endif %}
+        <div class="actions"><button class="btn primary">Thêm</button></div>
+      </form>
+    </details>
+  </aside>
+  <div class="min0">
+  {% if let Some(c) = cur %}
+  {% for w in c.warnings %}<div class="alert warn">{{ w }}</div>{% endfor %}
+  <form method="post" action="/settings/{{ tab }}/{{ c.name }}" class="settings-form">
+    <input type="hidden" name="toml_base" value="{{ base }}">
+    <input type="hidden" name="prompt_base" value="{{ c.prompt_base }}">
+    <section class="card pad">
+      <h2>{{ c.label }} <span class="muted small"><code>[{{ c.table }}]</code></span></h2>
+      <div class="set-grid">
+      {% for f in c.fields %}
+      {% include "settings_field.html" %}
+      {% endfor %}
+      </div>
+    </section>
+    <section class="card pad act-form">
+      {% if !c.prompt_path.is_empty() %}
+      <label for="s-prompt">Prompt <code class="muted small">{{ c.prompt_path }}</code></label>
+      <textarea id="s-prompt" name="prompt" rows="22" class="mono" spellcheck="false">{{ c.prompt }}</textarea>
+      <span class="muted small">Nhân viên đọc file này mỗi lần chạy. Lần chạy đang diễn ra vẫn dùng bản cũ.</span>
+      {% endif %}
+      <label for="s-note">Ghi chú <span class="muted small">(tuỳ chọn, ghi vào commit)</span></label>
+      <input id="s-note" name="note" value="{{ note }}" placeholder="Vì sao đổi?">
+      <div class="actions"><button class="btn primary">Lưu</button> <a href="?tab={{ tab }}&amp;name={{ c.name }}" class="muted">Huỷ thay đổi</a></div>
+    </section>
+  </form>
+  {% if tab == "vai-tro" %}
+  <section class="card pad">
+    <h2>Thử đường dẫn</h2>
+    <form method="get" action="/settings" class="act-form set-try">
+      <input type="hidden" name="tab" value="vai-tro"><input type="hidden" name="name" value="{{ c.name }}">
+      <label for="s-thu">Đường dẫn tính từ office/ <span class="muted small">(vd projects/P-001-x/project.md)</span></label>
+      <div class="row"><input id="s-thu" name="thu" value="{{ c.thu }}"><button class="btn">Thử</button></div>
+    </form>
+    {% if !c.thu_result.is_empty() %}
+    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Glob trong <code>write</code></th><th>Kết quả</th></tr></thead><tbody>
+    {% for (g, r) in c.thu_result %}<tr><td><code>{{ g }}</code></td><td>{{ r }}</td></tr>{% endfor %}
+    </tbody></table></div>
+    {% endif %}
+  </section>
+  {% endif %}
+  {% if tab == "repo" %}
+  <section class="card pad">
+    <h2>Kiểm tra</h2>
+    <form method="get" action="/settings" class="act-form">
+      <input type="hidden" name="tab" value="repo"><input type="hidden" name="name" value="{{ c.name }}"><input type="hidden" name="kiem" value="1">
+      <span class="muted small">Các bước repo của <code>vo doctor</code> cho repo đã lưu: thư mục là git repo, có nhánh gốc, có lệnh test, Duyệt code sẽ làm gì. Không chạy lệnh test.</span>
+      <div class="actions"><button class="btn">Kiểm tra</button></div>
+    </form>
+    {% if !c.checks.is_empty() %}
+    <ul class="set-checks">
+    {% for k in c.checks %}<li><span class="tag {{ k.class }}">{{ k.label }}</span> {{ k.text }}{% if !k.fix.is_empty() %}<br><span class="muted small">Cách sửa: {{ k.fix }}</span>{% endif %}</li>{% endfor %}
+    </ul>
+    {% endif %}
+  </section>
+  {% endif %}
+  <section class="card pad">
+    <h2>Xoá {{ noun }}</h2>
+    {% if c.blockers.is_empty() %}
+    <form method="post" action="/settings/{{ tab }}/{{ c.name }}/xoa">
+      <input type="hidden" name="base" value="{{ base }}">
+      <p class="muted small">Xoá bảng <code>[{{ c.table }}]</code> trong vo.toml{% if !c.prompt_path.is_empty() %} và file <code>{{ c.prompt_path }}</code>, trong 1 commit{% endif %}.{% if tab == "repo" %} Thư mục repo không bị xoá.{% endif %}</p>
+      <button class="btn danger" data-confirm="Xoá {{ noun }} {{ c.name }}? Khôi phục được bằng git.">Xoá {{ c.name }}</button>
+    </form>
+    {% else %}
+    <ul class="muted small">{% for b in c.blockers %}<li>{{ b }}</li>{% endfor %}</ul>
+    {% endif %}
+  </section>
+  {% else %}
+  <section class="card pad"><p class="empty">Chưa có {{ noun }} nào. Thêm ở cột bên trái.</p></section>
+  {% endif %}
+  </div>
+</div>
+
+{% else %}
+<form method="post" action="/settings/{{ tab }}" class="settings-form">  <input type="hidden" name="base" value="{{ base }}">
+  {% for sec in sections %}
+  <section class="card pad">
+    <h2>{{ sec.title }} <span class="muted small"><code>[{{ sec.name }}]</code></span></h2>
+    <div class="set-grid">
+    {% for f in sec.fields %}
+      {% include "settings_field.html" %}
+    {% endfor %}
+    </div>
+  </section>
+  {% endfor %}
+  <section class="card pad act-form">
+    <label for="s-note">Ghi chú <span class="muted small">(tuỳ chọn, ghi vào commit)</span></label>
+    <input id="s-note" name="note" value="{{ note }}" placeholder="Vì sao đổi?">
+    <div class="actions"><button class="btn primary">Lưu</button> <a href="?tab={{ tab }}" class="muted">Huỷ thay đổi</a></div>
+  </section>
+</form>
+{% endif %}
+{% endblock %}

@@ -92,3 +92,95 @@ pub fn done_today(root: &Path, cfg: &Config, now: NaiveDateTime) -> bool {
         .flatten()
         .any(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(&prefix)))
 }
+
+// ---------- G11 1.7: log thô của lần chạy không vào git ----------
+
+/// Mẫu `.gitignore` cho log thô. `RUN-*.json`, `.room.jsonl`, `.mcp.json` vẫn commit.
+pub const RAW_LOG_IGNORE: &[&str] = &["runs/**/RUN-*.log", "runs/**/RUN-*.stderr", "runs/**/RUN-*.profile.md", "runs/**/RUN-*.reverted/"];
+
+/// `rel` (tương đối từ office/) là log thô của lần chạy: `runs/…/RUN-*.log|.stderr|.profile.md`, hoặc nằm trong `runs/…/RUN-*.reverted/`.
+pub fn is_raw_log(rel: &str) -> bool {
+    let rel = rel.replace('\\', "/");
+    let mut parts = rel.split('/');
+    if parts.next() != Some("runs") {
+        return false;
+    }
+    let parts: Vec<&str> = parts.collect();
+    let Some((name, dirs)) = parts.split_last() else { return false };
+    let run = |s: &str| s.starts_with("RUN-");
+    dirs.iter().any(|d| run(d) && d.ends_with(".reverted")) || (run(name) && [".log", ".stderr", ".profile.md"].iter().any(|e| name.ends_with(e)))
+}
+
+/// `[backup] include_raw_logs` trong `office/vo.toml` (chỉ đọc mục `[backup]`; thiếu/lỗi = `false`).
+pub fn include_raw_logs(root: &Path) -> bool {
+    #[derive(serde::Deserialize, Default)]
+    struct Part {
+        #[serde(default)]
+        backup: crate::config::BackupCfg,
+    }
+    std::fs::read_to_string(root.join("vo.toml")).ok().and_then(|t| toml::from_str::<Part>(&t).ok()).unwrap_or_default().backup.include_raw_logs
+}
+
+/// Bỏ log thô khỏi danh sách file cần commit (trừ khi `include_raw_logs = true`).
+pub fn drop_raw_logs(root: &Path, files: &mut Vec<String>) {
+    if !include_raw_logs(root) {
+        files.retain(|f| !is_raw_log(f));
+    }
+}
+
+/// Mẫu nào trong `RAW_LOG_IGNORE` còn thiếu ở `office/.gitignore`.
+pub fn missing_ignores(root: &Path) -> Vec<&'static str> {
+    let text = std::fs::read_to_string(root.join(".gitignore")).unwrap_or_default();
+    RAW_LOG_IGNORE.iter().copied().filter(|p| !text.lines().any(|l| l.trim() == *p)).collect()
+}
+
+/// Thêm mẫu log thô còn thiếu vào `office/.gitignore` (khi `include_raw_logs = false`). Trả `true` nếu đã sửa file.
+/// File cũ đã commit vẫn giữ trong git (không viết lại lịch sử); chỉ file mới không vào git nữa.
+pub fn ignore_raw_logs(root: &Path) -> Result<bool> {
+    let miss = missing_ignores(root);
+    if include_raw_logs(root) || miss.is_empty() {
+        return Ok(false);
+    }
+    let p = root.join(".gitignore");
+    let mut text = std::fs::read_to_string(&p).unwrap_or_default();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str("# G11 1.7: log thô của lần chạy giữ trên đĩa, không commit ([backup] include_raw_logs = false)\n");
+    for m in miss {
+        text.push_str(m);
+        text.push('\n');
+    }
+    crate::store::write_atomic(&p, text.as_bytes())?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raw_logs() {
+        for f in ["runs/2026-12/RUN-20261221-1.log", "runs/2026-12/RUN-1.stderr", "runs/2026-12/RUN-1.profile.md", "runs/2026-12/RUN-1.reverted/company/a.md", r"runs\2026-12\RUN-1.log"] {
+            assert!(is_raw_log(f), "{f}");
+        }
+        for f in ["runs/2026-12/RUN-1.json", "runs/2026-12/RUN-1.room.jsonl", "runs/2026-12/RUN-1.mcp.json", "projects/P-1/a.log", "runs/2026-12/ghi-chu.log"] {
+            assert!(!is_raw_log(f), "{f}");
+        }
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(".gitignore"), ".vo/").unwrap();
+        let mut files = vec!["runs/2026-12/RUN-1.log".to_string(), "runs/2026-12/RUN-1.json".into()];
+        drop_raw_logs(d.path(), &mut files);
+        assert_eq!(files, ["runs/2026-12/RUN-1.json"], "thiếu vo.toml/[backup] = không commit log thô");
+        assert!(ignore_raw_logs(d.path()).unwrap());
+        assert!(!ignore_raw_logs(d.path()).unwrap(), "đã có thì không thêm lại");
+        let g = std::fs::read_to_string(d.path().join(".gitignore")).unwrap();
+        assert!(g.starts_with(".vo/\n# G11 1.7") && g.ends_with("runs/**/RUN-*.reverted/\n"), "{g}");
+        assert!(missing_ignores(d.path()).is_empty());
+
+        std::fs::write(d.path().join("vo.toml"), "[backup]\ninclude_raw_logs = true\n").unwrap();
+        let mut files = vec!["runs/2026-12/RUN-1.log".to_string()];
+        drop_raw_logs(d.path(), &mut files);
+        assert_eq!(files.len(), 1, "include_raw_logs = true: commit như cũ");
+    }
+}

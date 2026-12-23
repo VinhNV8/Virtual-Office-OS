@@ -1,10 +1,10 @@
 {% extends "base.html" %}
-{% block title %}Runs &amp; Token{% endblock %}
+{% block title %}Lượt chạy &amp; Token{% endblock %}
 {% block content %}
 <header class="page-h">
   <div>
-    <h1>Runs &amp; Token</h1>
-    <span class="sub">Mỗi lần gọi <code>claude -p</code> là 1 run, lưu trong <code>runs/YYYY-MM/</code>. Bạn dùng gói Claude nên <strong>không bị tính tiền theo token</strong>; cột "Quy đổi" chỉ để so sánh.</span>
+    <h1>Lượt chạy &amp; Token</h1>
+    <span class="sub">Mỗi lần nhân viên AI làm một việc là 1 lượt chạy. Bạn dùng gói Claude nên <strong>không bị tính tiền theo token</strong>; cột "Quy đổi" chỉ để so sánh.</span>
   </div>
   <nav class="seg" aria-label="Khoảng thời gian">
     {% for o in ranges %}<a href="/runs?days={{ o.value }}"{% if o.selected %} aria-current="true"{% endif %}>{{ o.label }}</a>{% endfor %}
@@ -12,11 +12,11 @@
 </header>
 
 <section class="kpis" aria-label="Tổng hợp">
-  <div class="kpi"><span class="kpi-l">Số run</span><span class="kpi-n">{{ n_runs }}</span><span class="muted">{{ days }} ngày qua</span></div>
+  <div class="kpi"><span class="kpi-l">Số lượt chạy</span><span class="kpi-n">{{ n_runs }}</span><span class="muted">{{ days }} ngày qua</span></div>
   <div class="kpi"><span class="kpi-l">Token mới</span><span class="kpi-n">{{ fresh }}</span><span class="muted">vào + ghi cache + ra</span></div>
-  <div class="kpi"><span class="kpi-l">Đọc từ cache</span><span class="kpi-n">{{ cache }}</span><span class="muted">rẻ hơn ~10 lần, tính riêng</span></div>
+  <div class="kpi"><span class="kpi-l">Đọc lại (cache)</span><span class="kpi-n">{{ cache }}</span><span class="muted">rẻ hơn ~10 lần, tính riêng</span></div>
   <div class="kpi"><span class="kpi-l">Quy đổi</span><span class="kpi-n">{{ cost }}</span><span class="muted">theo giá API, không phải tiền thật</span></div>
-  <div class="kpi"><span class="kpi-l">Thời gian TB</span><span class="kpi-n sm">{{ avg_dur }}</span><span class="muted">mỗi run</span></div>
+  <div class="kpi"><span class="kpi-l">Thời gian TB</span><span class="kpi-n sm">{{ avg_dur }}</span><span class="muted">mỗi lượt</span></div>
 </section>
 
 <div class="grid2 wide">
@@ -39,7 +39,7 @@
 </div>
 
 <section class="card">
-  <div class="card-h"><h2>Các run</h2><span class="small muted">{{ runs.len() }} run · rê chuột lên dòng để xem tóm tắt</span></div>
+  <div class="card-h"><h2>Các lượt chạy</h2><span class="small muted">{{ runs.len() }} lượt · rê chuột lên dòng để xem tóm tắt</span></div>
   {% include "runs_table.html" %}
 </section>
 {% endblock %}

@@ -95,7 +95,8 @@ fn crash_mid_run(root: &Path, target: &str) -> String {
     let opts = Options { bin: Some(PathBuf::from(FAKE)), timeout: None };
     let spec = runner::prepare(root, &opts, target, at("2026-12-03 10:00"), &[]).unwrap();
     let msg = r#"{"type":"assistant","message":{"id":"msg_1","content":[{"type":"text","text":"Đang viết"}],"usage":{"input_tokens":10,"cache_creation_input_tokens":2000,"cache_read_input_tokens":5000,"output_tokens":300}}}"#;
-    w(root, &spec.log_rel(), &format!("{msg}\n"));
+    let init = r#"{"type":"system","subtype":"init","model":"claude-sonnet-test","tools":["Read"]}"#;
+    w(root, &spec.log_rel(), &format!("{init}\n{msg}\n"));
     spec.run_id
 }
 
@@ -119,6 +120,7 @@ async fn crash_mid_run_is_recovered_and_runs_again() {
     assert_eq!(j["task"], "T-0002");
     assert_eq!(j["agent"], "marketing");
     assert_eq!(j["output_tokens"], 300, "token của phần đã chạy vẫn được tính");
+    assert_eq!(j["model"], "claude-sonnet-test", "G11 1.6: model lấy từ dòng system/init của .log");
     assert!(git(&root, &["log", "-1", "--format=%s"]).contains("khôi phục"));
     assert_eq!(errors(&root), Vec::<String>::new());
     assert!(s.recover().unwrap().is_empty(), "chạy lại lần 2 không làm gì");
@@ -205,6 +207,11 @@ async fn daily_and_weekly_reports_from_files() {
     assert!(wk.contains("## So với tuần trước") && wk.contains("| Task xong |"), "{wk}");
     assert!(wk.contains("T-0002 · Viết T-0002"), "{wk}");
     assert!(wk.contains("Token trung bình mỗi task xong"), "{wk}");
+    // G11 1.6: 2 lần chạy fake, mỗi lần đọc cache 5.000 và báo $0,01
+    assert!(wk.contains("| Token mới |"), "{wk}");
+    assert!(wk.contains("| Đọc cache | 10.000 | 0 | +10.000 |"), "{wk}");
+    assert!(wk.contains("| Chi phí quy đổi (USD) | 0,02 | 0,00 | +0,02 |"), "{wk}");
+    assert!(wk.contains("`[budget] count_cache_reads = false`") && wk.contains("cost_usd_equivalent"), "{wk}");
 
     // Nút "Viết báo cáo hôm nay": ghi file + commit
     let p = s.write_report(Kind::Daily).unwrap();
@@ -273,6 +280,94 @@ fn backup_keeps_newest_and_needs_commits() {
     git(&empty, &["init", "-q"]);
     let e = vo::backup::run(&empty, &cfg, at("2026-12-03 10:00")).unwrap_err();
     assert!(e.to_string().contains("chưa có commit"), "{e}");
+}
+
+#[test]
+fn backup_works_without_git_on_path() {
+    // G11 1.2: PATH không có git. `[git] bin` chỉ đường thì `vo backup` vẫn chạy
+    let (tmp, root, _s) = setup(&[]);
+    let real = vo::git::find_bin("").expect("máy test cần có git");
+    let toml = format!("{}\n[git]\nbin = '{}'\n", read(&root, "vo.toml"), real.display());
+    w(&root, "vo.toml", &toml);
+    git(&root, &["commit", "-q", "-am", "git bin"]);
+    let sys = std::env::var("SystemRoot").map(|r| format!(r"{r}\System32")).unwrap_or_else(|_| "/usr/bin/nonexistent".into());
+    let o = Command::new(env!("CARGO_BIN_EXE_vo")).arg("--office").arg(&root).arg("backup").env("PATH", &sys).output().unwrap();
+    assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert_eq!(fs::read_dir(tmp.path().join("backups")).unwrap().count(), 1);
+}
+
+/// `vo serve` chạy nền; chờ tới khi in dòng "đang chạy" (đã giữ khoá và mở cổng).
+fn start_serve(root: &Path, port: u16) -> std::process::Child {
+    use std::io::{BufRead, BufReader};
+    let mut c = Command::new(env!("CARGO_BIN_EXE_vo"))
+        .arg("--office")
+        .arg(root)
+        .args(["serve", "--port", &port.to_string()])
+        .env("VO_CLAUDE_BIN", FAKE)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(c.stdout.take().unwrap());
+    let mut line = String::new();
+    loop {
+        line.clear();
+        assert!(out.read_line(&mut line).unwrap() > 0, "vo serve thoát sớm");
+        if line.contains("đang chạy: http://") {
+            break;
+        }
+    }
+    // Đọc tiếp cho khỏi đầy ống
+    std::thread::spawn(move || std::io::copy(&mut out, &mut std::io::sink()));
+    c
+}
+
+#[test]
+fn second_serve_on_same_office_is_refused() {
+    // G11 1.1: bản 2 trên cùng office/ bị từ chối, nêu PID và cổng bản 1; bản 1 chết đột ngột thì bản sau chiếm được khoá
+    let (_tmp, root, _s) = setup(&[]);
+    w(&root, ".vo/dispatcher-paused", "");
+    let port = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let p1: u16 = port();
+    let mut first = start_serve(&root, p1);
+    let o = Command::new(env!("CARGO_BIN_EXE_vo")).arg("--office").arg(&root).args(["serve", "--port", &port().to_string()]).output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success(), "{err}");
+    assert!(err.contains(&format!("PID {}", first.id())) && err.contains(&format!("cổng {p1}")), "{err}");
+    assert_eq!(vo::lock::held(&root).flatten().map(|h| h.pid), Some(first.id()));
+    // G11 1.8: `vo doctor` thấy server đang chạy
+    let d = Command::new(env!("CARGO_BIN_EXE_vo")).arg("--office").arg(&root).arg("doctor").output().unwrap();
+    let out = String::from_utf8_lossy(&d.stdout);
+    assert!(out.contains(&format!("`vo serve` đang chạy: PID {}, http://127.0.0.1:{p1}", first.id())), "{out}");
+
+    first.kill().unwrap(); // tắt đột ngột, không dọn gì
+    first.wait().unwrap();
+    assert!(root.join(".vo/server.lock").exists(), "file khoá cũ còn đó");
+    assert_eq!(vo::lock::held(&root), None, "khoá tự nhả khi tiến trình chết");
+    let mut second = start_serve(&root, port());
+    assert_eq!(vo::lock::held(&root).flatten().map(|h| h.pid), Some(second.id()));
+    second.kill().unwrap();
+    second.wait().unwrap();
+}
+
+#[test]
+fn doctor_reports_and_exit_code() {
+    // G11 1.8: office mẫu đủ file: không có LỖI về dữ liệu/git; claude giả qua VO_CLAUDE_BIN
+    let (_tmp, root, _s) = setup(&[]);
+    let d = Command::new(env!("CARGO_BIN_EXE_vo")).arg("--office").arg(&root).arg("doctor").env("VO_CLAUDE_BIN", FAKE).output().unwrap();
+    let out = String::from_utf8_lossy(&d.stdout);
+    for s in ["OK        Dữ liệu office/ hợp lệ", "OK        Claude CLI: ", "OK        git: ", "OK        Mọi file trong office/ đã commit", "Chưa có bản sao lưu nào", "Không có `vo serve` nào", "Tổng: "] {
+        assert!(out.contains(s), "thiếu {s:?}:\n{out}");
+    }
+    assert_eq!(d.status.code(), Some(0), "{out}");
+
+    // Thiếu gần hết: vẫn in đủ, mã thoát 1
+    w(&root, "vo.toml", "[office\nhỏng");
+    fs::remove_dir_all(root.join(".git")).unwrap();
+    let d = Command::new(env!("CARGO_BIN_EXE_vo")).arg("--office").arg(&root).arg("doctor").env("VO_CLAUDE_BIN", root.join("khong-co.exe")).output().unwrap();
+    let out = String::from_utf8_lossy(&d.stdout);
+    assert_eq!(d.status.code(), Some(1), "{out}");
+    assert!(out.contains("vo.toml lỗi") && out.contains("chưa là git repo") && out.contains("Tổng: "), "{out}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

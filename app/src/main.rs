@@ -39,8 +39,27 @@ enum Cmd {
         #[arg(long)]
         date: Option<String>,
     },
+    /// Xem trước tin họp đứng hôm nay của các dự án đang chạy (G9.6). Không ghi gì: `vo serve` tự gửi sau `standup_at`
+    Standup,
     /// Sao lưu toàn bộ lịch sử office/ thành 1 file git bundle (xem [backup] trong vo.toml)
     Backup,
+    /// Kiểm tra môi trường (claude, git, tin cậy thư mục, sao lưu, bản đóng gói), không dùng AI. Có LỖI thì trả mã thoát 1
+    Doctor,
+    /// MCP server phòng dự án cho 1 lần chạy agent (claude tự chạy theo `--mcp-config` của Runner, G9.2)
+    #[command(hide = true)]
+    Mcp {
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        task: String,
+        #[arg(long)]
+        cmd: String,
+        /// Lượt `/reply` (G9.3): chỉ nhắn trong chủ đề này
+        #[arg(long, default_value = "")]
+        thread: String,
+    },
     /// Liệt kê từ index (tự dựng lại index trước)
     List {
         what: What,
@@ -103,6 +122,10 @@ fn run() -> Result<ExitCode> {
             Ok(if errors > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
         }
         Cmd::Serve { port } => serve(root, port),
+        Cmd::Mcp { run, agent, task, cmd, thread } => {
+            vo::mcp::serve(&root, &vo::mcp::Ident { run, agent, task, cmd, thread })?;
+            Ok(ExitCode::SUCCESS)
+        }
         Cmd::Report { kind, date } => {
             let o = Office::load(&root);
             let cfg = o.config.clone().context("vo.toml lỗi")?;
@@ -119,22 +142,56 @@ fn run() -> Result<ExitCode> {
             println!("Đã viết {p}");
             Ok(ExitCode::SUCCESS)
         }
+        Cmd::Standup => {
+            let o = Office::load(&root);
+            let now = vo::runner::now();
+            let mut any = false;
+            for p in o.projects.iter().filter(|p| p.status == vo::model::ProjectStatus::Active) {
+                let sent = if vo::standup::due(&o, now).contains(&p.id) { "" } else { " (hôm nay đã gửi, hoặc chưa tới giờ / phòng tắt)" };
+                match vo::standup::text(&o, &p.id, now) {
+                    Some(t) => println!("{t}{sent}\n"),
+                    None => println!("{}: không có gì để báo\n", p.id),
+                }
+                any = true;
+            }
+            if !any {
+                println!("Không có dự án nào đang chạy");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         Cmd::Backup => {
             let o = Office::load(&root);
             let cfg = o.config.clone().context("vo.toml lỗi")?;
             println!("{}", vo::backup::run(&root, &cfg, vo::runner::now())?.message());
             Ok(ExitCode::SUCCESS)
         }
+        Cmd::Doctor => {
+            use vo::doctor::Status;
+            let checks = vo::doctor::run(&root);
+            let width = 9; // "CẢNH BÁO" + 1
+            for c in &checks {
+                let l = c.status.label();
+                println!("{l}{} {}", " ".repeat(width - l.chars().count()), c.text);
+                if !c.fix.is_empty() {
+                    println!("{}  → Cách sửa: {}", " ".repeat(width), c.fix);
+                }
+            }
+            let n = |s: Status| checks.iter().filter(|c| c.status == s).count();
+            let errors = n(Status::Err);
+            println!("\nTổng: {} OK, {} cảnh báo, {errors} lỗi.", n(Status::Ok), n(Status::Warn));
+            Ok(if errors > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
+        }
         Cmd::Reindex => {
             let t = Instant::now();
             let n = reindex(&root)?;
             println!(
-                "Đã dựng lại index: {} yêu cầu, {} dự án, {} task, {} lần chạy, {} sự kiện ({} ms).",
+                "Đã dựng lại index: {} yêu cầu, {} dự án, {} task, {} lần chạy, {} sự kiện, {} tin nhắn ({} ms).",
                 n.requests,
                 n.projects,
                 n.tasks,
                 n.runs,
                 n.events,
+                n.messages,
                 t.elapsed().as_millis()
             );
             Ok(ExitCode::SUCCESS)
@@ -180,8 +237,18 @@ fn run() -> Result<ExitCode> {
 }
 
 fn serve(root: PathBuf, port: u16) -> Result<ExitCode> {
+    // G11 1.1: giữ khoá trước khi đụng tới dữ liệu (recover() sẽ trả task `doing` của bản kia về `todo`)
+    let started = vo::runner::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let _lock = match vo::lock::acquire(&root, port, &started).context("không tạo được khoá .vo/server.lock")? {
+        Ok(l) => l,
+        Err(h) => {
+            eprintln!("lỗi: {}", vo::lock::busy_message(&root, &h));
+            return Ok(ExitCode::from(3));
+        }
+    };
     let state = vo::web::AppState::new(std::path::absolute(&root).unwrap_or(root));
     state.refresh()?;
+    ignore_raw_logs(&state);
     let recovered = state.recover()?;
     let n = state.refresh()?;
     let errors = state.error_count();
@@ -216,6 +283,24 @@ fn serve(root: PathBuf, port: u16) -> Result<ExitCode> {
         anyhow::Ok(())
     })?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// G11 1.7: `office/.gitignore` chưa có mẫu bỏ log thô (và `[backup] include_raw_logs` không bật) thì thêm vào rồi commit.
+fn ignore_raw_logs(state: &vo::web::AppState) {
+    let root = &state.0.root;
+    match vo::backup::ignore_raw_logs(root) {
+        Ok(false) => {}
+        Ok(true) => {
+            println!("Đã thêm vào office/.gitignore: log thô của lần chạy (RUN-*.log, .stderr, .profile.md, .reverted/) giữ trên đĩa, không commit nữa.");
+            if vo::git::is_repo(root) {
+                let g = state.config().map(|c| c.git).unwrap_or_default();
+                if let Err(e) = vo::git::commit(root, &[".gitignore".into()], "system: không commit log thô của lần chạy (G11 1.7)", &g.name, &g.email) {
+                    println!("(Chưa commit được .gitignore: {e})");
+                }
+            }
+        }
+        Err(e) => println!("(Không sửa được office/.gitignore: {e:#})"),
+    }
 }
 
 fn reindex(root: &std::path::Path) -> Result<index::Counts> {

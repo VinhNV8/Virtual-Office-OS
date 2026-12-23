@@ -4,7 +4,7 @@
 <header class="page-h">
   <div>
     <h1>Bảng công việc</h1>
-    <span class="sub">Mỗi thẻ là 1 file <code>tasks/T-xxxx.md</code>. Đổi trạng thái bằng cách sửa file (G4 sẽ có nút).</span>
+    <span class="sub">Mỗi thẻ là một việc nhân viên AI đang hoặc đã làm. Bấm vào thẻ để xem chi tiết, duyệt hoặc gỡ chặn.</span>
   </div>
   <form class="actions" method="get" action="/board">
     <label class="sel"><span class="sr">Lọc theo dự án</span>
@@ -34,7 +34,7 @@
 
 <div class="board">
   {% for col in columns %}
-  <section class="col" aria-label="{{ col.label }}">
+  <section class="col{% if col.cards.is_empty() %} col-empty{% endif %}" aria-label="{{ col.label }}">
     <h2><span class="tag {{ col.class }}">{{ col.label }}</span><span class="muted">{{ col.cards.len() }}</span></h2>
     {% for k in col.cards %}
     <a class="tcard" href="/tasks/{{ k.id }}">
@@ -47,10 +47,10 @@
       </div>
     </a>
     {% else %}
-    <p class="empty">Không có task</p>
+    <p class="empty">Trống</p>
     {% endfor %}
   </section>
   {% endfor %}
 </div>
-{% if shown == 0 && !filtered %}<p class="empty">Chưa có task nào. PM tạo task khi lập kế hoạch cho một yêu cầu.</p>{% endif %}
+{% if shown == 0 && !filtered %}<div class="card empty-state"><strong>Chưa có việc nào</strong><span>Giao một yêu cầu, PM sẽ lập kế hoạch và chia thành các việc hiện ở đây.</span><a class="btn primary sm" href="/inbox/new">+ Giao việc mới</a></div>{% endif %}
 {% endblock %}

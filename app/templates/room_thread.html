@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}{{ id }} {{ title }}{% endblock %}
+{% block content %}
+<nav class="crumb" aria-label="Breadcrumb"><a href="/room">Phòng dự án</a> / <a href="/room?project={{ project }}">{{ project }}</a> / <span>{{ id }}</span></nav>
+<header class="page-h">
+  <div>
+    <div class="row gap10"><code class="id big">{{ id }}</code><span class="tag {{ state_class }}">{{ state }}</span></div>
+    <h1>{{ title }}</h1>
+    <span class="sub">Dự án {{ project }}{% if !task.is_empty() %} · task <a href="/tasks/{{ task }}"><code>{{ task }}</code></a>{% endif %} · mở bởi {{ opened }}</span>
+  </div>
+</header>
+
+<div class="split">
+  <section class="card pad">
+    <h2>Trao đổi</h2>
+    <ul class="msgs">{{ messages|safe }}</ul>
+  </section>
+
+  <aside class="col-side">
+  {% if closed %}
+  <section class="card pad"><p class="muted small">Chủ đề đã đóng (đã có quyết định, hoặc task đã xong). Cần trao đổi tiếp thì mở chủ đề mới ở trang Phòng dự án.</p></section>
+  {% else %}
+  <section class="card pad ops">
+    <h2>CEO nhắn</h2>
+    {% if full > 0 %}<div class="alert small">Chủ đề đã đủ {{ full }} tin: nhân viên AI không trả lời ở đây nữa. CEO chốt bằng tin <strong>Quyết định</strong>.</div>{% endif %}
+    <form method="post" action="/room/{{ id }}/post" class="act-form">
+      <input type="hidden" name="back" value="/room/{{ id }}">
+      <label for="m-kind">Loại tin</label>
+      <select id="m-kind" name="kind">
+        <option value="tra_loi">Trả lời</option>
+        <option value="quyet_dinh">Quyết định (chốt, đóng chủ đề)</option>
+        <option value="hoi">Hỏi</option>
+        <option value="thong_bao">Thông báo</option>
+      </select>
+      <span class="label">Gắn tên</span>
+      {% for t in targets %}<label class="check"><input type="checkbox" name="to_{{ t.0 }}"{% if t.2 %} checked{% endif %}> {{ t.1 }}</label>{% endfor %}
+      <label for="m-text">Nội dung</label>
+      <textarea id="m-text" name="text" rows="4" maxlength="1500" required></textarea>
+      <button class="btn primary">Gửi</button>
+      <p class="small muted">Tin của CEO tính là đã trả lời mọi câu hỏi trước đó: task đang chờ chủ đề này sẽ được giao lại.</p>
+    </form>
+  </section>
+  {% for w in waiting %}
+  <section class="card pad">
+    <form method="post" action="/tasks/{{ w }}/skip" class="act-form">
+      <input type="hidden" name="back" value="/room/{{ id }}">
+      <p class="small"><a href="/tasks/{{ w }}"><code>{{ w }}</code></a> đang chờ.</p>
+      <button class="btn">Bỏ qua, {{ w }} làm theo phương án mặc định</button>
+    </form>
+  </section>
+  {% endfor %}
+  {% endif %}
+  </aside>
+</div>
+{% endblock %}

@@ -6,7 +6,7 @@
 
 use crate::edit::{append_log, set_field};
 use crate::frontmatter::normalize;
-use crate::model::{ProjectStatus, RequestStatus, TaskStatus};
+use crate::model::{Project, ProjectStatus, RequestStatus, Task, TaskStatus};
 use crate::store::{Office, write_atomic};
 use anyhow::{Context, Result};
 use std::path::Path;
@@ -87,32 +87,55 @@ pub fn harvest_lessons(root: &Path, task_rel: &str, date: &str) -> Result<Vec<St
     Ok(ids)
 }
 
-/// 1 file cần sửa khi đóng dự án: (đường dẫn, các trường, câu Log).
+/// 1 file cần sửa khi đóng đợt / dự án: (đường dẫn, các trường, câu Log).
 pub type Edit = (String, Vec<(&'static str, String)>, String);
 
-/// Dự án `project` xong chưa: đang `active`, có task, và mọi task đã `done`/`cancelled`
-/// (`closing` = task vừa được đóng và trạng thái mới, mà `o` chưa thấy: CEO nghiệm thu / huỷ trước khi ghi file).
-/// Xong thì trả các sửa đổi: `project.md` → done, REQ tương ứng → done (nếu chưa).
-pub fn close_project(o: &Office, project: &str, closing: Option<(&str, TaskStatus)>) -> Vec<Edit> {
-    let Some(p) = o.projects.iter().find(|p| p.id == project) else { return vec![] };
-    if p.status != ProjectStatus::Active {
-        return vec![];
+/// G14: REQ (đợt) của task: trường `request`, hoặc REQ duy nhất của dự án với task cũ không ghi `request`.
+fn wave_of<'a>(p: &'a Project, t: &'a Task) -> Option<&'a str> {
+    if !t.request.is_empty() {
+        Some(&t.request)
+    } else if p.requests.len() == 1 {
+        Some(&p.requests[0])
+    } else {
+        None
     }
-    let tasks: Vec<_> = o.tasks.iter().filter(|t| t.project == project).collect();
-    let status = |t: &crate::model::Task| closing.filter(|c| c.0 == t.id).map_or(t.status, |c| c.1);
-    let closed = |t: &&crate::model::Task| matches!(status(t), TaskStatus::Done | TaskStatus::Cancelled);
-    if tasks.is_empty() || !tasks.iter().all(closed) {
-        return vec![];
+}
+
+/// Task `task` vừa đóng hoặc vừa duyệt: đợt / dự án của nó xong chưa (`closing` = trạng thái mới mà `o` chưa thấy:
+/// CEO nghiệm thu / huỷ trước khi ghi file). Theo G14, giống luật cũ của Reviewer:
+/// - **Đợt xong**: mọi task cùng REQ đã `done`/`cancelled` → REQ đó sang `done` (nếu chưa).
+/// - **Dự án xong**: dự án `active`, không thường trực (`ongoing`), mọi task đã đóng và không còn REQ nào khác đang mở
+///   → `project.md` sang `done`.
+pub fn close_project(o: &Office, task: &Task, closing: Option<TaskStatus>) -> Vec<Edit> {
+    let Some(p) = o.projects.iter().find(|p| p.id == task.project) else { return vec![] };
+    let status = |t: &Task| if t.id == task.id { closing.unwrap_or(t.status) } else { t.status };
+    let closed = |t: &&Task| matches!(status(t), TaskStatus::Done | TaskStatus::Cancelled);
+    let tasks: Vec<&Task> = o.tasks.iter().filter(|t| t.project == p.id).collect();
+    let open_req = |id: &str| o.requests.iter().find(|r| r.id == id && !matches!(r.status, RequestStatus::Done | RequestStatus::Rejected));
+    let mut out = vec![];
+    let wave = wave_of(p, task);
+    if let Some(r) = wave.and_then(open_req) {
+        let members: Vec<&&Task> = tasks.iter().filter(|t| wave_of(p, t) == Some(r.id.as_str())).collect();
+        if !members.is_empty() && members.iter().all(|t| closed(t)) {
+            let done = members.iter().filter(|t| status(t) == TaskStatus::Done).count();
+            out.push((r.path.clone(), vec![("status", "done".to_string())], format!("Đợt xong: {done}/{} task của {} done, còn lại đã huỷ", members.len(), r.id)));
+            if done == members.len() {
+                out[0].2 = format!("Đợt xong: cả {done} task của {} đã done", r.id);
+            }
+        }
     }
-    let done = tasks.iter().filter(|t| status(t) == TaskStatus::Done).count();
-    let mut out = vec![(p.path.clone(), vec![("status", "done".to_string())], format!("Dự án xong: {done}/{} task done, còn lại đã huỷ", tasks.len()))];
-    if done == tasks.len() {
-        out[0].2 = format!("Dự án xong: cả {done} task đã done");
-    }
-    if let Some(r) = o.requests.iter().find(|r| r.id == p.request && !matches!(r.status, RequestStatus::Done | RequestStatus::Rejected)) {
-        out.push((r.path.clone(), vec![("status", "done".to_string())], format!("Xong: dự án {project} đã xong")));
+    let other_open = p.requests.iter().any(|id| Some(id.as_str()) != wave && open_req(id).is_some());
+    if p.status == ProjectStatus::Active && !p.ongoing && !other_open && !tasks.is_empty() && tasks.iter().all(closed) {
+        let done = tasks.iter().filter(|t| status(t) == TaskStatus::Done).count();
+        let msg = if done == tasks.len() { format!("Dự án {} xong: cả {done} task đã done", p.id) } else { format!("Dự án {} xong: {done}/{} task done, còn lại đã huỷ", p.id, tasks.len()) };
+        out.insert(0, (p.path.clone(), vec![("status", "done".to_string())], msg));
     }
     out
+}
+
+/// Câu báo cho CEO về các sửa đổi của [`close_project`] (rỗng nếu không có gì đóng).
+pub fn summary(edits: &[Edit]) -> String {
+    edits.iter().map(|e| format!(" {}.", e.2)).collect()
 }
 
 /// Ghi các sửa đổi của [`close_project`] (dòng Log `line(câu)` do người gọi định dạng). Trả các file đã ghi.

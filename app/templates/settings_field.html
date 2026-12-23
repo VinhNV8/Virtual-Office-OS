@@ -1,0 +1,23 @@
+      <div class="set-f act-form{% if !f.error.is_empty() %} bad{% endif %}">
+        {% if f.kind == "bool" %}
+        <label class="check"><input type="checkbox" name="{{ f.name }}" value="true"{% if f.checked %} checked{% endif %}> {{ f.label }}{% if f.restart %} <span class="tag st-review" title="Chỉ đọc lúc mở vo serve">cần khởi động lại</span>{% endif %}</label>
+        {% else %}
+        <label for="s-{{ f.name }}">{{ f.label }}{% if f.restart %} <span class="tag st-review">cần khởi động lại</span>{% endif %}</label>
+        {% if f.kind == "choice" %}
+        <select id="s-{{ f.name }}" name="{{ f.name }}">{% if f.optional %}<option value=""{% if f.value.is_empty() %} selected{% endif %}>(không có)</option>{% endif %}{% for o in f.options %}<option{% if *o == f.value %} selected{% endif %}>{{ o }}</option>{% endfor %}</select>
+        {% else if f.kind == "int" %}
+        <input id="s-{{ f.name }}" name="{{ f.name }}" value="{{ f.value }}" inputmode="numeric" title="Từ {{ f.min }} tới {{ f.max }}">
+        {% else if f.kind == "time" %}
+        <input id="s-{{ f.name }}" name="{{ f.name }}" value="{{ f.value }}" placeholder="HH:MM" pattern="([01][0-9]|2[0-3]):[0-5][0-9]">
+        {% else if f.kind == "color" %}
+        <span class="set-color"><i style="background: {% if f.value.is_empty() %}transparent{% else %}{{ f.value }}{% endif %}"></i><input id="s-{{ f.name }}" name="{{ f.name }}" value="{{ f.value }}" placeholder="#RRGGBB" pattern="#[0-9A-Fa-f]{6}"></span>
+        {% else if f.name == "model" %}
+        <input id="s-{{ f.name }}" name="{{ f.name }}" value="{{ f.value }}" list="models">
+        {% else %}
+        <input id="s-{{ f.name }}" name="{{ f.name }}" value="{{ f.value }}">
+        {% endif %}
+        {% endif %}
+        {% if !f.error.is_empty() %}<span class="red small" role="alert">{{ f.error }}</span>{% endif %}
+        {% if !f.help.is_empty() %}<span class="muted small">{{ f.help }}</span>{% endif %}
+        <span class="muted small"><code>{{ f.name }}</code></span>
+      </div>

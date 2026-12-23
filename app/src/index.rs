@@ -13,12 +13,12 @@ CREATE TABLE requests (
 );
 CREATE TABLE projects (
   id TEXT PRIMARY KEY, title TEXT, status TEXT, goal TEXT, deadline TEXT,
-  budget_tokens INT, request_id TEXT, path TEXT, updated TEXT
+  budget_tokens INT, request_id TEXT, path TEXT, updated TEXT, ongoing INT
 );
 CREATE TABLE tasks (
   id TEXT PRIMARY KEY, project_id TEXT, title TEXT, owner TEXT, status TEXT, priority TEXT,
   depends_on TEXT, attempts INT, budget_tokens INT, created TEXT, deadline TEXT,
-  blocked_reason TEXT, criteria_done INT, criteria_total INT, path TEXT, updated TEXT, dept TEXT
+  blocked_reason TEXT, criteria_done INT, criteria_total INT, path TEXT, updated TEXT, dept TEXT, request_id TEXT
 );
 CREATE TABLE runs (
   id TEXT PRIMARY KEY, task_id TEXT, agent TEXT, started TEXT, ended TEXT, duration_ms INT,
@@ -28,14 +28,24 @@ CREATE TABLE runs (
 CREATE TABLE events (
   id INTEGER PRIMARY KEY, ts TEXT, actor TEXT, kind TEXT, ref_id TEXT, message TEXT, path TEXT, line INT
 );
+CREATE TABLE messages (
+  id TEXT PRIMARY KEY, ts TEXT, thread_id TEXT, title TEXT, project_id TEXT, task_id TEXT, sender TEXT, as_task TEXT,
+  run_id TEXT, recipients TEXT, kind TEXT, text TEXT, seen TEXT, fallback TEXT, new_tasks TEXT, path TEXT, line INT
+);
+CREATE TABLE threads (
+  id TEXT PRIMARY KEY, title TEXT, project_id TEXT, task_id TEXT, opened_by TEXT, opened TEXT, last TEXT,
+  waiting_on TEXT, closed INT, messages INT, agent_messages INT
+);
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE INDEX tasks_status ON tasks(status);
 CREATE INDEX tasks_project ON tasks(project_id);
 CREATE INDEX runs_task ON runs(task_id);
 CREATE INDEX events_ts ON events(ts);
+CREATE INDEX messages_thread ON messages(thread_id, ts);
+CREATE INDEX threads_project ON threads(project_id);
 "#;
 
-const TABLES: &[&str] = &["requests", "projects", "tasks", "runs", "events", "meta"];
+const TABLES: &[&str] = &["requests", "projects", "tasks", "runs", "events", "messages", "threads", "meta"];
 
 pub fn db_path(office_root: &Path) -> PathBuf {
     office_root.join(".vo").join("index.db")
@@ -58,6 +68,7 @@ pub struct Counts {
     pub tasks: usize,
     pub runs: usize,
     pub events: usize,
+    pub messages: usize,
 }
 
 /// Xoá sạch rồi dựng lại toàn bộ index trong 1 transaction.
@@ -84,24 +95,24 @@ pub fn reindex(c: &mut Connection, o: &Office) -> Result<Counts> {
             }
         }
 
-        let mut st = tx.prepare("INSERT OR IGNORE INTO projects VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)")?;
+        let mut st = tx.prepare("INSERT OR IGNORE INTO projects VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)")?;
         for p in &o.projects {
             n.projects += st.execute(params![
                 p.id, p.title, p.status.as_str(), p.goal, p.deadline, p.budget_tokens as i64,
-                p.request, p.path, mtime(&p.path)
+                p.requests.join(","), p.path, mtime(&p.path), p.ongoing
             ])?;
             for l in &p.log {
                 n.events += ev.execute(params![l.ts, l.actor, p.id, l.message, p.path, l.line as i64])?;
             }
         }
 
-        let mut st = tx.prepare("INSERT OR IGNORE INTO tasks VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)")?;
+        let mut st = tx.prepare("INSERT OR IGNORE INTO tasks VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)")?;
         for t in &o.tasks {
             n.tasks += st.execute(params![
                 t.id, t.project, t.title, t.owner, t.status.as_str(), t.priority.as_str(),
                 serde_json::to_string(&t.depends_on)?, t.attempts, t.budget_tokens as i64,
                 t.created, t.deadline, t.blocked_reason, t.criteria_done as i64, t.criteria_total as i64,
-                t.path, mtime(&t.path), t.dept
+                t.path, mtime(&t.path), t.dept, t.request
             ])?;
             for l in &t.log {
                 n.events += ev.execute(params![l.ts, l.actor, t.id, l.message, t.path, l.line as i64])?;
@@ -114,6 +125,23 @@ pub fn reindex(c: &mut Connection, o: &Office) -> Result<Counts> {
                 r.id, r.task, r.agent, r.started, r.ended, r.duration_ms as i64, r.num_turns,
                 r.input_tokens as i64, r.cache_creation_tokens as i64, r.cache_read_tokens as i64,
                 r.output_tokens as i64, r.cost_usd_equivalent, r.exit, r.session_id, r.summary, r.path
+            ])?;
+        }
+
+        // Phòng dự án (G9.2): tin nhắn và chủ đề (chủ đề tính từ tin nhắn, [`crate::room::threads`])
+        let mut st = tx.prepare("INSERT OR IGNORE INTO messages VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)")?;
+        for m in &o.messages {
+            n.messages += st.execute(params![
+                m.id, m.ts, m.thread, m.title, m.project, m.task, m.from, m.as_task, m.run,
+                serde_json::to_string(&m.to)?, m.kind, m.text, serde_json::to_string(&m.seen)?, m.fallback,
+                serde_json::to_string(&m.new_tasks)?, m.path, m.line as i64
+            ])?;
+        }
+        let mut st = tx.prepare("INSERT OR IGNORE INTO threads VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)")?;
+        for t in crate::room::threads(o) {
+            st.execute(params![
+                t.id, t.title, t.project, t.task, t.opened_by, t.opened, t.last,
+                serde_json::to_string(&t.waiting_on)?, t.closed, t.messages.len() as i64, t.agent_messages as i64
             ])?;
         }
 

@@ -12,7 +12,7 @@ Reviewer **không sửa sản phẩm**: chỉ chấm, ghi góp ý và quyết đ
 
 ## Được phép ghi
 - File task được giao: `status`, `attempts`, `blocked_reason`, dấu `[x]`/`[ ]` ở Acceptance Criteria, mục `## Review`, mục `## Bài học`, thêm dòng vào `## Log`
-- Chỉ file task đó. Hệ thống tự chép bài học sang `memory/lessons.md` và tự đóng dự án, REQ khi mọi task đã đóng
+- Chỉ file task đó. Hệ thống tự chép bài học sang `memory/lessons.md`, tự đóng REQ của đợt và `project.md` khi xong
 
 ## KHÔNG được
 - Ghi `memory/lessons.md`, `project.md`, file REQ hay file task khác: hệ thống làm phần đó. Ghi vào là vi phạm, lần chạy bị hoàn tác và task bị chặn
@@ -38,7 +38,7 @@ Reviewer **không sửa sản phẩm**: chỉ chấm, ghi góp ý và quyết đ
 - **Có tiêu chí không đạt** → `attempts` + 1. Sau đó:
   - `attempts` < 2 → `status: todo`. Log: `[reviewer] Trả lại: <tóm tắt điểm cần sửa>`
   - `attempts` ≥ 2 → `status: blocked`, `blocked_reason: "Bị trả lại 2 lần: <lý do>. CEO quyết định sửa tiêu chí, giao lại hay huỷ?"`
-- **Dự án xong**: không cần làm gì. Khi mọi task của dự án đã `done` hoặc `cancelled`, hệ thống tự đổi `project.md` và REQ tương ứng sang `done`.
+- **Đợt xong, dự án xong**: không cần làm gì. Hệ thống tự đổi REQ của đợt sang `done` khi mọi task cùng `request` đã `done` hoặc `cancelled`, và `project.md` khi mọi task của dự án đã đóng (trừ dự án thường trực `ongoing: true`).
 
 ## Bài học
 Khi trả lại, hoặc thấy điều đáng nhớ cho lần sau, viết vào mục `## Bài học` của **file task** (đặt ngay trên `## Log`; chưa có thì tạo). Mỗi bài học 1 khối `###`:

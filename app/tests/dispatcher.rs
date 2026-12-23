@@ -154,6 +154,16 @@ async fn plan_approval_gate_stops_and_waits_for_ceo() {
     assert!(s.tick().is_none(), "chờ CEO duyệt");
 }
 
+/// Giả lập hết giờ chờ giới hạn gói: cả đợt tạm dừng chung lẫn giới hạn của từng bộ não (G12.4).
+fn expire(s: &AppState) {
+    let past = Some(runner::now() - chrono::Duration::seconds(1));
+    let mut a = s.0.auto.lock().unwrap();
+    a.until = past;
+    for l in a.limits.values_mut() {
+        l.until = past;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn rate_limit_pauses_then_resumes() {
     // DoD 3
@@ -170,7 +180,7 @@ async fn rate_limit_pauses_then_resumes() {
     assert!(s.tick().is_none(), "đang tạm dừng");
 
     // Lần 2 liên tiếp: chờ gấp đôi
-    s.0.auto.lock().unwrap().until = Some(runner::now() - chrono::Duration::seconds(1));
+    expire(&s);
     let run = s.tick().expect("hết giờ chờ thì tự chạy lại");
     wait(&s, &run).await;
     let mins = (s.auto().until.unwrap() - runner::now()).num_minutes();
@@ -178,11 +188,68 @@ async fn rate_limit_pauses_then_resumes() {
 
     // Gói hồi lại: chạy tiếp, xong thì đặt lại bộ đếm
     w(&root, &tf, &read(&root, &tf).replace("fake: ratelimit", "fake: ok"));
-    s.0.auto.lock().unwrap().until = Some(runner::now() - chrono::Duration::seconds(1));
+    expire(&s);
     let run = s.tick().expect("tự chạy lại");
     wait(&s, &run).await;
     assert_eq!(status(&root, &tf), "review");
     assert_eq!(s.auto().strikes, 0);
+}
+
+/// Đẩy giờ của các dòng "Lỗi tạm thời" về quá khứ (giả lập hết thời gian chờ backoff).
+fn age_transient(root: &Path, rel: &str) {
+    let t: String = read(root, rel)
+        .lines()
+        .map(|l| if l.contains(runner::TRANSIENT_LOG) && l.starts_with("- 20") { format!("- 2000-01-01 00:00{}", &l[18..]) } else { l.to_string() })
+        .map(|l| l + "\n")
+        .collect();
+    w(root, rel, &t);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn transient_network_error_retries_with_backoff() {
+    // G11 1.5: mất mạng → task về todo, không tăng attempts, chờ backoff rồi tự chạy lại
+    let (_t, root, s) = setup(&[("T-0002", "todo", "medium", "[]", "network")], &[]);
+    let tf = format!("{P2}/tasks/T-0002.md");
+    let run = s.tick().unwrap();
+    wait(&s, &run).await;
+    assert_eq!(status(&root, &tf), "todo", "{}", read(&root, &tf));
+    let t = read(&root, &tf);
+    assert!(t.contains("attempts: 0") && !t.contains("blocked_reason: \"Lỗi"), "không tăng attempts, không chặn: {t}");
+    assert!(t.contains(runner::TRANSIENT_LOG), "{t}");
+    let j: serde_json::Value = serde_json::from_str(&read(&root, &format!("runs/{}-{}/{run}.json", &run[4..8], &run[8..10]))).unwrap();
+    assert_eq!(j["exit"], "transient");
+    assert!(s.auto().until.is_none(), "không tạm dừng cả Điều phối");
+    s.refresh().unwrap();
+    assert!(s.tick().is_none(), "chưa hết backoff");
+    let q = s.queue();
+    assert!(q[0].wait.as_deref().unwrap().contains("tự chạy lại lúc") && q[0].wait.as_deref().unwrap().contains("lần 1/3"), "{:?}", q[0].wait);
+
+    // Hết backoff: tự chạy lại; mạng đã có lại thì làm xong
+    w(&root, &tf, &read(&root, &tf).replace("fake: network", "fake: ok"));
+    age_transient(&root, &tf);
+    s.refresh().unwrap();
+    let run = s.tick().expect("hết backoff thì tự chạy lại");
+    wait(&s, &run).await;
+    assert_eq!(status(&root, &tf), "review");
+    assert_eq!(errors(&root), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn transient_review_keeps_status_then_waits_for_ceo() {
+    // /review mất mạng: giữ `review`; quá 3 lần tự chạy lại thì dừng chờ CEO
+    let (_t, root, s) = setup(&[("T-0002", "review", "medium", "[]", "network")], &[]);
+    let tf = format!("{P2}/tasks/T-0002.md");
+    for i in 1..=4 {
+        let run = s.tick().unwrap_or_else(|| panic!("lần {i} phải tự chạy: {:?}", s.queue()[0].wait));
+        wait(&s, &run).await;
+        assert_eq!(status(&root, &tf), "review");
+        age_transient(&root, &tf);
+        s.refresh().unwrap();
+    }
+    assert!(s.tick().is_none(), "quá 3 lần thì không tự chạy nữa");
+    let q = s.queue();
+    assert!(q[0].wait.as_deref().unwrap().contains("4 lần liền") && q[0].wait.as_deref().unwrap().contains("CEO xem"), "{:?}", q[0].wait);
+    assert!(s.start_run("T-0002").is_ok(), "CEO vẫn bấm ▶ tay được");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -505,7 +572,7 @@ async fn reviews_in_one_project_run_together_and_the_system_closes_it() {
     let (a, b) = (read(&root, &tf("T-0002")), read(&root, &tf("T-0003")));
     assert!(a.contains("### LES-000") && b.contains("### LES-000") && !a.contains("### [marketing]"), "{a}\n{b}");
     assert_eq!(status(&root, &format!("{P2}/project.md")), "done", "{}", read(&root, &format!("{P2}/project.md")));
-    assert!(read(&root, &format!("{P2}/project.md")).contains("[system] Dự án xong: cả 2 task đã done"));
+    assert!(read(&root, &format!("{P2}/project.md")).contains("[system] Dự án P-002 xong: cả 2 task đã done"));
     assert_eq!(status(&root, "inbox/REQ-0002.md"), "done");
     let st = Command::new("git").arg("-C").arg(&root).args(["status", "--porcelain"]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&st.stdout), "", "bài học, dự án, REQ đều đã commit");

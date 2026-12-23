@@ -6,6 +6,7 @@ use crate::model::*;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Toàn bộ dữ liệu công ty đọc từ file, kèm các vấn đề gặp khi đọc.
 #[derive(Debug, Default)]
@@ -21,7 +22,11 @@ pub struct Office {
     pub requests: Vec<Request>,
     pub projects: Vec<Project>,
     pub tasks: Vec<Task>,
+    /// Đề xuất của nhân viên (B2.5): `proposals/DX-*.md`.
+    pub proposals: Vec<Proposal>,
     pub runs: Vec<Run>,
+    /// Tin nhắn trong phòng dự án (G9.2), xếp theo giờ. Đọc từ các file nhật ký `.jsonl` ([`crate::room`]).
+    pub messages: Vec<crate::room::Message>,
     pub issues: Vec<Issue>,
 }
 
@@ -38,11 +43,27 @@ pub fn dept_file(dept: &str) -> String {
 }
 
 pub const REQUEST_KEYS: &[&str] = &["id", "title", "status", "priority", "needs_plan_approval", "created", "deadline", "project"];
-pub const PROJECT_KEYS: &[&str] = &["id", "title", "status", "goal", "deadline", "budget_tokens", "request"];
+pub const PROJECT_KEYS: &[&str] = &["id", "title", "status", "goal", "deadline", "budget_tokens", "request", "requests", "ongoing"];
+pub const PROPOSALS_DIR: &str = "proposals";
+pub const PROPOSAL_KEYS: &[&str] = &["id", "title", "status", "kind", "from", "dept", "source", "tokens", "auto", "created", "request", "file", "role", "measure", "baseline", "applied"];
 pub const TASK_KEYS: &[&str] = &[
     "id", "project", "title", "owner", "dept", "status", "priority", "depends_on", "attempts",
-    "budget_tokens", "created", "deadline", "blocked_reason",
+    "budget_tokens", "created", "deadline", "blocked_reason", "repo", "pr", "merged", "request",
 ];
+
+/// G14: `requests: [REQ-1, REQ-2]` (mới) hoặc `request: REQ-1` (cũ, được rỗng). Phải có 1 trong 2. Có cả 2 thì gộp, bỏ trùng.
+fn project_requests(f: &mut Fields) -> Vec<String> {
+    let mut v = if f.has("requests") { f.str_list("requests") } else { vec![] };
+    if f.has("request") || !f.has("requests") {
+        let one = f.present_str("request");
+        if !one.is_empty() {
+            v.insert(0, one);
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    v.retain(|x| !x.is_empty() && seen.insert(x.clone()));
+    v
+}
 
 impl Office {
     pub fn load(root: &Path) -> Office {
@@ -94,17 +115,27 @@ impl Office {
             }
         }
 
+        for p in list(&root.join(PROPOSALS_DIR), |n| n.starts_with("DX-") && n.ends_with(".md")) {
+            if let Some(x) = o.read_doc(&p).map(|(d, rel)| o.parse_proposal(&d, rel)) {
+                o.proposals.push(x);
+            }
+        }
+
         let runs_dir = root.join("runs");
         if runs_dir.is_dir() {
             for e in walkdir::WalkDir::new(&runs_dir).sort_by_file_name().into_iter().flatten() {
                 let n = e.file_name().to_string_lossy();
-                if n.starts_with("RUN-") && n.ends_with(".json") {
+                // `RUN-….mcp.json` là cấu hình MCP của lần chạy (G9.2), không phải bản ghi lần chạy
+                if n.starts_with("RUN-") && n.ends_with(".json") && !n.ends_with(".mcp.json") {
                     o.load_run(e.path());
                 } else if n.starts_with("RUN-") && n.ends_with(".log") && !e.path().with_extension("json").exists() {
                     o.load_run_log(e.path());
                 }
             }
         }
+        let mut issues = vec![];
+        o.messages = crate::room::load(root, &mut issues);
+        o.issues.extend(issues);
         o
     }
 
@@ -185,7 +216,8 @@ impl Office {
             goal: f.req_str("goal"),
             deadline: f.date("deadline", false),
             budget_tokens: f.req_u64("budget_tokens"),
-            request: f.req_str("request"),
+            requests: project_requests(&mut f),
+            ongoing: f.opt_bool("ongoing"),
             lines: f.lines(),
             ..Default::default()
         };
@@ -202,6 +234,10 @@ impl Office {
             title: f.req_str("title"),
             owner: f.req_str("owner"),
             dept: f.opt_str("dept"),
+            repo: f.opt_str("repo"),
+            pr: f.opt_str("pr"),
+            merged: f.opt_str("merged"),
+            request: f.opt_str("request"),
             status: f.req_enum("status", TaskStatus::ALL, TaskStatus::parse),
             priority: f.req_enum("priority", Priority::ALL, Priority::parse),
             depends_on: f.str_list("depends_on"),
@@ -217,9 +253,39 @@ impl Office {
         let sections = sections(d);
         let outputs = outputs(d);
         let handoff = section_text(d, "Bàn giao");
+        let ideas = section_text(d, "Đề xuất");
         let review_last = review_last(d);
         let log = log(d, &path, &self.log_names, &mut self.issues);
-        Task { criteria_done, criteria_total, outputs, sections, handoff, review_last, log, path, ..t }
+        Task { criteria_done, criteria_total, outputs, sections, handoff, ideas, review_last, log, path, ..t }
+    }
+
+    fn parse_proposal(&mut self, d: &Doc, path: String) -> Proposal {
+        let mut f = Fields { doc: d, path: &path, issues: &mut self.issues };
+        f.warn_unknown(PROPOSAL_KEYS);
+        let x = Proposal {
+            id: f.req_str("id"),
+            title: f.req_str("title"),
+            status: f.req_enum("status", ProposalStatus::ALL, ProposalStatus::parse),
+            kind: f.req_enum("kind", ProposalKind::ALL, ProposalKind::parse),
+            from: f.req_str("from"),
+            dept: f.opt_str("dept"),
+            source: f.req_str("source"),
+            tokens: f.req_u64("tokens"),
+            auto: f.req_bool("auto"),
+            created: f.date("created", true),
+            request: f.present_str("request"),
+            file: f.opt_str("file"),
+            role: f.opt_str("role"),
+            measure: f.opt_str("measure"),
+            baseline: f.opt_str("baseline"),
+            applied: f.opt_str("applied"),
+            lines: f.lines(),
+            ..Default::default()
+        };
+        let (reason, outcome, kpi) = (section_text(d, "Lý do"), section_text(d, "Kết quả mong muốn"), section_text(d, "KPI"));
+        let (find, replace) = (crate::proposal::unfence(&section_text(d, "Tìm")), crate::proposal::unfence(&section_text(d, "Thay bằng")));
+        let log = log(d, &path, &self.log_names, &mut self.issues);
+        Proposal { reason, outcome, kpi, find, replace, log, path, ..x }
     }
 
     fn load_run(&mut self, p: &Path) {
@@ -272,6 +338,12 @@ impl Office {
             session_id: r.session_id,
             exit: r.exit.as_str().into(),
             summary: r.summary,
+            thread: String::new(),
+            reply_for: String::new(),
+            brain: String::new(),
+            test: None,
+            reverted: vec![],
+            denied_tools: vec![],
             path: rel,
         });
     }
@@ -303,7 +375,10 @@ pub fn stem(p: &Path) -> String {
 pub fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!(".{}.tmp-{}", file_name(path), std::process::id()));
+    // G11 1.3: thêm số thứ tự trong tiến trình, để 2 luồng ghi cùng file không dùng chung 1 file tạm
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".{}.tmp-{}-{seq}", file_name(path), std::process::id()));
     let result = (|| {
         let mut f = fs::File::create(&tmp)?;
         f.write_all(content)?;
@@ -329,5 +404,27 @@ mod tests {
         write_atomic(&p, "mới".as_bytes()).unwrap();
         assert_eq!(fs::read_to_string(&p).unwrap(), "mới");
         assert_eq!(fs::read_dir(p.parent().unwrap()).unwrap().count(), 1, "không còn file tạm");
+    }
+
+    #[test]
+    fn atomic_write_concurrent_threads() {
+        // G11 1.3: nhiều luồng cùng ghi 1 file: không lỗi, file đích là 1 bản trọn vẹn, không sót `.tmp-*`
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.md");
+        std::thread::scope(|s| {
+            for t in 0..8 {
+                let p = &p;
+                s.spawn(move || {
+                    for i in 0..40 {
+                        write_atomic(p, format!("luồng {t} lần {i}\n").repeat(200).as_bytes()).unwrap();
+                    }
+                });
+            }
+        });
+        let text = fs::read_to_string(&p).unwrap();
+        let first = text.lines().next().unwrap();
+        assert!(text.lines().all(|l| l == first) && text.lines().count() == 200, "không bị trộn nội dung");
+        let names: Vec<String> = fs::read_dir(d.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["a.md"], "không còn file tạm");
     }
 }

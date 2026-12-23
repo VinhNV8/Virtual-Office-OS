@@ -1,7 +1,7 @@
 //! Dispatcher (G6): chọn việc tiếp theo cho công ty tự chạy.
 //!
-//! Thứ tự (PLAN 6.1, 6.3): **(1)** REQ `new`/`planning` → PM lập kế hoạch, **(2)** task `review` → Reviewer,
-//! **(3)** task `todo` → agent phụ trách. Trong mỗi nhóm: ưu tiên `urgent > high > medium > low` → hạn gần hơn
+//! Thứ tự (PLAN 6.1, 6.3, G9 mục 8.5): **(0)** REQ `new`/`planning` → PM lập kế hoạch, **(1)** chủ đề trong phòng dự án
+//! đang chờ 1 nhân viên → `/reply`, **(2)** task `review` → Reviewer, **(3)** task `todo` → agent phụ trách. Trong mỗi nhóm: ưu tiên `urgent > high > medium > low` → hạn gần hơn
 //! → tạo trước → mã nhỏ hơn.
 //!
 //! Chạy cùng lúc tối đa `workers` việc (vo.toml). 2 việc chỉ chạy cùng lúc khi vùng ghi của chúng không thể trùng nhau
@@ -15,7 +15,7 @@
 
 use crate::config::Config;
 use crate::model::{LogEntry, Priority, RequestStatus, TaskStatus};
-use crate::runner::{self, Cmd, RATE_LIMIT_LOG, RECOVER_LOG};
+use crate::runner::{self, Cmd, RATE_LIMIT_LOG, RECOVER_LOG, REPLIED_LOG, TEST_RED_LOG, TRANSIENT_LOG};
 use crate::store::Office;
 use chrono::NaiveDateTime;
 
@@ -23,6 +23,8 @@ use chrono::NaiveDateTime;
 #[derive(Debug, Clone)]
 pub struct Item {
     pub target: String,
+    /// Task liên quan: = `target`, lượt `/reply` là task của người hỏi, REQ là mã REQ
+    pub task: String,
     pub cmd: Cmd,
     pub agent: String,
     pub title: String,
@@ -42,7 +44,7 @@ impl Item {
         self.wait.is_none()
     }
     pub fn href(&self) -> String {
-        if self.target.starts_with("REQ-") { "/inbox".into() } else { format!("/tasks/{}", self.target) }
+        if self.target.starts_with("REQ-") { "/inbox".into() } else { format!("/tasks/{}", self.task) }
     }
 }
 
@@ -55,11 +57,26 @@ fn prio_rank(p: Priority) -> u8 {
     }
 }
 
-/// Lần chạy trước không có tiến triển: dòng Log cuối do Runner ghi (trừ khi bị giới hạn gói, hoặc khôi phục sau khi app tắt).
+/// Lần chạy trước không có tiến triển: dòng Log cuối do Runner ghi (trừ khi bị giới hạn gói, khôi phục sau khi app tắt,
+/// hoặc lỗi tạm thời: xem [`transient_wait`]).
 pub fn stalled(log: &[LogEntry]) -> Option<String> {
     let last = log.last()?;
-    (last.actor == "dispatcher" && !last.message.contains(RATE_LIMIT_LOG) && !last.message.contains(RECOVER_LOG))
+    (last.actor == "dispatcher" && ![RATE_LIMIT_LOG, RECOVER_LOG, REPLIED_LOG, TRANSIENT_LOG, TEST_RED_LOG].iter().any(|m| last.message.contains(m)))
         .then(|| format!("Lần chạy trước chưa có kết quả ({}). CEO xem rồi bấm ▶ để chạy lại", last.message))
+}
+
+/// Lỗi tạm thời (G11 1.5). `k` = số dòng [`TRANSIENT_LOG`] trong chuỗi dòng `[dispatcher]` liên tiếp ở cuối Log
+/// (dòng của agent hay CEO cắt chuỗi). `1 ≤ k ≤ transient_retries`: chờ backoff tính từ giờ của dòng đó rồi chạy lại.
+/// `k > transient_retries`: dừng chờ CEO.
+pub fn transient_wait(log: &[LogEntry], cfg: &Config, now: NaiveDateTime) -> Option<String> {
+    let last = log.last().filter(|l| l.actor == "dispatcher" && l.message.contains(TRANSIENT_LOG))?;
+    let k = log.iter().rev().take_while(|l| l.actor == "dispatcher").filter(|l| l.message.contains(TRANSIENT_LOG)).count() as u32;
+    let max = cfg.dispatcher.transient_retries;
+    if k > max {
+        return Some(format!("{TRANSIENT_LOG} {k} lần liền (mạng/API, tối đa tự chạy lại {max} lần). CEO xem rồi bấm ▶ để chạy lại"));
+    }
+    let at = NaiveDateTime::parse_from_str(&last.ts, "%Y-%m-%d %H:%M").ok()? + chrono::Duration::minutes(runner::transient_backoff(cfg, k) as i64);
+    (now < at).then(|| format!("{TRANSIENT_LOG} (mạng/API): tự chạy lại lúc {} (lần {k}/{max})", at.format("%H:%M")))
 }
 
 /// Hàng đợi theo đúng thứ tự Dispatcher sẽ chạy. Gồm cả việc đang chờ (kèm lý do), để hiện trên UI.
@@ -86,7 +103,7 @@ pub fn queue(o: &Office, cfg: &Config, now: NaiveDateTime, busy: &[runner::Peer]
         if let Some(why) = runner::conflict(target, &lock, busy) {
             return (Some(why), true, lock);
         }
-        (stalled(log), false, lock)
+        (stalled(log).or_else(|| transient_wait(log, cfg, now)), false, lock)
     };
     let mut items: Vec<(u8, Item)> = vec![];
     for r in &o.requests {
@@ -96,6 +113,7 @@ pub fn queue(o: &Office, cfg: &Config, now: NaiveDateTime, busy: &[runner::Peer]
                 0,
                 Item {
                     target: r.id.clone(),
+                    task: r.id.clone(),
                     cmd: Cmd::Plan,
                     agent: "pm".into(),
                     title: r.title.clone(),
@@ -109,12 +127,62 @@ pub fn queue(o: &Office, cfg: &Config, now: NaiveDateTime, busy: &[runner::Peer]
             ));
         }
     }
+    // (1) Chủ đề đang chờ 1 nhân viên trả lời → `/reply` (G9.3). Chỉ chờ @ceo thì không vào hàng đợi
+    if cfg.room.enabled {
+        for th in crate::room::threads(o) {
+            let running = busy.iter().any(|p| p.target == th.id);
+            if th.closed || (!running && !th.waiting_on.iter().any(|w| w != "ceo")) {
+                continue;
+            }
+            let who = th.pending.iter().map(|(_, w, _)| w.clone()).find(|w| w != "ceo").unwrap_or_default();
+            let agent = if who.starts_with("T-") { o.tasks.iter().find(|x| x.id == who).map(|x| x.owner.clone()).unwrap_or_default() } else { who.clone() };
+            let asker = th.pending.iter().find(|(_, w, _)| *w == who).map(|(a, _, _)| a.clone()).filter(|a| a.starts_with("T-")).unwrap_or_else(|| th.task.clone());
+            let t = o.tasks.iter().find(|x| x.id == asker);
+            let (wait, held, lock) = match runner::check(o, cfg, &th.id, now, busy) {
+                Ok(c) => {
+                    let lock = c.lock();
+                    match runner::conflict(&th.id, &lock, busy) {
+                        Some(why) => (Some(why), true, lock),
+                        None => (None, false, lock),
+                    }
+                }
+                Err(e) => match busy.iter().find(|p| p.target == th.id) {
+                    Some(p) => (Some(format!("Đang chạy ({}).", p.run_id)), true, vec![]),
+                    None => {
+                        let m = format!("{e:#}");
+                        let held = m.contains(runner::RESERVED_LOG);
+                        // Đã có lượt không ra kết quả, hoặc đã đủ lượt: chờ CEO, không hiện như việc kẹt
+                        if !held && m.contains("chờ CEO") {
+                            continue;
+                        }
+                        (Some(m), held, vec![])
+                    }
+                },
+            };
+            items.push((
+                1,
+                Item {
+                    target: th.id.clone(),
+                    task: asker.clone(),
+                    cmd: Cmd::Reply,
+                    agent,
+                    title: format!("@{who}: {}", th.title),
+                    priority: t.map(|t| t.priority).unwrap_or_default(),
+                    deadline: t.map(|t| t.deadline.clone()).unwrap_or_default(),
+                    created: th.opened.clone(),
+                    wait,
+                    held,
+                    lock,
+                },
+            ));
+        }
+    }
     for t in &o.tasks {
         let (g, cmd, agent) = match t.status {
-            TaskStatus::Review => (1, Cmd::Review, "reviewer".to_string()),
-            TaskStatus::Todo => (2, Cmd::Work, t.owner.clone()),
+            TaskStatus::Review => (2, Cmd::Review, "reviewer".to_string()),
+            TaskStatus::Todo => (3, Cmd::Work, t.owner.clone()),
             // Đang làm mà có lần chạy: hiện trong hàng đợi là đang chạy
-            TaskStatus::Doing if busy.iter().any(|p| p.target == t.id) => (2, Cmd::Work, t.owner.clone()),
+            TaskStatus::Doing if busy.iter().any(|p| p.target == t.id) => (3, Cmd::Work, t.owner.clone()),
             _ => continue,
         };
         let (wait, held, lock) = wait(&t.id, &t.log);
@@ -122,6 +190,7 @@ pub fn queue(o: &Office, cfg: &Config, now: NaiveDateTime, busy: &[runner::Peer]
             g,
             Item {
                 target: t.id.clone(),
+                task: t.id.clone(),
                 cmd,
                 agent,
                 title: t.title.clone(),
@@ -255,5 +324,40 @@ mod tests {
         assert!(stalled(&[e("dispatcher", &format!("{RATE_LIMIT_LOG}, trả về Cần làm"))]).is_none());
         assert!(stalled(&[e("dispatcher", "x"), e("ceo", "Gỡ chặn")]).is_none());
         assert!(stalled(&[e("dispatcher", &format!("{RECOVER_LOG} (RUN-1): trả về Cần làm"))]).is_none());
+        assert!(stalled(&[e("dispatcher", &format!("{TRANSIENT_LOG} (mạng/API), trả về Cần làm"))]).is_none());
+    }
+
+    #[test]
+    fn transient_backoff_and_limit() {
+        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/office-sample/vo.toml")).unwrap();
+        let mut cfg = Config::parse(&text).unwrap();
+        let at = |h: u32, m: u32| chrono::NaiveDate::from_ymd_opt(2026, 12, 3).unwrap().and_hms_opt(h, m, 0).unwrap();
+        let tl = |ts: &str| LogEntry { ts: ts.into(), actor: "dispatcher".into(), message: format!("{TRANSIENT_LOG} (mạng/API): x (RUN-1)"), line: 1 };
+        let giao = e("dispatcher", "Giao cho coder (RUN-2)");
+        assert!(transient_wait(&[e("coder", "Xong")], &cfg, at(10, 0)).is_none());
+        // Lần 1: chờ 1 phút
+        let l1 = vec![giao.clone(), tl("2026-12-03 10:00")];
+        assert!(transient_wait(&l1, &cfg, at(10, 0)).unwrap().contains("10:01 (lần 1/3)"));
+        assert!(transient_wait(&l1, &cfg, at(10, 1)).is_none(), "hết backoff thì chạy lại");
+        // Lần 2 (chuỗi dispatcher liên tiếp): chờ 5 phút
+        let l2 = vec![giao.clone(), tl("2026-12-03 09:59"), giao.clone(), tl("2026-12-03 10:00")];
+        assert!(transient_wait(&l2, &cfg, at(10, 4)).unwrap().contains("10:05 (lần 2/3)"));
+        assert!(transient_wait(&l2, &cfg, at(10, 5)).is_none());
+        // Dòng của agent cắt chuỗi: lại là lần 1
+        let cut = vec![tl("2026-12-03 09:50"), e("coder", "Bắt đầu"), giao.clone(), tl("2026-12-03 10:00")];
+        assert!(transient_wait(&cut, &cfg, at(10, 0)).unwrap().contains("lần 1/3"));
+        // Quá 3 lần: chờ CEO
+        let l4: Vec<LogEntry> = (0..4).flat_map(|_| [giao.clone(), tl("2026-12-03 10:00")]).collect();
+        assert!(transient_wait(&l4, &cfg, at(12, 0)).unwrap().contains("CEO xem"));
+        // Danh sách ngắn hơn số lần: dùng phần tử cuối; tắt (0) thì chờ CEO ngay
+        cfg.dispatcher.transient_backoff_minutes = vec![2];
+        assert!(transient_wait(&l2, &cfg, at(10, 1)).unwrap().contains("10:02"));
+        cfg.dispatcher.transient_retries = 0;
+        assert!(transient_wait(&l1, &cfg, at(11, 0)).unwrap().contains("CEO xem"));
+        // Nhận diện cho cả Claude và Codex
+        assert!(runner::is_transient("API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)"));
+        assert!(runner::is_transient("stream error: error sending request for url (https://api.openai.com/v1/responses)"));
+        assert!(runner::is_transient("read ECONNRESET"));
+        assert!(!runner::is_transient("Không có dòng result (mã thoát Some(1)). fake-claude: lỗi giả lập"));
     }
 }

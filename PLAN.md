@@ -509,6 +509,227 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
   - Test thêm: 3 unit test (`wrapup`), 3 test tích hợp (2 lần duyệt cùng dự án chạy cùng lúc rồi đóng dự án; vùng ghi Reviewer; CEO đóng task cuối).
 - **Còn biết:** file sửa ngoài web (VS Code) trong lúc agent chạy vẫn bị tính cho agent, như trước G8. Test `web_run_button_live_page_and_stop` có thể lỗi khi máy rất bận: test đọc `/runs` trước khi index được dựng lại (có từ trước G8).
 
+### G9 · Phòng dự án: nhân viên AI trao đổi như một team
+
+**Vì sao:** mỗi nhân viên AI chỉ thấy file của task mình. Có câu hỏi thì chỉ có cách chuyển `blocked` chờ CEO, không hỏi được người làm task trước hay PM. Spec: [specs/G9-trao-doi-giua-nhan-vien.md](specs/G9-trao-doi-giua-nhan-vien.md).
+
+**Kết quả 21–22/12/2026:**
+- **Bàn giao (G9.1):** người làm viết mục `## Bàn giao` khi xong task. Hồ sơ của task phụ thuộc được nạp sẵn mục này.
+- **Phòng dự án (G9.2):**
+  - Tin nhắn lưu ở nhật ký ghi thêm `.jsonl` (gốc), gồm `runs/<tháng>/RUN-….room.jsonl` và `room/{ceo,system}-<tháng>.jsonl`. SQLite chỉ là index (bảng `messages`, `threads`).
+  - Agent nhắn qua MCP server của `vo` (`vo mcp`, 2 công cụ `room_read`, `room_post`). Người gửi do Rust điền, có trần tin và trần chủ đề.
+- **Trả lời theo lượt (G9.3):**
+  - Hỏi xong mà không làm tiếp được thì task chuyển `waiting`.
+  - Dispatcher xếp lượt `/reply` cho người được hỏi (PM, hoặc người làm `T-xxxx`). Có trả lời thì task tự về `todo`.
+  - Token của lượt trả lời trừ vào task người hỏi.
+- **Việc phát sinh (G9.4):**
+  - Agent gửi `de_xuat_task`. PM tạo task mới trong lượt `/reply`, trong giới hạn số chỗ và ngân sách dự án; vượt giới hạn thì task `blocked` chờ CEO duyệt.
+  - Rust nối task mới vào `depends_on` của task đề xuất.
+- **Web + CEO (G9.5):**
+  - Trang `/room` (danh sách chủ đề) và `/room/TH-…` (dòng tin, ô CEO nhắn).
+  - Nút **Bỏ qua, làm theo phương án mặc định** cho task đang chờ.
+  - Phần phòng ở trang task, lần chạy, tổng quan, dự án; huy hiệu "chờ CEO" trên thanh bên.
+  - Báo cáo có dòng "Phòng: …".
+- **Họp đứng (G9.6):**
+  - Sau `standup_at` mỗi ngày, `vo serve` gửi 1 tin vào kênh `TH-hop-dung-<dự án>` của mỗi dự án đang chạy, 0 token. Nội dung: hôm qua mỗi vai trò làm gì, hôm nay việc gì, vướng gì, đang chờ ai, việc chờ CEO.
+  - Mỗi ngày chỉ gửi 1 lần. `vo standup` xem trước, không ghi gì.
+- **Test:** `tests/room.rs` 28 test (+2 test với claude thật, chạy tay). fake-claude gọi `vo mcp` bằng JSON-RPC thật.
+- **Bật dùng:** đóng gói lại `bin/vo.exe` (`dong-goi.cmd`) rồi đặt `[room] enabled = true` trong `office/vo.toml`. Phòng tắt thì chạy y như trước G9.
+
+### G10 · Văn phòng trực quan
+
+**Vì sao:** thông tin "đang kẹt ở đâu" nằm rải ở 4–5 trang (hàng đợi, trang task, Cần duyệt, thanh bên). Spec: [specs/G10-van-phong-truc-quan.md](specs/G10-van-phong-truc-quan.md).
+
+**Kết quả 21/12/2026:**
+- Trang **Văn phòng** (`/office`): mỗi phòng ban trong `vo.toml` là 1 phòng (tự sinh), thêm Phòng Kế hoạch, Phòng Kiểm duyệt, Bàn CEO, Phòng máy. Mỗi việc là 1 bàn: ◉ đang chạy, ● chờ người, ◌ chờ hệ thống, ▲ tắc. Lý do chờ lấy nguyên văn từ Dispatcher.
+- 10 luật chỗ tắc T1–T10 do Rust tính, 0 token. Dải "Chỗ tắc lớn nhất" trên cùng, huy hiệu đỏ trên thanh bên khi có tắc mức Cao.
+- Chỉ 2D (HTML + CSS), không thêm crate hay thư viện JS. Tự cập nhật mỗi 2 giây mà không tải lại trang.
+- `[office_view]` trong `vo.toml`: `enabled` và các ngưỡng. Thiếu mục = bật, ngưỡng mặc định.
+- Test: 11 unit test (`office_view.rs`), 4 test tích hợp (`tests/office_view.rs`).
+
+### G12 · Nhiều "bộ não": Claude, Codex, Antigravity
+
+**Vì sao:** Runner chỉ gọi được `claude -p`. Khi hết lượt gói Claude thì cả công ty dừng. Mỗi model cũng có thế mạnh riêng (ví dụ Codex cho code, Gemini cho tài liệu dài). Mục tiêu: mỗi vai trò chọn 1 bộ não, đều chạy headless qua CLI, không gọi API trực tiếp.
+
+**Hiện trạng (chỗ dính vào Claude):**
+- Tham số: `-p --output-format stream-json --max-turns --tools --allowedTools --permission-mode dontAsk --strict-mcp-config --append-system-prompt-file --model` (`runner.rs`, `prepare`).
+- Kết quả, token, lỗi 429: đọc dòng `"type":"result"` (`claude_output.rs`, DEC-0016).
+- Màn Live và chặn vượt ngân sách giữa chừng: đọc từng dòng stream-json (`live.rs`).
+- Phòng dự án: `--mcp-config` + tên công cụ `mcp__vo__room_*` trong `--allowedTools` (DEC-0033).
+
+**CLI headless của 2 bộ não mới (tra 22/12/2026, cần kiểm lại bằng `--help` khi cài):**
+
+| | Codex (`codex exec`) | Antigravity (`agy -p`) |
+|---|---|---|
+| Output | `--json`: stream sự kiện (tin nhắn, lệnh, sửa file, MCP) | `--output-format stream-json` |
+| Prompt | stdin | stdin (bắt buộc khi dùng stream-json) |
+| Quyền | chỉ mức sandbox: `read-only`, `workspace-write`, `danger-full-access`. Không lọc từng tool | theo policy. Hành động cần duyệt thì bị bỏ qua nhưng vẫn thoát mã 0 |
+| System prompt | không có cờ append: ghép hồ sơ vào đầu prompt | chưa rõ |
+| MCP | `-c mcp_servers.vo.command=…`. Có báo lỗi MCP bị huỷ trong `exec` khi stdin đóng | chưa rõ |
+| Đăng nhập | `codex login` 1 lần | chạy `agy` tương tác 1 lần. Chưa đăng nhập thì lỗi ngay, không treo |
+
+**Rủi ro:**
+- **Quyền:** Codex và Antigravity không có `--allowedTools`. Phạm vi ghi của vai trò chỉ còn dựa vào `guard.rs` (kiểm và hoàn tác sau lần chạy). Cần DEC-0038 sửa DEC-0015 cho bộ não khác Claude.
+- **Phòng dự án:** MCP của 2 CLI chưa chắc chạy được headless. Bước đầu, bộ não khác Claude chạy với phòng tắt.
+- **Ngân sách và giới hạn gói:** mỗi bên báo token và lỗi hết lượt khác nhau. Câu "Hết lượt gói Claude" và việc tạm dừng sau giới hạn phải tính theo từng bộ não.
+
+**Các bước:**
+
+| Bước | Nội dung | Xong khi |
+|---|---|---|
+| 12.1 | Tách lớp `brain.rs`: mọi chỗ dựng tham số, đọc kết quả, đọc dòng Live, đếm token đi qua `Brain`. Chỉ có `Brain::Claude`. `[agents.<vai trò>] brain = "claude"` (mặc định). RUN json ghi thêm `brain` | Hành vi không đổi, toàn bộ test cũ qua |
+| 12.2 | `Brain::Codex`: tham số, đọc `--json`, fake-codex cho test. DEC-0038 về quyền | Chạy 1 task `/work` bằng Codex thật, guard chặn được ghi ngoài phạm vi |
+| 12.3 | `Brain::Antigravity`: như 12.2 | Như 12.2 với `agy` |
+| 12.4 | Tạm dừng theo từng bộ não; tuỳ chọn `fallback` khi 1 bộ não hết lượt; trang Nhân viên hiện bộ não của từng vai trò | Hết lượt Claude mà việc vẫn chạy bằng bộ não dự phòng |
+| 12.5 | Thử MCP (phòng dự án) với Codex và Antigravity | Bật được `[room]` cho vai trò dùng bộ não khác |
+
+**Kết quả 12.1 (22/12/2026):**
+- `app/src/brain.rs`: `enum Brain { Claude }` với `args`, `attach_mcp`, `has_result`, `parse_stream` (gồm cộng token khi không có dòng `result`), `describe`, `usage`, `bin`, `bin_env`, `timeout`.
+- `runner.rs` (`prepare`, chạy, `finalize`, `recover`) và trang lần chạy chỉ gọi qua `Brain`. `with_partial_usage` chuyển vào `Brain::parse_stream`.
+- `vo.toml`: `[agents.<vai trò>] brain = "claude"`, thiếu = claude, tên lạ thì `vo.toml` lỗi. RUN json ghi thêm `"brain"`, bản ghi cũ coi là claude.
+- `store.rs` đọc log G1 (chỉ có Claude) giữ nguyên `claude_output`.
+- Test: toàn bộ test cũ qua, thêm 4 unit test (`brain.rs`).
+
+**Kết quả 12.2 (22/12/2026), DEC-0038:**
+- `Brain::Codex` chạy `codex exec --json --sandbox workspace-write --skip-git-repo-check -c approval_policy="never" -`. Vai trò không có công cụ ghi thì `read-only`. `model` khác tên Claude thì thêm `-c model="…"`.
+- Prompt = `CLAUDE.md` + hồ sơ nhân viên + lệnh (Codex không có cờ system prompt, chỉ tự đọc `AGENTS.md`). Hồ sơ vẫn ghi ra `RUN-….profile.md`.
+- `codex_output.rs` đọc `--json`:
+  - Kết quả lấy từ `turn.completed` / `turn.failed`, câu trả lời cuối từ `agent_message`.
+  - Token: `input_tokens` trừ `cached_input_tokens` (Codex tính gộp) thành token vào + đọc cache như Claude.
+  - Câu lỗi có "usage limit", "rate limit", "429"… thì coi là hết lượt.
+  - Dòng Live: lệnh, sửa file, MCP, tin nhắn, lỗi.
+- Codex chỉ báo token khi hết lượt, nên chặn vượt ngân sách giữa chừng chậm hơn Claude.
+- `vo.toml`: mục `[codex]` tuỳ chọn (`bin`, `timeout_minutes`, `sandbox`). Biến `VO_CODEX_BIN` ghi đè `bin`.
+- Câu báo hết lượt ghi đúng bộ não ("Hết lượt gói Codex …"). `RATE_LIMIT_LOG` đổi thành "Hết lượt gói", vẫn khớp dòng Log cũ.
+- **Phòng dự án:** vai trò dùng Codex chạy như phòng tắt. Lượt `/reply` cho vai trò đó đứng chờ trong hàng đợi với lý do rõ ràng (CEO trả lời thay hoặc Bỏ qua).
+- **Test:**
+  - fake-claude có chế độ `exec` giả lập Codex, cùng kịch bản.
+  - `tests/brains.rs`: 3 test (làm xong, ghi ngoài phạm vi bị hoàn tác, hết lượt / crash / vượt ngân sách).
+  - `tests/room.rs`: thêm 1 test. `codex_output.rs`: 3 unit test, theo mẫu JSON trong tài liệu Codex.
+- **Còn thiếu:** chạy 1 task `/work` bằng Codex thật (máy chưa cài `codex`). Lúc đó kiểm:
+  - Trường của `file_change` và câu báo hết lượt.
+  - Sandbox trên Windows.
+  - `--skip-git-repo-check` có cần không.
+
+**Kết quả 12.3 (22/12/2026), DEC-0042 (trước ghi trùng số DEC-0039):**
+- `Brain::Antigravity` chạy `agy -p "(prompt qua stdin)" --input-format stream-json --output-format stream-json --mode accept-edits`, thêm `--model` nếu `model` không phải tên Claude.
+- Prompt như Codex (`CLAUDE.md` + hồ sơ + lệnh), gửi qua stdin thành 1 dòng `{"event":"user","message":{"content":…}}`.
+- `antigravity_output.rs` đọc stream-json (`init`, `step_update`, `result`):
+  - Kết quả từ `result.status` (`SUCCESS` / khác). Lỗi có "quota", "RESOURCE_EXHAUSTED", "rate limit"… thì coi là hết lượt.
+  - Token suy nghĩ tính vào token ra. Nếu `total_tokens` cho thấy `input_tokens` đã gồm phần đọc cache thì tách ra.
+  - Dòng Live: chỉ hiện bước `DONE` (tool, câu trả lời, lỗi tool).
+- Hành động bị bỏ qua (vẫn thoát mã 0) chỉ có ở stderr: ghi vào `denied_tools`.
+- Antigravity chỉ báo token ở dòng `result` cuối: không dừng giữa chừng khi vượt ngân sách.
+- `vo.toml`: mục `[antigravity]` tuỳ chọn (`bin`, `timeout_minutes`, `mode`). Biến `VO_AGY_BIN` ghi đè `bin`. Runner tìm thêm `agy` ở `%LOCALAPPDATA%\agy\bin` (chỗ trình cài đặt).
+- Phòng dự án: như Codex (chạy như phòng tắt, lượt `/reply` chờ).
+- **Test:** fake-claude có chế độ `agy` (nhận ra khi có `--input-format`). `tests/brains.rs` thêm 3 test (làm xong, ghi ngoài phạm vi, hết lượt / crash / vượt ngân sách). `antigravity_output.rs`: 4 unit test, theo mẫu trong tài liệu chính thức.
+- **Còn thiếu:** chạy 1 task `/work` bằng `agy` thật (máy chưa cài). Lúc đó kiểm:
+  - `-p` kèm `--input-format stream-json` có vào headless đúng không.
+  - Bước `DONE` của `agent_response` có đủ văn bản không.
+  - Nguyên văn dòng stderr khi bỏ qua hành động và câu báo hết lượt.
+  - Repo office/ có cần "trust" khi chạy headless không.
+  - Lệnh `date` mà agent hay dùng có bị bỏ qua không (nếu có thì thêm `command(date)` vào `permissions.allow` của agy).
+
+**Kết quả 12.4 (22/12/2026), DEC-0040:**
+- Giới hạn gói tính theo từng bộ não: `Auto.limits` (bộ nhớ, như đợt tạm dừng cũ), cùng thời gian chờ 30 → 60 → 120 → 240 phút. Nhiều việc cùng bị giới hạn trong 1 đợt chỉ tính 1 lần.
+- `[agents.<vai trò>] fallback = "codex"` (hoặc `antigravity`, `claude`): bộ não chính bị giới hạn thì Dispatcher chạy bằng bộ não dự phòng (`runner::prepare_as`), không dùng `model` của vai trò.
+- Vai trò không có bộ não dùng được thì việc chờ. Dòng trạng thái Dispatcher ghi lý do ("T-0002 (Claude hết lượt gói tới 14:30)").
+- Chỉ khi không vai trò nào chạy được thì cả Dispatcher tạm dừng như trước (`until`). Công ty chỉ dùng Claude chạy y như cũ.
+- Lượt `/reply` không chuyển sang bộ não chưa gắn được phòng dự án. CEO bấm Chạy tiếp thì bỏ mọi giới hạn. Chạy tay 1 việc thì vẫn dùng bộ não của vai trò.
+- **Test:** `tests/brains.rs` thêm 4 test (chuyển sang dự phòng; vai trò khác vẫn chạy; chỉ Claude thì dừng cả; luật chọn bộ não). fake-claude thêm kịch bản `ratelimit-claude`. `tests/dispatcher.rs`: test cũ giả lập hết giờ chờ ở cả 2 nơi.
+- **Phần web (làm sau, cùng ngày):**
+  - Trang Nhân viên, mục Cấu hình chạy, có dòng "Bộ não" và "Bộ não dự phòng". Bộ não đang hết lượt thì ghi "· hết lượt gói tới 14:30". Vai trò dùng Codex/Antigravity có ghi chú: danh sách công cụ không được lọc, phạm vi ghi do guard kiểm.
+  - Hàng đợi ở Tổng quan và màn Văn phòng: việc sẵn sàng mà bộ não hết lượt thì ghi "Chờ: Claude hết lượt gói tới …"; chạy bằng bộ não dự phòng thì ghi "chạy bằng Codex (dự phòng)". Cùng luật với Dispatcher (`AppState::brain_for` gọi `pick_brain`).
+  - Test: `tests/brains.rs` kiểm 3 trang trong 2 test giới hạn gói.
+
+**Kết quả 12.5 (22/12/2026), DEC-0041:**
+- **Codex:** `[codex] room = true` (mặc định `false`) thì Runner gắn `vo mcp` bằng `-c mcp_servers.vo.command/args/required/enabled_tools` (`Brain::attach_mcp`), giá trị viết dạng TOML. Danh tính lần chạy nằm trong `args`, như Claude. `required=true`: server lỗi thì Codex dừng. Vai trò dùng Codex khi đó nhận lượt `/reply`; khi tắt thì hàng đợi chỉ cách bật.
+- `mcp.rs`: `room_read` và `room_post` có annotation (`readOnlyHint`, `destructiveHint=false`, `openWorldHint=false`) để client tự duyệt dễ hơn.
+- **Antigravity: chưa làm.** `agy` không có cờ MCP theo từng lần chạy, chỉ đọc file chung `office/.agents/mcp_config.json` hoặc `~/.gemini/config/mcp_config.json`, mà danh tính phải khác nhau mỗi lần chạy (chạy song song). Workspace chưa tin cậy thì MCP ở repo bị chặn, chưa rõ cách tin cậy khi headless. `mcp(*)` mặc định cần duyệt, nên bị bỏ qua khi headless. Làm lại khi agy có cờ cấu hình MCP theo lần chạy.
+- **Test:** `tests/room.rs` thêm 3 test (Codex trả lời lượt `/reply`; Codex hỏi trong phòng thì task chờ; không bật thì không gắn MCP). fake-claude ở chế độ Codex đọc `-c mcp_servers.vo.*` bằng TOML, chạy `vo mcp` thật và in `mcp_tool_call`. Unit test kiểm các giá trị `-c` là TOML hợp lệ (đường dẫn Windows).
+- **Cần thử với codex thật trước khi bật `room`:**
+  - Cờ `-c mcp_servers.vo.*` có được nhận không (`codex mcp list` không thấy vì chỉ có trong lần chạy).
+  - Lệnh MCP có bị tự huỷ trong `codex exec` không (báo lỗi đã biết), có cần `default_tools_approval_mode` không.
+  - Tên sự kiện `mcp_tool_call` và trường `server`/`tool`.
+
+### G13 · Đội ngũ theo chuỗi: CTO, Tester
+
+**Vì sao:** khối Phần mềm không có ai quyết kỹ thuật (`product` không chọn giải pháp, `coder` tự quyết khi đang code), và Reviewer (Opus) làm cả soát code lẫn QA. Lấy ý từ mô hình ChatDev (thiết kế → code → kiểm thử → tài liệu, mỗi bước 1 cặp chỉ đạo ↔ làm). Spec: [specs/G13-doi-ngu-chat-chain.md](specs/G13-doi-ngu-chat-chain.md). DEC-0043, DEC-0044, DEC-0045.
+
+**Kết quả A1–A2 (22/12/2026):**
+- 2 vai trò mới `cto` (thiết kế kỹ thuật `thiet-ke.md`) và `tester` (ca kiểm thử `TC-xx` viết trước khi code), đều `sonnet`. File `office/agents/roles/cto.md`, `tester.md`, mục `[agents.cto]`, `[agents.tester]` trong `vo.toml`.
+- Chuỗi Phần mềm mới trong `knowledge/playbooks.md`: `product → ⛳ → cto → (tester ∥ designer) → coder → reviewer → ⛳ → writer`. Chỉ cho tính năng ≥ 3 user story hoặc đổi cấu trúc dữ liệu.
+- Sửa hồ sơ `pm` (owner hợp lệ, bảng chọn owner), `coder` (theo thiết kế, ghi kết quả từng TC), `reviewer` (chấm thêm theo TC và thiết kế), `designer` (mẫu giao diện cho phòng `software`), `office/CLAUDE.md` (danh sách vai trò).
+- Rust: nhãn và màu cho `cto`, `tester` (`web/fmt.rs`). Gom 2 mảng thứ tự vai trò trùng nhau (`standup.rs`, `web/pages.rs`) thành `config::ROLE_ORDER`.
+
+**Còn lại:**
+- [x] A3 (22/12/2026): P-011, P-012 chạy hết chuỗi. Coder qua ngay lần đầu, `tests.html` đạt 17/17 khi chạy thật, cả tính năng $5,50, phần chuỗi thêm vào $1,75 (ước tính $1,0). Kết quả và 8 nhận xét: spec mục 10.2–10.3. Còn chờ CEO đánh giá thiết kế của `cto`
+- [ ] B (sau B6): `tester` chạy test thật sau code
+- [ ] C (tuỳ A3): cặp chỉ đạo ↔ làm nhiều lượt (`pair`, `pair_rounds`)
+
+### B6 · Không gian repo thật cho `coder` (G11 mục 3.5)
+
+**Vì sao:** `coder` chỉ ghi được `office/projects/*/outputs/` và không chạy được lệnh build/test, nên không sửa được code thật. Spec: G11 mục 3.5, `doi-nhan-su-ai-3-mang.md` 5.4. DEC-0049 (office 1243d9f).
+
+**Đã làm (22/12/2026, nhánh `b6-repo`):**
+- `[repos.<tên>]` trong `vo.toml`: `path`, `base`, `test`, `test_timeout_minutes`, `allowed_tools`, `remote`. Task thêm trường `repo` (agent ghi) và `pr` (Rust ghi). `rules.rs` báo lỗi khi `repo` không có trong vo.toml.
+- `repo.rs`: lần `/work` đầu tạo `git worktree` ở `office/.vo/worktrees/<mã task>`, nhánh `vo/<mã task>` tách từ `base` (nhánh đã có thì gắn lại). Claude chạy với cwd = worktree, `--add-dir <office>`, thêm `allowed_tools` của repo. Hồ sơ có mục "Repo code thật": đường dẫn, lệnh được phép, commit đã có, kết quả test đỏ lần trước.
+  - Thử thật (Claude Code 2.1.353, `-p`, `dontAsk`): `cd sub && git status` bị chặn kể cả khi cho phép `Bash(cd:*)`. cwd = thư mục con + `--add-dir` thư mục cha: chạy lệnh và ghi file ở thư mục cha đều được.
+- Sau mỗi `/work`, Rust commit mọi thay đổi trong worktree. Task sang `review` thì Rust chạy `test` (`cmd /D /S /C`, quá giờ thì kill cả cây). Xanh: Log "Test xanh", chờ Reviewer. Đỏ: `todo`, `attempts` + 1 (tới `max_attempts` thì `blocked`), Log "Test đỏ". Dispatcher tự giao lại (không coi là kẹt). Kết quả đầy đủ ở `runs/…/RUN-*.test.log` (log thô). RUN json có `repo` và `test`. Commit và test chạy ở cuối `execute` (chưa giữ khoá ghi của office/, thao tác CEO không bị chờ), màn Live hiện "Chạy test", `finalize` chỉ áp kết quả.
+- `/review`: chạy trong office/, `--add-dir <worktree>`, hồ sơ có `diff --stat`, diff (cắt 15000 ký tự) và kết quả test. Lần chạy nào ghi vào worktree không phải của mình (đọc từ stream) thì vi phạm, task bị chặn.
+- Trang task: khung "Repo code thật" (repo, nhánh, worktree, lệnh test, test gần nhất, link PR). Task `done` có nút "Duyệt code: đẩy nhánh, tạo PR draft": commit nốt, `git push -u <remote> vo/T-…`, `gh pr create --draft --base <base>`, ghi `pr` + DEC, gỡ worktree (giữ nhánh). Không merge. Đã có PR thì `gh` báo lỗi kèm link, dùng link đó.
+- `vo doctor`: mỗi repo (git repo, có nhánh `base`, có lệnh test) và `gh`.
+- Chỉ chạy với bộ não Claude (Codex, Antigravity: báo lỗi rõ).
+- Hồ sơ `coder`, `reviewer`, `pm`, `office/CLAUDE.md`: luật cho task có `repo`.
+- **Test:** `tests/repo.rs` (4 test, repo git tạm + remote trần, `gh` giả = fake-claude): worktree, tham số, commit, test xanh → Reviewer đọc diff → PR draft; test đỏ 2 lần → `todo` rồi `blocked`; ghi lấn worktree; repo không khai báo / không phải git repo. 2 unit test trong `repo.rs`.
+
+**Giới hạn đã biết:**
+- `office/.claude/settings.json` (danh sách `deny`) không có hiệu lực khi cwd = worktree. Guard vẫn hoàn tác mọi file ghi ngoài phạm vi trong office/.
+- Ghi vào worktree bằng lệnh Bash (không qua Write/Edit) thì không phát hiện được. Lệnh Bash chỉ có những lệnh khai báo trong `allowed_tools`.
+- Huỷ task không tự gỡ worktree: chạy `git worktree remove` trong repo.
+
+**Còn lại:**
+- [x] Merge `b6-repo` vào main (a828f79), build lại `bin/vo.exe`, khởi động lại server (22/12/2026 14:50)
+- [x] Chạy thật lần đầu (22/12/2026): repo thử `D:/Projects/AI Project/vo-sandbox` (`[repos.sandbox]`, test `node --test`). REQ-0012 → PM tạo T-0030 có `repo: sandbox` → coder (sonnet) sửa `lib/text.js`, `test/text.test.js` trong worktree, tự chạy `node --test` được, không công cụ nào bị từ chối → Rust commit 35f047c trên `vo/T-0030`, test xanh 1 giây → Reviewer (opus) đọc diff, đạt 5/5 → done. Token mới: PM 56K, coder 33K, Reviewer 41K. `main` của repo không đổi
+- [x] Duyệt code khi repo không có GitHub (22/12/2026, DEC-0050): `[repos] approve = "merge" | "pr" | "branch"`, bỏ trống = có `remote` + `gh` thì PR, không thì **merge trên máy** (`git merge --no-ff`, chỉ khi repo đang ở `base` và không có file sửa dở; xung đột thì `merge --abort`; `base` đã đi tiếp thì chạy lại test trên kết quả merge, đỏ thì `reset --keep`). Ghi `merged: <commit>`, xoá nhánh, gỡ worktree. Luôn có nút "Giữ nhánh, tôi tự merge" (`merged: branch`). 4 test mới trong `tests/repo.rs`
+- [ ] Cài `gh` + `gh auth login`, thêm remote cho 1 repo thật, thử nút tạo PR draft
+- [ ] G13 bước B: `tester` chạy test thật sau code
+
+### G15 · Tự cải thiện: công ty học từ chính lỗi của mình
+
+**Vì sao:** bài học (`memory/lessons.md`) chỉ nằm trong file, chưa bao giờ tự vào prompt hay thành kiểm tra, và chưa có số đo nào cho biết một thay đổi làm công ty tốt lên hay tệ đi. Ít nhất 4/7 bài học là kiểm tra máy móc, làm được bằng Rust 0 token. Spec: [specs/G15-tu-cai-thien.md](specs/G15-tu-cai-thien.md). CEO duyệt theo đề xuất Q1–Q7 (22/12/2026): DEC-0052, DEC-0053, DEC-0054 (office 4eafe96).
+
+**Nguyên tắc:** người chấm (`reviewer.md`), luật chơi (`de-xuat.md`, `kiem-tra.toml`, `CLAUDE.md`, `AGENTS.md`, `vo.toml`) và số đo (`metrics.rs`) không bao giờ do agent sửa. Mọi thay đổi đi qua hộp Đề xuất, CEO duyệt, là 1 commit hoàn tác được.
+
+**Còn lại:**
+- [x] A · Số đo (22/12/2026, nhánh `g15-a-so-do`): `metrics.rs` (`role_quality`), bảng "Chất lượng theo vai trò (28 ngày)" trong báo cáo tuần, ô "Đạt ngay lần đầu" trên trang Nhân viên. Khớp đếm tay trên bản sao `office/` thật (31 task, 4 lần trả lại). Kết quả: spec mục 10.3
+- [x] B · Luật máy (22/12/2026, chạy từ 16:13: main 4820926, office 1d82e9a): `checks.rs`, chạy `agents/kiem-tra.toml` (K-001 → K-003) khi task sang `review`, trượt thì `[system] Kiểm tra máy: trả lại` như test đỏ B6. Đề xuất có phòng ban không có file trong `agents/depts/` bị bỏ. `vo validate` kiểm file luật. Kết quả: spec mục 10.4
+- [x] C · Sửa prompt (22/12/2026, chạy từ 16:56: main 866597a, office 3b255c0): đề xuất `sua_prompt`, `luat_may` từ giao ban (không tự duyệt), Duyệt = Rust áp đúng 1 chỗ + DEC, đo 5 việc sau, `kem_hon` vào hộp Cần quyết định, nút Hoàn tác, dọn bài học (`Đã chuyển`), mục "Bài học còn hiệu lực" trong hồ sơ `/work`, gợi ý đổi model rẻ hơn (`doi_model`, tối đa 1/tuần). Kết quả: spec mục 10.5. Office đã sửa theo [specs/G15-tu-cai-thien/office-buoc-c.md](specs/G15-tu-cai-thien/office-buoc-c.md). Đề xuất thật đầu tiên: DX-0004 (`doi_model`, writer sonnet → haiku, CEO duyệt 17:02, DEC-0058, office ac48f64), đang đo 5 việc writer so với 11/12. Còn theo dõi: 1 đề xuất `sua_prompt` thật từ giao ban được duyệt và có số đo sau 5 việc
+- [ ] D · Code app (khi B6 có ≥ 5 task repo xong và đã thử PR thật): `[repos.vo]` chỉ `approve = "branch"`, vùng cấm `protected`
+
+### G16 · Cấu hình trên giao diện
+
+**Vì sao:** mọi thiết lập phải sửa tay trong `vo.toml`; sửa tay lúc agent đang chạy thì guard đổ lỗi cho agent và hoàn tác cả lần chạy (22/12/2026). Một phần thiết lập (tên, màu vai trò, giới hạn) còn nằm cứng trong code. Spec: [specs/G16-cau-hinh-tren-giao-dien.md](specs/G16-cau-hinh-tren-giao-dien.md).
+
+**Nguyên tắc:** `vo.toml` vẫn là nơi lưu duy nhất; trang Cài đặt ghi qua `AppState::apply` (khoá ghi, guard biết file do CEO sửa, commit git), giữ ghi chú bằng `toml_edit`, kiểm tra trước khi ghi.
+
+**Còn lại:**
+- [x] Đợt 1 · Trang `/settings`: tab Chung, Mô-đun, Lịch sử (khôi phục). main aba6546, vo.exe đóng gói 22/12/2026 16:29
+- [x] Đợt 2 · Vai trò, phòng ban: form, sửa prompt, tên/màu/thứ tự thay `fmt.rs` và `ROLE_ORDER`. (CEO đồng ý 22/12/2026, đã bỏ dòng "Sửa prompt trực tiếp trên UI" ở mục 9). main ac560c7, đóng gói và chạy 22/12/2026
+- [ ] Đợt 3 · Repo (nút Kiểm tra), `agents/kiem-tra.toml`, `company/*.md`, `knowledge/*.md`. Code xong trên nhánh `g16-dot3` (23/12/2026), chưa merge
+- [ ] Đợt 4 · Hằng số ra `[limits]`, `[workflow] planner`/`reviewer`
+
+### G17 · Giao việc bằng trò chuyện
+
+**Vì sao:** form Giao việc bắt CEO tự tách yêu cầu thành các ô; yêu cầu mơ hồ thì PM đoán, hoặc hỏi lại sau khi đã lập kế hoạch. Spec: [specs/G17-giao-viec-bang-tro-chuyen.md](specs/G17-giao-viec-bang-tro-chuyen.md). CEO chốt 22/12/2026: mỗi lượt gửi lại cả lịch sử (không `--resume`), commit mỗi tin, model của PM, token tính vào ngân sách PM.
+
+**Nguyên tắc:** hội thoại là file JSONL `chat/CHAT-xxxx.jsonl` chỉ ghi thêm; lượt PM (`/intake`) chỉ đọc, tin PM do Runner ghi sau guard; chỉ CEO bấm Giao việc mới tạo REQ (`create_request` như form).
+
+**Còn lại:**
+- [ ] Đợt 1 · `/chat`, lệnh `/intake`, thẻ bản nháp, `[intake]` trên trang Cài đặt. Triển khai 23/12/2026 09:38 (main 73068c3, office 9da91c3, bản cũ `bin/vo.exe.truoc-G17`). Xong hẳn khi CEO giao 1 việc thật qua chat (cần thêm `office/.claude/commands/intake.md`)
+- [ ] Đợt 2 · Trò chuyện tiếp sau khi giao (hỏi tiến độ, duyệt kế hoạch trong chat), hiện từng chữ
+- [ ] Đợt 3 · Đính kèm file, gợi ý từ REQ cũ, chọn dự án trên thẻ
+
 ---
 
 ## 6. Thư viện Rust dự kiến
@@ -562,7 +783,6 @@ Không cần: ORM, framework frontend, Docker, message queue, Redis.
 
 - Nhiều người dùng, đăng nhập, phân quyền
 - Kéo thả thẻ trên Kanban (dùng nút đổi trạng thái là đủ)
-- Sửa prompt trực tiếp trên UI (sửa bằng VS Code)
 - Gọi API trả phí, MCP server riêng, tích hợp Slack/Email
 - App mobile (UI web vẫn xem được trên điện thoại)
 

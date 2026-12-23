@@ -5,6 +5,7 @@ use super::data::{self, EventRow, ProjectRow, RunRow, TaskRow};
 use super::fmt::{self, esc};
 use crate::frontmatter;
 use crate::model::Level;
+use crate::office_view;
 use anyhow::Result;
 use askama::Template;
 use chrono::{Datelike, Duration, Local, NaiveDate};
@@ -37,8 +38,15 @@ pub struct Nav {
     /// Việc Dispatcher sẽ giao tiếp theo
     pub disp_next: String,
     pub disp_next_href: String,
+    /// G10: hiện mục Văn phòng; số chỗ tắc mức Cao (huy hiệu đỏ)
+    pub office_on: bool,
+    pub office_jam: usize,
     /// Số việc chạy cùng lúc (cố định hoặc tự điều chỉnh)
     pub disp_workers: String,
+    /// G9.5: số chủ đề trong phòng dự án đang chờ CEO trả lời
+    pub room_ceo: usize,
+    /// B2.5: số đề xuất của nhân viên đang chờ CEO duyệt
+    pub proposals: usize,
 }
 
 impl Nav {
@@ -68,6 +76,13 @@ impl Nav {
         }
         self
     }
+    fn with_office(mut self, c: &Ctx) -> Nav {
+        self.office_on = office_enabled(&c.s);
+        if self.office_on {
+            self.office_jam = office_input(c).map(|i| office_view::build(&i).high).unwrap_or(0);
+        }
+        self
+    }
 }
 
 /// Dữ liệu dùng chung cho mọi trang (đọc 1 lần mỗi request).
@@ -91,12 +106,9 @@ impl Ctx {
     fn load(s: &AppState) -> Result<Ctx> {
         let c = s.conn()?;
         let cfg = s.config();
-        let mut agents: Vec<String> = cfg.as_ref().map(|c| c.agents.keys().cloned().collect()).unwrap_or_default();
-        let order = ["pm", "product", "coder", "writer", "researcher", "designer", "producer", "analyst", "reviewer"];
-        agents.sort_by_key(|a| (order.iter().position(|o| o == a).unwrap_or(99), a.clone()));
-        let mut depts: Vec<String> = cfg.as_ref().map(|c| c.depts.keys().cloned().collect()).unwrap_or_default();
-        let dorder = ["software", "engineering", "facebook", "youtube", "marketing", "sales", "finance"];
-        depts.sort_by_key(|d| (dorder.iter().position(|o| o == d).unwrap_or(99), d.clone()));
+        // G16: thứ tự theo `order` trong vo.toml, mặc định `ROLE_ORDER` / `DEPT_ORDER`
+        let agents: Vec<String> = cfg.as_ref().map(|c| c.roles_sorted()).unwrap_or_default();
+        let depts: Vec<String> = cfg.as_ref().map(|c| c.depts_sorted()).unwrap_or_default();
         Ok(Ctx {
             depts,
             tasks: data::tasks(&c, "")?,
@@ -167,9 +179,14 @@ impl Ctx {
             disp_next: String::new(),
             disp_next_href: String::new(),
             disp_workers: String::new(),
+            office_on: false,
+            office_jam: 0,
+            room_ceo: super::room::ceo_waiting(&self.c),
+            proposals: crate::proposal::open_count(&self.s.0.root),
         }
         .with_dispatcher(&self.s)
         .with_flash(self.s.take_flash())
+        .with_office(self)
     }
 
     fn task(&self, id: &str) -> Option<&TaskRow> {
@@ -183,6 +200,11 @@ impl Ctx {
             .filter(|r| ids.contains(&r.task_id.as_str()))
             .fold((0, 0), |(a, b), r| (a + r.fresh_tokens(), b + r.cache_read_tokens))
     }
+}
+
+/// Thanh bên cho trang ngoài file này (G9.5 phòng dự án).
+pub(super) fn nav_for(s: &AppState, active: &'static str) -> Result<Nav> {
+    Ok(Ctx::load(s)?.nav(active))
 }
 
 pub fn file_href(path: &str) -> String {
@@ -204,6 +226,8 @@ fn ref_href(c: &Ctx, id: &str) -> String {
         format!("/tasks/{id}")
     } else if id.starts_with("P-") {
         format!("/projects?id={id}")
+    } else if crate::chat::valid_id(id) {
+        format!("/chat/{id}")
     } else if let Some(r) = c.requests.iter().find(|r| r.id == id) {
         file_href(&r.path)
     } else {
@@ -309,7 +333,7 @@ pub struct Opt {
     pub selected: bool,
 }
 
-fn prio_opts(sel: &str) -> Vec<Opt> {
+pub(super) fn prio_opts(sel: &str) -> Vec<Opt> {
     ["urgent", "high", "medium", "low"]
         .iter()
         .map(|p| Opt { value: p.to_string(), label: fmt::priority(p).0.into(), selected: *p == sel })
@@ -330,24 +354,41 @@ pub struct DecisionItem {
 fn decision_items(c: &Ctx) -> Vec<DecisionItem> {
     let mut v = vec![];
     for r in c.requests.iter().filter(|r| r.status == "awaiting_approval") {
-        let tasks = r.project_id.as_str();
-        let n = c.tasks.iter().filter(|t| t.project_id == tasks).count();
+        let p = c.projects.iter().find(|p| p.id == r.project_id);
+        let n = p.map(|p| c.tasks.iter().filter(|t| t.project_id == p.id && wave_of(p, t) == r.id).count()).unwrap_or(0);
+        let extends = p.is_some_and(|p| p.ongoing || p.requests.iter().any(|x| x != &r.id));
         v.push(DecisionItem {
             tag: "Duyệt kế hoạch",
             tag_class: "st-doing",
             title: format!("{} · {}", r.id, r.title),
-            meta: if r.project_id.is_empty() { "PM đã lập kế hoạch".into() } else { format!("PM đề xuất {} ({n} task)", r.project_id) },
+            meta: if r.project_id.is_empty() {
+                "PM đã lập kế hoạch".into()
+            } else if extends {
+                format!("PM thêm đợt vào {} ({n} việc)", r.project_id)
+            } else {
+                format!("PM đề xuất {} ({n} việc)", r.project_id)
+            },
             href: format!("/decisions#{}", r.id),
             since: format!("cập nhật {}", r.updated.get(..16).map(fmt::hhmm).unwrap_or_default()),
         });
     }
     for t in c.tasks.iter().filter(|t| t.status == "blocked") {
         v.push(DecisionItem {
-            tag: "Task bị chặn",
+            tag: "Việc bị chặn",
             tag_class: "st-blocked",
             title: format!("{} · {}", t.id, t.title),
             meta: format!("{}: {}", fmt::agent_label(&t.owner), t.blocked_reason),
             href: format!("/tasks/{}", t.id),
+            since: String::new(),
+        });
+    }
+    for (id, title) in crate::proposal::worse_edits(&c.s.0.root) {
+        v.push(DecisionItem {
+            tag: "Bản sửa kém hơn",
+            tag_class: "st-blocked",
+            title: format!("{id} · {title}"),
+            meta: "Đo 5 việc sau khi áp: đạt ngay lần đầu thấp hơn lúc duyệt. Xem và cân nhắc Hoàn tác".into(),
+            href: format!("/proposals#{id}"),
             since: String::new(),
         });
     }
@@ -357,7 +398,7 @@ fn decision_items(c: &Ctx) -> Vec<DecisionItem> {
             tag: "Lỗi dữ liệu",
             tag_class: "st-blocked",
             title: format!("{errors} lỗi trong file office/"),
-            meta: "Hệ thống không chạy task có file lỗi. Xem chi tiết để sửa".into(),
+            meta: "Hệ thống không chạy việc có file lỗi. Xem chi tiết để sửa".into(),
             href: "/decisions".into(),
             since: String::new(),
         });
@@ -419,6 +460,8 @@ pub struct DispItem {
     pub prio_label: String,
     pub prio_class: String,
     pub wait: String,
+    /// G12.4: "chạy bằng Codex (dự phòng)" khi bộ não của vai trò đang hết lượt gói
+    pub brain_note: String,
 }
 
 pub struct AgentLine {
@@ -444,9 +487,9 @@ fn agent_line(c: &Ctx, name: &str) -> AgentLine {
     } else if let Some(t) = doing {
         (format!("Đang làm {} · {}", t.id, t.title), "Đang làm", "dot-doing")
     } else if name == "reviewer" && review_all > 0 {
-        (format!("{review_all} task chờ review"), "Có việc", "dot-wait")
+        (format!("{review_all} việc chờ kiểm duyệt"), "Có việc", "dot-wait")
     } else if let Some(t) = review_own {
-        (format!("Chờ · {} đang chờ review", t.id), "Chờ", "dot-wait")
+        (format!("Chờ · {} đang chờ kiểm duyệt", t.id), "Chờ", "dot-wait")
     } else {
         let last = c.runs_all.iter().find(|r| r.agent == name);
         (
@@ -481,9 +524,13 @@ struct DashboardPage {
     decisions: Vec<DecisionItem>,
     doing: Vec<QueueItem>,
     review: usize,
+    /// G9.5: task chờ đồng nghiệp trả lời
+    waiting: usize,
     blocked: usize,
     blocked_hint: String,
     done_week: usize,
+    /// "↑ 4 so với tuần trước (12)"
+    done_trend: String,
     today_tok: String,
     budget_tok: String,
     today_pct: i64,
@@ -504,8 +551,9 @@ fn disp_items(s: &AppState) -> Vec<DispItem> {
     s.queue()
         .into_iter()
         .enumerate()
-        .map(|(i, q)| {
+        .map(|(i, mut q)| {
             let (pl, pc) = fmt::priority(q.priority.as_str());
+            let brain_note = limit_wait(s, &mut q).map(|b| format!("chạy bằng {} (dự phòng)", b.label())).unwrap_or_default();
             DispItem {
                 n: i + 1,
                 href: q.href(),
@@ -515,10 +563,26 @@ fn disp_items(s: &AppState) -> Vec<DispItem> {
                 prio_label: pl.to_string(),
                 prio_class: pc.to_string(),
                 wait: q.wait.clone().unwrap_or_default(),
+                brain_note,
                 target: q.target,
             }
         })
         .collect()
+}
+
+/// G12.4: việc sẵn sàng mà bộ não của vai trò (và bộ não dự phòng) đang hết lượt gói thì ghi lý do chờ vào `q.wait`.
+/// Trả về bộ não dự phòng nếu việc sẽ chạy bằng nó.
+fn limit_wait(s: &AppState, q: &mut crate::dispatcher::Item) -> Option<crate::brain::Brain> {
+    if !q.ready() {
+        return None;
+    }
+    match s.brain_for(q) {
+        Ok(b) => b,
+        Err(why) => {
+            q.wait = Some(why);
+            None
+        }
+    }
 }
 
 pub fn dashboard(s: &AppState) -> R {
@@ -528,14 +592,16 @@ pub fn dashboard(s: &AppState) -> R {
     let working = c.tasks.iter().filter(|t| t.status == "doing").count();
     let blocked: Vec<&TaskRow> = c.tasks.iter().filter(|t| t.status == "blocked").collect();
     let week = c.week_start();
-    let done_week = c
+    let prev_week = (c.today - Duration::days(c.today.weekday().num_days_from_monday() as i64 + 7)).format("%Y-%m-%d").to_string();
+    // Giờ dòng Log cuối của mỗi task đã xong ≈ lúc xong: đếm tuần này và tuần trước (để so sánh)
+    let done_at: Vec<String> = c
         .tasks
         .iter()
         .filter(|t| t.status == "done")
-        .filter(|t| {
-            data::events(&c.c, &[t.id.as_str()], 1).ok().and_then(|e| e.into_iter().next()).is_some_and(|e| e.ts >= week)
-        })
-        .count();
+        .filter_map(|t| data::events(&c.c, &[t.id.as_str()], 1).ok().and_then(|e| e.into_iter().next()).map(|e| e.ts))
+        .collect();
+    let done_week = done_at.iter().filter(|ts| **ts >= week).count();
+    let done_prev = done_at.iter().filter(|ts| **ts >= prev_week && **ts < week).count();
     let today = c.today_tokens();
     let d = c.day();
     let page = DashboardPage {
@@ -545,12 +611,18 @@ pub fn dashboard(s: &AppState) -> R {
             c.today.format("%d/%m/%Y"),
             fmt::hhmm(&c.indexed_at)
         ),
-        summary: format!("{active} dự án đang chạy · {working} task đang làm · {} việc cần bạn quyết định", decisions.len()),
+        summary: format!("{active} dự án đang chạy · {working} việc đang làm · {} việc cần bạn quyết định", decisions.len()),
         doing: queue_items(c.tasks.iter().filter(|t| t.status == "doing")),
         review: c.tasks.iter().filter(|t| t.status == "review").count(),
+        waiting: c.tasks.iter().filter(|t| t.status == "waiting").count(),
         blocked: blocked.len(),
-        blocked_hint: blocked.first().map(|t| format!("{} · {}", t.id, t.blocked_reason)).unwrap_or_else(|| "Không có task nào bị chặn".into()),
+        blocked_hint: blocked.first().map(|t| format!("{} · {}", t.id, t.blocked_reason)).unwrap_or_else(|| "Không có việc nào bị chặn".into()),
         done_week,
+        done_trend: match done_week as i64 - done_prev as i64 {
+            0 => format!("bằng tuần trước ({done_prev})"),
+            d if d > 0 => format!("↑ {d} so với tuần trước ({done_prev})"),
+            d => format!("↓ {} so với tuần trước ({done_prev})", -d),
+        },
         today_tok: fmt::tok(today),
         budget_tok: fmt::tok(c.daily_budget),
         today_pct: fmt::pct(today, c.daily_budget),
@@ -573,6 +645,146 @@ pub fn dashboard(s: &AppState) -> R {
         nav: c.nav("dashboard"),
     };
     Ok(page.render())
+}
+
+// ---------- Văn phòng trực quan (G10) ----------
+
+/// "2026-12-03 14:11", "2026-12-03T14:11:01"… → giờ. Không đọc được → `None` (không đoán thời gian).
+fn parse_ts(ts: &str) -> Option<chrono::NaiveDateTime> {
+    let t = ts.trim().replace('T', " ");
+    let t = t.get(..16).unwrap_or(&t);
+    chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M").ok()
+}
+
+/// Gom dữ liệu đang có (index, hàng đợi Dispatcher, lần chạy đang diễn ra) cho [`office_view::build`].
+fn office_input(c: &Ctx) -> Result<office_view::Input> {
+    let cfg = c.s.config();
+    let last = data::last_event_at(&c.c)?;
+    let since = |id: &str| last.get(id).and_then(|t| parse_ts(t));
+    let a = c.s.auto();
+    Ok(office_view::Input {
+        now: Some(crate::runner::now()),
+        cfg: cfg.as_ref().map(|c| c.office_view.clone()).unwrap_or_default(),
+        depts: c
+            .depts
+            .iter()
+            .map(|d| (d.clone(), fmt::dept_label(d), cfg.as_ref().and_then(|c| c.depts.get(d)).is_some_and(|x| x.enabled)))
+            .collect(),
+        roles: c.agents.iter().map(|r| (r.clone(), fmt::agent_label(r), c.enabled.get(r).copied().unwrap_or(false))).collect(),
+        tasks: c
+            .tasks
+            .iter()
+            .map(|t| office_view::TaskIn {
+                id: t.id.clone(),
+                title: t.title.clone(),
+                owner: t.owner.clone(),
+                dept: t.dept.clone(),
+                status: t.status.clone(),
+                priority: t.priority.clone(),
+                attempts: t.attempts,
+                depends_on: t.depends_on.clone(),
+                blocked_reason: t.blocked_reason.clone(),
+                since: since(&t.id),
+            })
+            .collect(),
+        requests: c
+            .requests
+            .iter()
+            .map(|r| office_view::ReqIn {
+                id: r.id.clone(),
+                title: r.title.clone(),
+                status: r.status.clone(),
+                priority: r.priority.clone(),
+                since: since(&r.id).or_else(|| parse_ts(&r.updated)),
+            })
+            .collect(),
+        queue: c
+            .s
+            .queue()
+            .into_iter()
+            .map(|mut q| {
+                limit_wait(&c.s, &mut q);
+                q
+            })
+            .map(|q| office_view::QueueIn { target: q.target, agent: q.agent, title: q.title, priority: q.priority.as_str().to_string(), wait: q.wait })
+            .collect(),
+        runs: c
+            .s
+            .active_runs()
+            .iter()
+            .filter(|r| !r.done())
+            .map(|r| {
+                let ev = r.events.lock().unwrap();
+                office_view::RunIn {
+                    run_id: r.spec.run_id.clone(),
+                    target: r.spec.target.clone(),
+                    agent: r.spec.agent.clone(),
+                    started: r.spec.started,
+                    timeout_minutes: (r.spec.timeout.as_secs() / 60) as i64,
+                    last_tool: ev.iter().rev().find(|e| e.kind == "tool").map(|e| e.text.clone()).unwrap_or_default(),
+                    last_event_t: ev.last().map(|e| e.t),
+                }
+            })
+            .collect(),
+        disp: office_view::DispIn {
+            looping: a.looping,
+            paused: a.paused,
+            limited_until: a.until,
+            slots: c.s.workers(),
+            workers_label: c.s.workers_label(),
+            note: a.last,
+            daily_used: c.today_tokens(),
+            daily_budget: c.daily_budget,
+        },
+        errors: c.s.error_count(),
+    })
+}
+
+/// Màn Văn phòng đã dựng, hoặc `None` khi `[office_view] enabled = false`.
+pub fn office_view_of(s: &AppState) -> Result<Option<office_view::View>> {
+    if !office_enabled(s) {
+        return Ok(None);
+    }
+    let c = Ctx::load(s)?;
+    Ok(Some(office_view::build(&office_input(&c)?)))
+}
+
+pub fn office_enabled(s: &AppState) -> bool {
+    s.config().is_some_and(|c| c.office_view.enabled)
+}
+
+#[derive(Template)]
+#[template(path = "office.html")]
+struct OfficePage {
+    nav: Nav,
+    v: office_view::View,
+    clock: String,
+}
+
+#[derive(Template)]
+#[template(path = "office_body.html")]
+struct OfficeBody {
+    v: office_view::View,
+    clock: String,
+}
+
+fn clock() -> String {
+    crate::runner::now().format("%H:%M:%S").to_string()
+}
+
+/// Trang `/office`. `None` = đang tắt.
+pub fn office(s: &AppState) -> Result<Option<askama::Result<String>>> {
+    if !office_enabled(s) {
+        return Ok(None);
+    }
+    let c = Ctx::load(s)?;
+    let v = office_view::build(&office_input(&c)?);
+    Ok(Some(OfficePage { nav: c.nav("office"), v, clock: clock() }.render()))
+}
+
+/// Phần thân của `/office` (trang hỏi lại mỗi 2 giây rồi thay vào, không tải lại cả trang).
+pub fn office_live(s: &AppState) -> Result<Option<askama::Result<String>>> {
+    Ok(office_view_of(s)?.map(|v| OfficeBody { v, clock: clock() }.render()))
 }
 
 // ---------- Bảng công việc ----------
@@ -620,9 +832,13 @@ pub fn board(s: &AppState, project: Option<&str>, owner: Option<&str>, dept: Opt
     };
     let mut columns = vec![];
     let mut shown = 0;
-    for st in ["todo", "doing", "review", "done", "blocked"] {
+    for st in ["todo", "doing", "waiting", "review", "done", "blocked"] {
         let (label, class) = fmt::status(st);
         let mut ts: Vec<&TaskRow> = c.tasks.iter().filter(|t| t.status == st).filter(keep).collect();
+        // G9.3: cột "Chờ đồng nghiệp" chỉ hiện khi có task đang chờ
+        if st == "waiting" && ts.is_empty() {
+            continue;
+        }
         ts.sort_by(|a, b| (fmt::priority_rank(&a.priority), &a.id).cmp(&(fmt::priority_rank(&b.priority), &b.id)));
         shown += ts.len();
         columns.push(Column {
@@ -707,6 +923,10 @@ struct TaskPage {
     events: Vec<EventItem>,
     runs: Vec<RunItem>,
     raw: String,
+    /// G9.5: phần Phòng dự án (HTML dựng sẵn, rỗng nếu không có)
+    room: String,
+    /// B6: phần Repo code thật (HTML dựng sẵn, rỗng nếu task không có `repo`)
+    repo: String,
     deps: Vec<DepItem>,
     dependents: Vec<DepItem>,
     used: String,
@@ -762,12 +982,15 @@ fn run_button(c: &Ctx, t: &TaskRow) -> (String, String, String) {
                 (String::new(), format!("Chờ {} xong mới chạy được.", open.join(", ")), String::new())
             } else if !active {
                 (String::new(), format!("Dự án {} chưa được duyệt.", t.project_id), String::new())
+            } else if !t.request.is_empty() && !c.requests.iter().any(|r| r.id == t.request && matches!(r.status.as_str(), "approved" | "done")) {
+                (String::new(), format!("Đợt {} chưa được duyệt kế hoạch.", t.request), String::new())
             } else {
-                (format!("▶ Giao {who} làm"), format!("Chạy /work {} bằng Claude. Task chuyển sang Đang làm.", t.id), String::new())
+                (format!("▶ Giao {who} làm"), format!("Giao {} cho nhân viên AI. Việc chuyển sang Đang làm.", t.id), String::new())
             }
         }
-        "doing" => ("▶ Chạy lại".into(), "Task đang Đang làm nhưng không có lần chạy nào (máy tắt giữa chừng?).".into(), String::new()),
+        "doing" => ("▶ Chạy lại".into(), "Việc đang làm nhưng không có lượt chạy nào (máy tắt giữa chừng?).".into(), String::new()),
         "review" => ("▶ Giao Reviewer kiểm duyệt".into(), format!("Chạy /review {} bằng Claude.", t.id), String::new()),
+        "waiting" => (String::new(), "Đang chờ đồng nghiệp trả lời trong phòng dự án (xem Log). Có trả lời thì Điều phối tự giao lại.".into(), String::new()),
         _ => (String::new(), String::new(), String::new()),
     }
 }
@@ -824,6 +1047,8 @@ pub fn task(s: &AppState, id: &str, tab: &str) -> Result<Option<askama::Result<S
         outputs,
         events: event_items(&c, data::events(&c.c, &[id], 500)?),
         runs: run_items(&c, c.runs_all.iter().filter(|r| r.task_id == id)),
+        room: super::room::task_panel(&c.c, &t.id, &t.status),
+        repo: super::repo::task_panel(&c.s.0.root, c.s.config().as_ref(), &t.path, &t.id, &t.status, &c.runs_all.iter().filter(|r| r.task_id == id).map(|r| r.id.clone()).collect::<Vec<_>>()),
         raw,
         deps: t.depends_on.iter().map(|d| dep_item(&c, d)).collect(),
         dependents: c.tasks.iter().filter(|x| x.depends_on.iter().any(|d| d == id)).map(|x| dep_item(&c, &x.id)).collect(),
@@ -866,40 +1091,135 @@ pub struct TaskLine {
     pub tok: String,
 }
 
+/// G14: 1 đợt của dự án = 1 yêu cầu (REQ) và các việc của nó.
+pub struct Wave {
+    /// Mã REQ, rỗng = nhóm "Việc khác" (task cũ không ghi đợt, giao ban...)
+    pub id: String,
+    pub title: String,
+    pub href: String,
+    pub status_label: &'static str,
+    pub status_class: &'static str,
+    pub done: usize,
+    pub total: usize,
+    pub pct: i64,
+    pub tok: String,
+    /// Mở sẵn khi đợt còn việc chưa xong
+    pub open: bool,
+    pub tasks: Vec<TaskLine>,
+}
+
 pub struct ProjectDetail {
     pub p: ProjectProgress,
     pub goal: String,
-    pub request_id: String,
-    pub request_href: String,
+    pub ongoing: bool,
     pub used: String,
     pub budget: String,
     pub used_pct: i64,
     pub mix: Vec<MixSeg>,
-    pub tasks: Vec<TaskLine>,
+    pub waves: Vec<Wave>,
     pub sections: Vec<Section>,
     pub events: Vec<EventItem>,
     pub path_href: String,
+}
+
+/// Mục trong danh sách dự án, kèm tiêu đề nhóm khi bắt đầu 1 nhóm mới.
+pub struct ProjectListItem {
+    pub p: ProjectProgress,
+    /// Tiêu đề nhóm (Thường trực / Đang mở / Đã xong), rỗng nếu cùng nhóm với mục trước
+    pub group: &'static str,
+    pub ongoing: bool,
+    pub waves: usize,
 }
 
 #[derive(Template)]
 #[template(path = "projects.html")]
 struct ProjectsPage {
     nav: Nav,
-    list: Vec<ProjectProgress>,
+    list: Vec<ProjectListItem>,
     cur: Option<ProjectDetail>,
+}
+
+/// Nhóm của dự án trong danh sách: 0 thường trực, 1 đang mở, 2 đã xong / huỷ.
+fn project_group(p: &ProjectRow) -> u8 {
+    if p.ongoing {
+        0
+    } else if matches!(p.status.as_str(), "active" | "proposed") {
+        1
+    } else {
+        2
+    }
+}
+
+/// Đợt của task: `request` nếu có; task cũ trong dự án chỉ có 1 yêu cầu thì thuộc yêu cầu đó; còn lại là "Việc khác".
+fn wave_of<'a>(p: &'a ProjectRow, t: &'a TaskRow) -> &'a str {
+    if !t.request.is_empty() {
+        &t.request
+    } else if p.requests.len() == 1 {
+        &p.requests[0]
+    } else {
+        ""
+    }
+}
+
+fn task_line(c: &Ctx, t: &TaskRow) -> TaskLine {
+    let (owner, _, color) = fmt::agent(&t.owner);
+    let (l, cl) = fmt::status(&t.status);
+    TaskLine { id: t.id.clone(), title: t.title.clone(), owner, color, status_label: l, status_class: cl, tok: fmt::tok(c.used_by(&[t.id.as_str()]).0) }
+}
+
+fn project_waves(c: &Ctx, p: &ProjectRow, ts: &[&TaskRow]) -> Vec<Wave> {
+    let mut keys: Vec<&str> = p.requests.iter().map(String::as_str).collect();
+    for t in ts {
+        let w = wave_of(p, t);
+        if !keys.contains(&w) {
+            keys.push(w);
+        }
+    }
+    // Đợt mới nhất lên trên; "Việc khác" cuối cùng
+    let (named, other): (Vec<&str>, Vec<&str>) = keys.into_iter().partition(|k| !k.is_empty());
+    named
+        .into_iter()
+        .rev()
+        .chain(other)
+        .map(|k| {
+            let wt: Vec<&&TaskRow> = ts.iter().filter(|t| wave_of(p, t) == k).collect();
+            let live: Vec<&&&TaskRow> = wt.iter().filter(|t| t.status != "cancelled").collect();
+            let done = live.iter().filter(|t| t.status == "done").count();
+            let mut ids: Vec<&str> = wt.iter().map(|t| t.id.as_str()).collect();
+            if !k.is_empty() {
+                ids.push(k);
+            }
+            let req = c.requests.iter().find(|r| r.id == k);
+            let (sl, sc) = req.map(|r| fmt::status(&r.status)).unwrap_or(("", ""));
+            Wave {
+                id: k.to_string(),
+                title: if k.is_empty() { "Việc khác (không ghi đợt)".into() } else { req.map(|r| r.title.clone()).unwrap_or_default() },
+                href: if k.is_empty() { String::new() } else { ref_href(c, k) },
+                status_label: sl,
+                status_class: sc,
+                done,
+                total: live.len(),
+                pct: fmt::pct(done as i64, live.len() as i64),
+                tok: fmt::tok(c.used_by(&ids).0),
+                open: done < live.len() || live.is_empty(),
+                tasks: wt.iter().map(|t| task_line(c, t)).collect(),
+            }
+        })
+        .collect()
 }
 
 pub fn projects(s: &AppState, id: Option<&str>) -> R {
     let c = Ctx::load(s)?;
     let pick = id
         .and_then(|id| c.projects.iter().find(|p| p.id == id))
+        .or_else(|| c.projects.iter().rev().find(|p| p.status == "active" && !p.ongoing))
         .or_else(|| c.projects.iter().find(|p| p.status == "active"))
         .or_else(|| c.projects.last());
     let cur = pick.map(|p| {
         let ts: Vec<&TaskRow> = c.tasks.iter().filter(|t| t.project_id == p.id).collect();
         let mut ids: Vec<&str> = ts.iter().map(|t| t.id.as_str()).collect();
         ids.push(&p.id);
-        ids.push(&p.request_id);
+        ids.extend(p.requests.iter().map(String::as_str));
         let (used, _) = c.used_by(&ids);
         let total = ts.iter().filter(|t| t.status != "cancelled").count();
         let mix = ["done", "review", "doing", "todo", "blocked"]
@@ -912,33 +1232,34 @@ pub fn projects(s: &AppState, id: Option<&str>) -> R {
             .filter(|m| m.count > 0)
             .collect();
         let (sections, _) = file_sections(&c, &p.path, &["Log"]);
+        let mut ev_ids: Vec<&str> = vec![p.id.as_str()];
+        ev_ids.extend(p.requests.iter().map(String::as_str));
         ProjectDetail {
             p: project_progress(&c, p),
             goal: p.goal.clone(),
-            request_href: ref_href(&c, &p.request_id),
-            request_id: p.request_id.clone(),
+            ongoing: p.ongoing,
             used: fmt::tok(used),
             budget: fmt::tok(p.budget_tokens),
             used_pct: fmt::pct(used, p.budget_tokens),
             mix,
-            tasks: ts
-                .iter()
-                .map(|t| {
-                    let (owner, _, color) = fmt::agent(&t.owner);
-                    let (l, cl) = fmt::status(&t.status);
-                    TaskLine { id: t.id.clone(), title: t.title.clone(), owner, color, status_label: l, status_class: cl, tok: fmt::tok(c.used_by(&[t.id.as_str()]).0) }
-                })
-                .collect(),
+            waves: project_waves(&c, p, &ts),
             sections,
-            events: event_items(&c, data::events(&c.c, &[p.id.as_str(), p.request_id.as_str()], 50).unwrap_or_default()),
+            events: event_items(&c, data::events(&c.c, &ev_ids, 50).unwrap_or_default()),
             path_href: file_href(&p.path),
         }
     });
-    let list = c
-        .projects
-        .iter()
-        .rev()
-        .map(|p| ProjectProgress { selected: pick.is_some_and(|x| x.id == p.id), ..project_progress(&c, p) })
+    // Thường trực → đang mở → đã xong; trong nhóm, mới nhất trước
+    let mut ps: Vec<&ProjectRow> = c.projects.iter().collect();
+    ps.sort_by(|a, b| project_group(a).cmp(&project_group(b)).then(b.id.cmp(&a.id)));
+    let mut last = u8::MAX;
+    let list = ps
+        .into_iter()
+        .map(|p| {
+            let g = project_group(p);
+            let group = if g == last { "" } else { ["Thường trực", "Đang mở", "Đã xong"][g as usize] };
+            last = g;
+            ProjectListItem { p: ProjectProgress { selected: pick.is_some_and(|x| x.id == p.id), ..project_progress(&c, p) }, group, ongoing: p.ongoing, waves: p.requests.len() }
+        })
         .collect();
     Ok(ProjectsPage { list, cur, nav: c.nav("projects") }.render())
 }
@@ -959,10 +1280,18 @@ pub struct AgentDetail {
     pub week_pct: i64,
     pub tools: Vec<String>,
     pub write: Vec<String>,
+    /// G12.4: bộ não, bộ não dự phòng, kèm trạng thái giới hạn gói
+    pub brain: String,
+    pub fallback: String,
+    /// Bộ não không lọc được theo công cụ (Codex, Antigravity): nói rõ cái gì giữ phạm vi
+    pub tools_note: String,
     pub counts: Vec<StatusCount>,
     pub owned: usize,
     pub returned: usize,
     pub runs_count: usize,
+    /// G15 bước A: "2/3" task xong đạt ngay lần đầu trong 28 ngày, kèm dòng phụ (%, token / task xong)
+    pub quality: String,
+    pub quality_note: String,
     pub avg_tok: String,
     pub avg_dur: String,
     pub runs: Vec<RunItem>,
@@ -983,8 +1312,17 @@ pub fn agents(s: &AppState, name: Option<&str>) -> R {
     let c = Ctx::load(s)?;
     let pick = name.filter(|n| c.agents.iter().any(|a| a == n)).or(c.agents.first().map(String::as_str)).map(String::from);
     let cfg = s.config();
+    let (limits, now) = (s.limits(), crate::runner::now());
+    let quality = match (&cfg, &pick) {
+        (Some(cfg), Some(_)) => {
+            let (from, to) = crate::metrics::window(now.date());
+            crate::metrics::role_quality(&crate::store::Office::load(&s.0.root), cfg, from, to)
+        }
+        _ => vec![],
+    };
     let cur = pick.as_deref().map(|name| {
         let ac = cfg.as_ref().and_then(|c| c.agents.get(name));
+        let q = quality.iter().find(|(r, _)| r == name).map(|(_, q)| q);
         let owned: Vec<&TaskRow> = c.tasks.iter().filter(|t| t.owner == name).collect();
         let runs: Vec<&RunRow> = c.runs_all.iter().filter(|r| r.agent == name).collect();
         let week = c.week_start();
@@ -1001,6 +1339,14 @@ pub fn agents(s: &AppState, name: Option<&str>) -> R {
             week_pct: fmt::pct(week_used, weekly),
             tools: ac.map(|a| a.allowed_tools.clone()).unwrap_or_default(),
             write: ac.map(|a| a.write.clone()).unwrap_or_default(),
+            brain: ac.map(|a| brain_line(a.brain, &limits, now)).unwrap_or_default(),
+            fallback: ac.and_then(|a| a.fallback.filter(|f| *f != a.brain)).map(|f| brain_line(f, &limits, now)).unwrap_or_else(|| "Không có: bộ não chính hết lượt gói thì việc chờ".into()),
+            tools_note: match ac.map(|a| a.brain) {
+                Some(b @ (crate::brain::Brain::Codex | crate::brain::Brain::Antigravity)) => {
+                    format!("{} không lọc theo danh sách này: phạm vi ghi do hệ thống kiểm sau mỗi lần chạy, file ghi sai chỗ bị hoàn tác.", b.label())
+                }
+                _ => String::new(),
+            },
             counts: ["todo", "doing", "review", "done", "blocked"]
                 .iter()
                 .map(|st| {
@@ -1011,6 +1357,8 @@ pub fn agents(s: &AppState, name: Option<&str>) -> R {
             owned: owned.len(),
             returned: owned.iter().filter(|t| t.attempts > 0).count(),
             runs_count: runs.len(),
+            quality: q.filter(|q| !q.done.is_empty()).map_or("—".into(), |q| format!("{}/{}", q.first_pass, q.done.len())),
+            quality_note: quality_note(q),
             avg_tok: if n > 0 { fmt::tok(runs.iter().map(|r| r.fresh_tokens()).sum::<i64>() / n) } else { "—".into() },
             avg_dur: if n > 0 { fmt::dur(runs.iter().map(|r| r.duration_ms).sum::<i64>() / n) } else { "—".into() },
             runs: run_items(&c, runs.into_iter().take(10)),
@@ -1021,6 +1369,27 @@ pub fn agents(s: &AppState, name: Option<&str>) -> R {
     });
     let list = c.agents.iter().map(|a| AgentLine { selected: pick.as_deref() == Some(a.as_str()), ..agent_line(&c, a) }).collect();
     Ok(AgentsPage { list, cur, nav: c.nav("agents") }.render())
+}
+
+/// Dòng phụ của ô "Đạt ngay lần đầu": "67% · 41K token / việc xong · ít dữ liệu".
+fn quality_note(q: Option<&crate::metrics::RoleQuality>) -> String {
+    let Some(q) = q.filter(|q| !q.done.is_empty()) else { return format!("Chưa có việc xong trong {} ngày", crate::metrics::WINDOW_DAYS) };
+    let mut v = vec![format!("{}%", q.first_pass_pct().unwrap_or(0))];
+    if let Some(t) = q.tokens_per_done() {
+        v.push(format!("{} token / việc xong", fmt::tok(t as i64)));
+    }
+    if q.few_data() {
+        v.push("ít dữ liệu".into());
+    }
+    v.join(" · ")
+}
+
+/// "Claude", "Codex · hết lượt gói tới 14:30"
+fn brain_line(b: crate::brain::Brain, limits: &std::collections::BTreeMap<crate::brain::Brain, super::Limit>, now: chrono::NaiveDateTime) -> String {
+    match limits.get(&b).filter(|l| l.active(now)).and_then(|l| l.until) {
+        Some(u) => format!("{} · hết lượt gói tới {}", b.label(), u.format("%H:%M")),
+        None => b.label().to_string(),
+    }
 }
 
 // ---------- Runs & Token ----------
@@ -1095,7 +1464,7 @@ pub fn runs(s: &AppState, days: i64) -> R {
         .into_iter()
         .map(|(k, v)| Share {
             label: if k.is_empty() {
-                "Khác (báo cáo, chạy không gắn task)".into()
+                "Khác (báo cáo, chạy không gắn việc)".into()
             } else {
                 format!("{k} · {}", c.projects.iter().find(|p| p.id == k).map(|p| p.title.as_str()).unwrap_or(""))
             },
@@ -1260,6 +1629,10 @@ pub struct PlanCard {
     pub budget: String,
     pub deadline: String,
     pub tasks: Vec<PlanTask>,
+    /// G14: kế hoạch thêm 1 đợt vào dự án đang có (không phải dự án mới)
+    pub extends: bool,
+    /// Tổng `budget_tokens` các việc của đợt
+    pub wave_budget: String,
 }
 
 /// Task bị chặn chờ CEO gỡ.
@@ -1312,9 +1685,14 @@ pub fn decisions(s: &AppState) -> R {
         .iter()
         .filter(|r| r.status == "awaiting_approval")
         .map(|r| {
-            let p = c.projects.iter().find(|p| p.id == r.project_id).or_else(|| c.projects.iter().find(|p| p.request_id == r.id));
+            let p = c.projects.iter().find(|p| p.id == r.project_id).or_else(|| c.projects.iter().find(|p| p.requests.contains(&r.id)));
             let (pl, pc) = fmt::priority(&r.priority);
+            // G14: chỉ các việc của đợt này; dự án đã có đợt khác thì là "thêm đợt"
+            let wave: Vec<&TaskRow> = p.map(|p| c.tasks.iter().filter(|t| t.project_id == p.id && wave_of(p, t) == r.id).collect()).unwrap_or_default();
+            let extends = p.is_some_and(|p| p.ongoing || p.requests.iter().any(|x| x != &r.id));
             PlanCard {
+                extends,
+                wave_budget: fmt::tok(wave.iter().map(|t| t.budget_tokens).sum()),
                 req_id: r.id.clone(),
                 req_title: r.title.clone(),
                 req_href: file_href(&r.path),
@@ -1326,25 +1704,20 @@ pub fn decisions(s: &AppState) -> R {
                 goal: p.map(|p| p.goal.clone()).unwrap_or_default(),
                 budget: p.map(|p| fmt::tok(p.budget_tokens)).unwrap_or_default(),
                 deadline: p.map(|p| if p.deadline.is_empty() { "Không đặt".into() } else { fmt::date_vn(&p.deadline) }).unwrap_or_default(),
-                tasks: p
-                    .map(|p| {
-                        c.tasks
-                            .iter()
-                            .filter(|t| t.project_id == p.id)
-                            .map(|t| {
-                                let (owner, _, color) = fmt::agent(&t.owner);
-                                PlanTask {
-                                    id: t.id.clone(),
-                                    title: t.title.clone(),
-                                    owner,
-                                    owner_color: color,
-                                    deps: if t.depends_on.is_empty() { "—".into() } else { t.depends_on.join(", ") },
-                                    budget: fmt::tok(t.budget_tokens),
-                                }
-                            })
-                            .collect()
+                tasks: wave
+                    .iter()
+                    .map(|t| {
+                        let (owner, _, color) = fmt::agent(&t.owner);
+                        PlanTask {
+                            id: t.id.clone(),
+                            title: t.title.clone(),
+                            owner,
+                            owner_color: color,
+                            deps: if t.depends_on.is_empty() { "—".into() } else { t.depends_on.join(", ") },
+                            budget: fmt::tok(t.budget_tokens),
+                        }
                     })
-                    .unwrap_or_default(),
+                    .collect(),
             }
         })
         .collect();
@@ -1531,10 +1904,14 @@ struct RunPage {
     changed: Vec<String>,
     reverted: Vec<String>,
     violations: Vec<String>,
+    /// G9.5: tin nhắn của lần chạy trong phòng dự án (HTML dựng sẵn)
+    room: String,
     tokens: String,
     cache: String,
     dur: String,
     turns: u64,
+    /// G11 1.6: model ghi trong RUN json (rỗng = bản ghi cũ hoặc model mặc định của CLI)
+    model: String,
     log_href: String,
     json_href: String,
 }
@@ -1563,11 +1940,10 @@ pub fn run(s: &AppState, id: &str) -> Result<Option<askama::Result<String>>> {
     let root = s.0.root.to_string_lossy().to_string();
     let events = match &h {
         Some(h) => h.events.lock().unwrap().clone(),
-        None => std::fs::read_to_string(s.0.root.join(&log_rel))
-            .unwrap_or_default()
-            .lines()
-            .flat_map(|l| crate::live::describe(l, 0, &root))
-            .collect(),
+        None => {
+            let brain = crate::brain::Brain::from_record(json["brain"].as_str().unwrap_or(""));
+            std::fs::read_to_string(s.0.root.join(&log_rel)).unwrap_or_default().lines().flat_map(|l| brain.describe(l, 0, &root)).collect()
+        }
     };
     let (target, agent, cmd) = match &h {
         Some(h) => (h.spec.target.clone(), h.spec.agent.clone(), h.spec.cmd.label().to_string()),
@@ -1575,7 +1951,7 @@ pub fn run(s: &AppState, id: &str) -> Result<Option<askama::Result<String>>> {
             row.map(|r| r.task_id.clone()).unwrap_or_default(),
             row.map(|r| r.agent.clone()).unwrap_or_default(),
             match json["command"].as_str() {
-                Some("work") => "Làm task".into(),
+                Some("work") => "Làm việc".into(),
                 Some("review") => "Kiểm duyệt".into(),
                 Some("plan") => "Lập kế hoạch".into(),
                 _ => String::new(),
@@ -1609,10 +1985,12 @@ pub fn run(s: &AppState, id: &str) -> Result<Option<askama::Result<String>>> {
         changed: str_list(&json["changed"]),
         reverted: str_list(&json["reverted"]),
         violations: str_list(&json["violations"]),
+        room: super::room::run_panel(&c.c, id),
         tokens: row.map(|r| fmt::tok(r.fresh_tokens())).unwrap_or_default(),
         cache: row.map(|r| fmt::tok(r.cache_read_tokens)).unwrap_or_default(),
         dur: row.map(|r| fmt::dur(r.duration_ms)).unwrap_or_default(),
         turns: row.map(|r| r.num_turns as u64).unwrap_or(0),
+        model: json["model"].as_str().map(String::from).or_else(|| h.as_ref().map(|h| h.spec.model.clone())).unwrap_or_default(),
         log_href: file_href(&log_rel),
         json_href: if s.0.root.join(&json_rel).exists() { file_href(&json_rel) } else { String::new() },
         nav: c.nav("runs"),

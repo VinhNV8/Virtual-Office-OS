@@ -100,6 +100,7 @@ async fn work_ok_moves_task_to_review_and_commits() {
     let j = run_json(&root, &run);
     assert_eq!((j["exit"].as_str(), j["task"].as_str(), j["agent"].as_str()), (Some("ok"), Some("T-0002"), Some("marketing")));
     assert_eq!(j["cache_creation_tokens"], 1000);
+    assert_eq!(j["model"], "fake", "G11 1.6: model lấy từ dòng system/init");
     assert_eq!(j["violations"].as_array().unwrap().len(), 0);
 
     // Tham số đúng DEC-0015, prompt đi qua stdin, cwd = office/
@@ -119,8 +120,46 @@ async fn work_ok_moves_task_to_review_and_commits() {
     assert!(head.starts_with(&format!("{run} T-0002 marketing: Đã xong T-0002")), "{head}");
     let st = Command::new("git").arg("-C").arg(&root).args(["status", "--porcelain"]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&st.stdout), "", "mọi file của lần chạy đã được commit");
+    // G11 1.7: commit có task, output, RUN json; log thô (.log, .profile.md) chỉ nằm trên đĩa
+    let show = Command::new("git").arg("-C").arg(&root).args(["show", "--name-only", "--format=", "HEAD"]).output().unwrap();
+    let files = String::from_utf8_lossy(&show.stdout).to_string();
+    assert!(files.contains(&format!("{run}.json")) && files.contains("tasks/T-0002.md") && files.contains("outputs/T-0002.md"), "{files}");
+    assert!(!files.contains(".log") && !files.contains(".profile.md") && !files.contains(".stderr"), "{files}");
+    assert!(!log.is_empty());
     assert_eq!(errors(&root), Vec::<String>::new());
     assert!(s.active_runs().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn raw_logs_committed_when_enabled() {
+    // G11 1.7: [backup] include_raw_logs = true và .gitignore không bỏ qua thì commit .log như trước
+    let (_t, root, s) = setup(&[("T-0002", "todo", "[]", "ok")], "active");
+    let toml = format!("{}\n[backup]\ninclude_raw_logs = true\n", read(&root, "vo.toml"));
+    w(&root, "vo.toml", &toml);
+    w(&root, ".gitignore", ".vo/\n");
+    let g = |a: &[&str]| assert!(Command::new("git").arg("-C").arg(&root).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(a).output().unwrap().status.success());
+    g(&["commit", "-q", "-am", "bật log thô"]);
+    s.refresh().unwrap();
+    let run = s.start_run("T-0002").unwrap();
+    wait(&s, &run).await;
+    let show = Command::new("git").arg("-C").arg(&root).args(["show", "--name-only", "--format=", "HEAD"]).output().unwrap();
+    let files = String::from_utf8_lossy(&show.stdout).to_string();
+    assert!(files.contains(&format!("{run}.log")) && files.contains(&format!("{run}.json")), "{files}");
+
+    // Bật include_raw_logs mà .gitignore vẫn bỏ qua .log: không lỗi `git add`, chỉ bỏ file bị ignore
+    w(&root, ".gitignore", ".vo/\nruns/**/RUN-*.log\n");
+    g(&["commit", "-q", "-am", "ignore log"]);
+    w(&root, &format!("{P2}/tasks/T-0003.md"), &task("T-0003", "todo", "[]", "ok"));
+    g(&["add", "-A"]);
+    g(&["commit", "-q", "-m", "T-0003"]);
+    s.refresh().unwrap();
+    let run = s.start_run("T-0003").unwrap();
+    wait(&s, &run).await;
+    let head = git::log_oneline(&root, 1).unwrap()[0].clone();
+    let note = format!("{:?}", s.run_handle(&run).unwrap().outcome.lock().unwrap().as_ref().map(|r| r.as_ref().map(|o| o.note.clone())));
+    assert!(head.starts_with(&format!("{run} T-0003")), "vẫn commit được: {head} {note}");
+    let st = Command::new("git").arg("-C").arg(&root).args(["status", "--porcelain"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&st.stdout), "");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -258,7 +297,13 @@ async fn web_run_button_live_page_and_stop() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
 
+    // G11 1.4: thiếu Origin → từ chối; form của chính trang thì có Origin
     let res = app().oneshot(Request::post("/tasks/T-0002/run").header(header::CONTENT_TYPE, "application/x-www-form-urlencoded").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let res = app()
+        .oneshot(Request::post("/tasks/T-0002/run").header(header::ORIGIN, "http://127.0.0.1:7878").header(header::CONTENT_TYPE, "application/x-www-form-urlencoded").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     let loc = res.headers()[header::LOCATION].to_str().unwrap().to_string();
     let run = loc.trim_start_matches("/runs/").to_string();
@@ -268,7 +313,7 @@ async fn web_run_button_live_page_and_stop() {
     let (_, body) = get(app(), "/").await;
     assert!(body.contains(&run) && body.contains("Đang chạy"), "sidebar báo đang chạy");
     let (_, body) = get(app(), "/tasks/T-0002").await;
-    assert!(body.contains("Agent đang chạy task này"));
+    assert!(body.contains("Nhân viên AI đang làm việc này"));
 
     tokio::time::sleep(Duration::from_millis(500)).await;
     let (_, api) = get(app(), &format!("/api/runs/{run}?after=0")).await;
@@ -276,7 +321,7 @@ async fn web_run_button_live_page_and_stop() {
     assert_eq!(v["done"], false);
     assert!(v["events"].as_array().unwrap().iter().any(|e| e["text"].as_str().unwrap().starts_with("Bắt đầu /work T-0002")));
 
-    let res = app().oneshot(Request::post(format!("/runs/{run}/stop")).body(Body::empty()).unwrap()).await.unwrap();
+    let res = app().oneshot(Request::post(format!("/runs/{run}/stop")).header(header::ORIGIN, "http://localhost:7878").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     wait(&s, &run).await;
     let (_, body) = get(app(), &loc).await;

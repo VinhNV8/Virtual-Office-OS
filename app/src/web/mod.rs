@@ -5,6 +5,11 @@
 mod data;
 pub mod fmt;
 mod pages;
+mod proposals;
+mod repo;
+mod room;
+mod chat;
+mod settings;
 
 use crate::config::{Config, Workers};
 use crate::dispatcher;
@@ -73,6 +78,48 @@ pub struct Auto {
     pub last: String,
     /// Báo cáo / sao lưu tự động gần nhất (G7)
     pub chores: String,
+    /// G12.4: giới hạn gói theo từng bộ não. Bộ não đang bị giới hạn thì vai trò của nó chạy bằng bộ não dự phòng
+    /// (`fallback`) hoặc chờ. Chỉ khi mọi bộ não đang dùng đều bị giới hạn thì cả Dispatcher tạm dừng (`until`)
+    pub limits: std::collections::BTreeMap<crate::brain::Brain, Limit>,
+}
+
+/// Giới hạn gói của 1 bộ não (G12.4).
+#[derive(Debug, Clone, Default)]
+pub struct Limit {
+    /// Tới giờ này thì dùng lại được
+    pub until: Option<chrono::NaiveDateTime>,
+    /// Số đợt bị giới hạn liên tiếp (thời gian chờ tăng gấp đôi mỗi đợt)
+    pub strikes: u32,
+    /// Lúc đặt đợt hiện tại (việc bắt đầu trước lúc này bị giới hạn thì cùng 1 đợt)
+    pub limited_at: Option<chrono::NaiveDateTime>,
+}
+
+impl Limit {
+    pub fn active(&self, now: chrono::NaiveDateTime) -> bool {
+        self.until.is_some_and(|u| now < u)
+    }
+}
+
+/// Bộ não sẽ chạy việc của vai trò `role` lúc `now` (G12.4): bộ não của vai trò, hoặc bộ não dự phòng nếu bộ não của vai trò
+/// đang bị giới hạn gói. `Err(lý do)` = cả 2 đều không dùng được, việc phải chờ.
+pub fn pick_brain(
+    cfg: &Config,
+    limits: &std::collections::BTreeMap<crate::brain::Brain, Limit>,
+    role: &crate::config::AgentCfg,
+    cmd: runner::Cmd,
+    now: chrono::NaiveDateTime,
+) -> std::result::Result<crate::brain::Brain, String> {
+    let busy = |b: &crate::brain::Brain| limits.get(b).filter(|l| l.active(now)).and_then(|l| l.until);
+    let Some(u) = busy(&role.brain) else { return Ok(role.brain) };
+    let why = format!("{} hết lượt gói tới {}", role.brain.label(), u.format("%H:%M"));
+    match role.fallback.filter(|f| *f != role.brain) {
+        Some(f) if cmd == runner::Cmd::Reply && !f.supports_room(cfg) => Err(format!("{why}, bộ não dự phòng {} chưa trả lời được trong phòng dự án", f.label())),
+        Some(f) => match busy(&f) {
+            None => Ok(f),
+            Some(u2) => Err(format!("{why}, bộ não dự phòng {} cũng hết lượt tới {}", f.label(), u2.format("%H:%M"))),
+        },
+        None => Err(why),
+    }
 }
 
 /// 1 lần chạy agent do web khởi động.
@@ -170,6 +217,7 @@ impl AppState {
         let busy = self.busy();
         *self.0.queue.lock().unwrap() = o.config.as_ref().map(|cfg| dispatcher::queue(&o, cfg, runner::now(), &busy)).unwrap_or_default();
         *self.0.issues.lock().unwrap() = issues;
+        fmt::set_display(o.config.as_ref());
         *self.0.config.lock().unwrap() = o.config;
         let fp = fingerprint(&self.0.root);
         let mut last = self.0.fingerprint.lock().unwrap();
@@ -253,16 +301,34 @@ impl AppState {
     /// Bắt đầu 1 lần chạy cho task/REQ `target` (G5). Trả mã RUN. Cần đang ở trong tokio runtime.
     /// Từ chối khi đã chạy đủ `workers` việc, hoặc vùng ghi trùng với 1 lần chạy đang diễn ra.
     pub fn start_run(&self, target: &str) -> Result<String> {
+        self.start_run_as(target, None)
+    }
+
+    /// Như [`Self::start_run`], chạy bằng bộ não `brain` thay cho bộ não của vai trò (G12.4, [`runner::prepare_as`]).
+    pub fn start_run_as(&self, target: &str, brain: Option<crate::brain::Brain>) -> Result<String> {
         let _g = self.0.write_lock.lock().unwrap();
         let active = self.active_runs();
+        let chat = target.starts_with("CHAT-");
+        // G17: lượt trò chuyện chỉ đọc, không chiếm chỗ `workers`; có giới hạn riêng `[intake] parallel`
+        if chat {
+            let par = self.config().map(|c| c.intake.parallel).unwrap_or(2).max(1) as usize;
+            let chats: Vec<&Arc<RunHandle>> = active.iter().filter(|r| r.spec.cmd == runner::Cmd::Intake).collect();
+            if chats.iter().any(|r| r.spec.target == target) {
+                anyhow::bail!("PM đang trả lời {target}.");
+            }
+            if chats.len() >= par {
+                anyhow::bail!("PM đang trả lời {} hội thoại khác (tối đa {par} cùng lúc). Thử lại sau ít giây.", chats.len());
+            }
+        }
+        let tasks: Vec<&Arc<RunHandle>> = active.iter().filter(|r| r.spec.cmd != runner::Cmd::Intake).collect();
         let workers = self.workers();
-        if active.len() >= workers {
-            let ids: Vec<String> = active.iter().map(|r| format!("{} ({})", r.spec.run_id, r.spec.target)).collect();
+        if !chat && tasks.len() >= workers {
+            let ids: Vec<String> = tasks.iter().map(|r| format!("{} ({})", r.spec.run_id, r.spec.target)).collect();
             anyhow::bail!("Đang chạy đủ {workers} việc: {}. Chờ 1 việc xong (số việc chạy cùng lúc: `workers` trong vo.toml).", ids.join(", "));
         }
         let opts = self.0.run_opts.lock().unwrap().clone();
         let busy: Vec<runner::Peer> = active.iter().map(|r| r.spec.peer()).collect();
-        let spec = runner::prepare(&self.0.root, &opts, target, runner::now(), &busy)?;
+        let spec = runner::prepare_as(&self.0.root, &opts, target, runner::now(), &busy, brain)?;
         let before = Snapshot::take(&self.0.root);
         let (tx, rx) = tokio::sync::watch::channel(false);
         let h = Arc::new(RunHandle {
@@ -306,7 +372,7 @@ impl AppState {
             *h.outcome.lock().unwrap() = Some(res);
             s.0.active.lock().unwrap().retain(|r| !Arc::ptr_eq(r, &h));
             if let Some(e) = exit {
-                s.after_run(e, h.spec.started);
+                s.after_run(e, h.spec.started, h.spec.brain);
             }
             let _ = s.refresh();
             s.0.wake.notify_one();
@@ -334,18 +400,22 @@ impl AppState {
         Ok(o)
     }
 
-    /// Sau mỗi lần chạy: bị giới hạn gói thì tạm dừng Dispatcher (30 → 60 → 120 → 240 phút), chạy ổn thì đặt lại.
+    /// Sau mỗi lần chạy: bị giới hạn gói thì tạm dừng bộ não `brain` (30 → 60 → 120 → 240 phút), chạy ổn thì đặt lại.
     /// Nhiều việc chạy cùng lúc cùng bị giới hạn trong 1 đợt (bắt đầu trước khi đợt tạm dừng này được đặt) chỉ tính 1 lần.
-    /// Việc đang chạy dở vẫn được làm nốt.
-    fn after_run(&self, exit: RunExit, started: chrono::NaiveDateTime) {
-        let base = self.config().map(|c| c.dispatcher.rate_limit_pause_minutes).unwrap_or(30).max(1);
+    /// Việc đang chạy dở vẫn được làm nốt. G12.4: vai trò của bộ não khác, hoặc có bộ não dự phòng còn lượt, vẫn chạy
+    /// ([`pick_brain`]); không còn vai trò nào chạy được thì cả Dispatcher tạm dừng như trước (`until`).
+    fn after_run(&self, exit: RunExit, started: chrono::NaiveDateTime, brain: crate::brain::Brain) {
+        let cfg = self.config();
+        let base = cfg.as_ref().map(|c| c.dispatcher.rate_limit_pause_minutes).unwrap_or(30).max(1);
         let auto_max = self.auto_max();
         let others = self.active_runs().iter().filter(|r| !r.done()).count();
-        let at = runner::now().format("%H:%M").to_string();
+        let now = runner::now();
+        let at = now.format("%H:%M").to_string();
         let mut a = self.0.auto.lock().unwrap();
+        let wave = a.limits.get(&brain).is_some_and(|l| l.active(now) && l.limited_at.is_some_and(|t| started <= t));
         // `workers = "auto"`: chạy ổn thì có thể tăng, mỗi đợt giới hạn gói thì giảm một nửa
         let changed = match (auto_max, exit) {
-            (Some(_), RunExit::RateLimited) if a.until.is_some() && a.limited_at.is_some_and(|t| started <= t) => false,
+            (Some(_), RunExit::RateLimited) if wave => false,
             (Some(max), RunExit::RateLimited) => a.adapt.on_limited(max, &at),
             (Some(max), RunExit::Ok) if a.until.is_none() => a.adapt.on_ok(max, &at),
             _ => false,
@@ -354,22 +424,41 @@ impl AppState {
             self.save_adapt(&a.adapt);
         }
         match exit {
-            RunExit::RateLimited if a.until.is_some() && a.limited_at.is_some_and(|t| started <= t) => {}
+            RunExit::RateLimited if wave => {}
             RunExit::RateLimited => {
-                a.strikes += 1;
-                let mins = base * (1u64 << (a.strikes - 1).min(3));
-                let now = runner::now();
+                let l = a.limits.entry(brain).or_default();
+                l.strikes += 1;
+                let strikes = l.strikes;
+                let mins = base * (1u64 << (strikes - 1).min(3));
                 let until = now + chrono::Duration::minutes(mins as i64);
-                a.until = Some(until);
-                a.limited_at = Some(now);
+                l.until = Some(until);
+                l.limited_at = Some(now);
                 let mut rest = if others > 0 { format!(" {others} việc đang chạy được làm nốt.") } else { String::new() };
                 if let Some(max) = auto_max {
                     rest.push_str(&format!(" Từ giờ chạy tối đa {} việc cùng lúc.", a.adapt.cap(max)));
                 }
-                a.last = format!("Bị giới hạn gói Claude: tạm dừng {mins} phút, tự chạy lại lúc {}.{rest}", until.format("%H:%M"));
+                let label = brain.label();
+                let usable = cfg.as_ref().is_some_and(|c| c.agents.values().filter(|r| r.enabled).any(|r| pick_brain(c, &a.limits, r, runner::Cmd::Work, now).is_ok()));
+                if usable {
+                    a.last = format!("Bị giới hạn gói {label}: việc dùng {label} chờ {mins} phút (tới {}). Vai trò dùng bộ não khác, hoặc có bộ não dự phòng, vẫn chạy.{rest}", until.format("%H:%M"));
+                } else {
+                    // Không vai trò nào chạy được: cả Dispatcher tạm dừng tới khi 1 bộ não dùng lại được
+                    let first = a.limits.values().filter_map(|l| l.until.filter(|u| now < *u)).min().unwrap_or(until);
+                    a.until = Some(first);
+                    a.limited_at = Some(now);
+                    a.strikes = strikes;
+                    a.last = format!("Bị giới hạn gói {label}: tạm dừng {mins} phút, tự chạy lại lúc {}.{rest}", first.format("%H:%M"));
+                }
             }
             // Đang tạm dừng vì giới hạn gói thì 1 việc chạy dở xong ổn chưa phải là gói đã hồi
-            RunExit::Ok if a.until.is_none() => a.strikes = 0,
+            RunExit::Ok => {
+                if let Some(l) = a.limits.get_mut(&brain).filter(|l| !l.active(now)) {
+                    l.strikes = 0;
+                }
+                if a.until.is_none() {
+                    a.strikes = 0;
+                }
+            }
             _ => {}
         }
     }
@@ -436,6 +525,31 @@ impl AppState {
                 n.push_str(&format!(" (chưa commit: {e})"));
             }
             notes.push(n);
+        }
+        // G9.6: họp đứng trong phòng dự án
+        match crate::standup::post_due(&self.0.root, now) {
+            Ok((files, sent)) if !sent.is_empty() => {
+                let mut n = format!("{} họp đứng: {}", now.format("%H:%M"), sent.join(", "));
+                if git::is_repo(&self.0.root) && let Err(e) = git::commit(&self.0.root, &files, &format!("room: họp đứng {} ({})", now.format("%d/%m"), sent.join(", ")), &g.name, &g.email) {
+                    n.push_str(&format!(" (chưa commit: {e})"));
+                }
+                notes.push(n);
+            }
+            Ok(_) => {}
+            Err(e) => notes.push(format!("Họp đứng lỗi: {e:#}")),
+        }
+        // B2.5: giao ban tuần, lấy đề xuất từ task đã xong, tự duyệt việc nội bộ nhỏ
+        match crate::proposal::chores(&self.0.root, now) {
+            Ok(c) if !c.files.is_empty() => {
+                let what = if c.notes.is_empty() { "ghi nhận task không có đề xuất".to_string() } else { c.notes.join("; ") };
+                let mut n = format!("{} đề xuất: {what}", now.format("%H:%M"));
+                if git::is_repo(&self.0.root) && let Err(e) = git::commit(&self.0.root, &c.files, &format!("system: đề xuất ({what})"), &g.name, &g.email) {
+                    n.push_str(&format!(" (chưa commit: {e})"));
+                }
+                notes.push(n);
+            }
+            Ok(_) => {}
+            Err(e) => notes.push(format!("Đề xuất lỗi: {e:#}")),
         }
         let daily = written.iter().any(|(k, _)| *k == crate::report::Kind::Daily);
         if let Some(cfg) = &cfg
@@ -506,7 +620,7 @@ impl AppState {
                 None => {}
             }
         }
-        let running = self.active_runs().len();
+        let running = self.active_runs().iter().filter(|r| r.spec.cmd != runner::Cmd::Intake).count();
         let mut free = self.workers().saturating_sub(running);
         if free == 0 {
             // Hết chỗ mà vẫn có việc sẵn sàng (hàng đợi đã tính cả vùng ghi và ngân sách): `auto` được phép tăng
@@ -526,6 +640,8 @@ impl AppState {
         let items = dispatcher::queue(&o, cfg, now, &self.busy());
         let mut started: Vec<(String, &dispatcher::Item)> = vec![];
         let mut errs = vec![];
+        let mut waits: Vec<String> = vec![];
+        let limits = self.0.auto.lock().unwrap().limits.clone();
         for it in items.iter().filter(|i| i.ready()) {
             if free == 0 {
                 break;
@@ -534,13 +650,25 @@ impl AppState {
             if started.iter().any(|(_, s)| crate::guard::scopes_overlap(&s.lock, &it.lock).is_some()) {
                 continue;
             }
-            match self.start_run(&it.target) {
+            // G12.4: bộ não của vai trò đang bị giới hạn gói thì chạy bằng bộ não dự phòng, không có thì để chờ
+            let brain = match cfg.agents.get(&it.agent).map(|r| (r.brain, pick_brain(cfg, &limits, r, it.cmd, now))) {
+                Some((own, Ok(b))) => (b != own).then_some(b),
+                Some((_, Err(why))) => {
+                    waits.push(format!("{} ({why})", it.target));
+                    continue;
+                }
+                None => None,
+            };
+            match self.start_run_as(&it.target, brain) {
                 Ok(id) => {
                     free -= 1;
                     started.push((id, it));
                 }
                 Err(e) => errs.push(format!("{}: {e:#}", it.target)),
             }
+        }
+        if started.is_empty() && errs.is_empty() && !waits.is_empty() {
+            self.0.auto.lock().unwrap().last = format!("{} Chờ hết giới hạn gói: {}.", now.format("%H:%M"), waits.join(" · "));
         }
         // Giao hết chỗ mà còn việc sẵn sàng, không trùng vùng ghi với việc vừa giao: `auto` được phép tăng
         if free == 0
@@ -591,8 +719,9 @@ impl AppState {
         if !paused {
             a.until = None;
             a.strikes = 0;
+            a.limits.clear();
         }
-        a.last = if paused { "CEO tạm dừng Dispatcher.".into() } else { "CEO cho chạy tiếp.".into() };
+        a.last = if paused { "CEO tạm dừng tự chạy.".into() } else { "CEO cho chạy tiếp.".into() };
         drop(a);
         self.0.wake.notify_one();
         Ok(())
@@ -604,6 +733,19 @@ impl AppState {
 
     pub fn queue(&self) -> Vec<dispatcher::Item> {
         self.0.queue.lock().unwrap().clone()
+    }
+
+    /// Giới hạn gói theo từng bộ não lúc này (G12.4)
+    pub fn limits(&self) -> std::collections::BTreeMap<crate::brain::Brain, Limit> {
+        self.0.auto.lock().unwrap().limits.clone()
+    }
+
+    /// G12.4, cho trang web: việc sẵn sàng `it` lúc này chạy bằng bộ não nào. `Ok(None)` = bộ não của vai trò,
+    /// `Ok(Some(b))` = bộ não dự phòng `b`, `Err(lý do)` = chờ hết giới hạn gói (như `tick_all`).
+    pub fn brain_for(&self, it: &dispatcher::Item) -> std::result::Result<Option<crate::brain::Brain>, String> {
+        let Some(cfg) = self.config() else { return Ok(None) };
+        let Some(role) = cfg.agents.get(&it.agent) else { return Ok(None) };
+        pick_brain(&cfg, &self.limits(), role, it.cmd, runner::now()).map(|b| (b != role.brain).then_some(b))
     }
 
     /// Bấm Dừng: báo cho lần chạy kill cả cây tiến trình.
@@ -645,9 +787,20 @@ impl AppState {
     }
 }
 
+/// B6: khung "Repo code thật" của task `id` (HTML như trên trang task; rỗng nếu không có task hoặc không có `repo`).
+pub fn repo_panel(s: &AppState, id: &str) -> String {
+    let o = crate::store::Office::load(&s.0.root);
+    let Some(t) = o.tasks.iter().find(|t| t.id == id) else { return String::new() };
+    let runs: Vec<String> = o.runs.iter().filter(|r| r.task == id).map(|r| r.id.clone()).collect();
+    repo::task_panel(&s.0.root, o.config.as_ref(), &t.path, id, t.status.as_str(), &runs)
+}
+
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(dashboard))
+        .route("/office", get(office))
+        .route("/office/live", get(office_live))
+        .route("/api/office", get(office_api))
         .route("/board", get(board))
         .route("/tasks/{id}", get(task))
         .route("/projects", get(projects))
@@ -655,9 +808,19 @@ pub fn router(state: AppState) -> Router {
         .route("/runs", get(runs))
         .route("/inbox", get(inbox))
         .route("/inbox/new", get(new_request).post(new_request_post))
+        .route("/chat", get(chat::list_get))
+        .route("/chat/new", get(chat::new_get).post(chat::new_post))
+        .route("/chat/{id}", get(chat::get))
+        .route("/chat/{id}/{action}", post(chat::post))
         .route("/requests/{id}/plan", post(plan_post))
         .route("/tasks/{id}/action", post(task_post))
         .route("/tasks/{id}/run", post(run_post))
+        .route("/tasks/{id}/skip", post(room::skip))
+        .route("/proposals", get(proposals::list_get))
+        .route("/proposals/{id}/{action}", post(proposals::post))
+        .route("/room", get(room::list_get))
+        .route("/room/{id}", get(room::thread_get))
+        .route("/room/{id}/post", post(room::post))
         .route("/requests/{id}/run", post(run_post))
         .route("/runs/{id}", get(run_page))
         .route("/runs/{id}/stop", post(stop_post))
@@ -668,6 +831,11 @@ pub fn router(state: AppState) -> Router {
         .route("/reports", get(reports))
         .route("/reports/write", post(report_post))
         .route("/backup", post(backup_post))
+        .route("/settings", get(settings::get))
+        .route("/settings/restore", post(settings::restore))
+        .route("/settings/{tab}", post(settings::post))
+        .route("/settings/{tab}/{name}", post(settings::post_entry))
+        .route("/settings/{tab}/{name}/xoa", post(settings::delete))
         .route("/file", get(file))
         .route("/api/version", get(version))
         .route("/static/app.css", get(css))
@@ -717,7 +885,7 @@ async fn board(State(s): State<AppState>, Query(q): Q) -> Page {
 async fn task(State(s): State<AppState>, Path(id): Path<String>, Query(q): Q) -> Page {
     match pages::task(&s, &id, q.get("tab").map(String::as_str).unwrap_or("overview"))? {
         Some(r) => html(r),
-        None => not_found(&format!("task {id}")),
+        None => not_found(&format!("việc {id}")),
     }
 }
 async fn projects(State(s): State<AppState>, Query(q): Q) -> Page {
@@ -751,6 +919,8 @@ async fn file(State(s): State<AppState>, Query(q): Q) -> Page {
 type F = Form<HashMap<String, String>>;
 
 /// Chặn yêu cầu ghi từ trang web khác (CSRF) và tên miền lạ trỏ về máy này (DNS rebinding).
+/// G11 1.4: bắt buộc có `Origin` (trình duyệt luôn gửi khi POST form/fetch), không có thì `Referer`,
+/// và nguồn đó phải là `http://<Host>` (thiếu `Host` thì phải là máy này). Thiếu cả hai → từ chối.
 fn same_origin(h: &HeaderMap) -> bool {
     let get = |k: header::HeaderName| h.get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
     if h.get("sec-fetch-site").and_then(|v| v.to_str().ok()).is_some_and(|v| v == "cross-site" || v == "same-site") {
@@ -764,10 +934,17 @@ fn same_origin(h: &HeaderMap) -> bool {
     if host.as_deref().is_some_and(|h| !local(h)) {
         return false;
     }
-    match (get(header::ORIGIN), host) {
-        (Some(o), Some(h)) => o == format!("http://{h}"),
-        (Some(o), None) => o.strip_prefix("http://").is_some_and(local),
-        (None, _) => true,
+    // `http://host:port[/…]` → `host:port`. `Origin: null` hay https → None (từ chối)
+    let authority = |u: &str| u.strip_prefix("http://").and_then(|r| r.split(['/', '?', '#']).next()).filter(|a| !a.is_empty()).map(str::to_string);
+    // Có Origin thì chỉ xét Origin (sai là sai, không xét tiếp Referer)
+    let src = match get(header::ORIGIN) {
+        Some(o) => authority(&o),
+        None => get(header::REFERER).and_then(|r| authority(&r)),
+    };
+    match (src, host) {
+        (Some(s), Some(h)) => s == h,
+        (Some(s), None) => local(&s),
+        (None, _) => false,
     }
 }
 
@@ -849,6 +1026,8 @@ async fn task_post(State(s): State<AppState>, Path(id): Path<String>, h: HeaderM
         "unblock" => Some(TaskAction::Unblock { reset: val(&f, "reset") == "1" }),
         "cancel" => Some(TaskAction::Cancel),
         "accept" => Some(TaskAction::Accept),
+        "approve_code" | "open_pr" => Some(TaskAction::ApproveCode),
+        "keep_branch" => Some(TaskAction::KeepBranch),
         "update" => Some(TaskAction::Update { priority: val(&f, "priority").into(), deadline: val(&f, "deadline").into() }),
         _ => None,
     };
@@ -886,8 +1065,8 @@ fn dispatcher_post(s: AppState, h: HeaderMap, f: HashMap<String, String>, paused
         return forbidden();
     }
     match s.set_paused(paused) {
-        Ok(()) => s.set_flash(if paused { "Đã tạm dừng Dispatcher. Lần chạy đang dở (nếu có) vẫn chạy tiếp tới xong." } else { "Dispatcher chạy tiếp." }, false),
-        Err(e) => s.set_flash(&format!("Không đổi được trạng thái Dispatcher: {e:#}"), true),
+        Ok(()) => s.set_flash(if paused { "Đã tạm dừng Điều phối. Lượt chạy đang dở (nếu có) vẫn chạy tiếp tới xong." } else { "Điều phối chạy tiếp." }, false),
+        Err(e) => s.set_flash(&format!("Không đổi được trạng thái Điều phối: {e:#}"), true),
     }
     Ok(Redirect::to(&back(&f, "/")).into_response())
 }
@@ -979,4 +1158,62 @@ async fn css() -> impl IntoResponse {
 }
 async fn js() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../../static/app.js"))
+}
+
+// ---------- G10: Văn phòng trực quan ----------
+
+async fn office(State(s): State<AppState>) -> Page {
+    match pages::office(&s)? {
+        Some(r) => html(r),
+        None => not_found("trang Văn phòng (đang tắt: [office_view] enabled = false trong vo.toml)"),
+    }
+}
+
+/// Phần thân trang Văn phòng, trang hỏi lại mỗi 2 giây.
+async fn office_live(State(s): State<AppState>) -> Page {
+    match pages::office_live(&s)? {
+        Some(r) => Ok(([(header::CACHE_CONTROL, "no-store")], Html(r?)).into_response()),
+        None => not_found("trang Văn phòng"),
+    }
+}
+
+/// Cùng dữ liệu dạng JSON (phòng, bàn, chỗ tắc).
+async fn office_api(State(s): State<AppState>) -> Page {
+    match pages::office_view_of(&s)? {
+        Some(v) => Ok(([(header::CACHE_CONTROL, "no-store")], axum::Json(v)).into_response()),
+        None => Ok((StatusCode::NOT_FOUND, axum::Json(serde_json::json!({"error": "office_view đang tắt"}))).into_response()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hm(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (k, v) in pairs {
+            h.insert(header::HeaderName::from_bytes(k.as_bytes()).unwrap(), v.parse().unwrap());
+        }
+        h
+    }
+
+    #[test]
+    fn same_origin_needs_matching_origin_or_referer() {
+        let host = ("host", "127.0.0.1:7878");
+        assert!(same_origin(&hm(&[host, ("origin", "http://127.0.0.1:7878")])));
+        assert!(same_origin(&hm(&[host, ("referer", "http://127.0.0.1:7878/tasks/T-0002?x=1")])));
+        assert!(same_origin(&hm(&[("origin", "http://localhost:7878")])), "thiếu Host: nguồn là máy này");
+        // Thiếu nguồn, sai nguồn, Origin null, Origin sai dù Referer đúng
+        assert!(!same_origin(&hm(&[host])));
+        assert!(!same_origin(&hm(&[])));
+        assert!(!same_origin(&hm(&[host, ("origin", "http://evil.example")])));
+        assert!(!same_origin(&hm(&[host, ("origin", "http://127.0.0.1:9999")])));
+        assert!(!same_origin(&hm(&[host, ("origin", "null")])));
+        assert!(!same_origin(&hm(&[host, ("origin", "http://evil.example"), ("referer", "http://127.0.0.1:7878/")])));
+        assert!(!same_origin(&hm(&[host, ("referer", "http://127.0.0.1:7878.evil.example/")])));
+        assert!(!same_origin(&hm(&[("origin", "http://evil.example")])));
+        // Giữ kiểm tra cũ: Host lạ (DNS rebinding), Sec-Fetch-Site khác trang
+        assert!(!same_origin(&hm(&[("host", "evil.example:7878"), ("origin", "http://evil.example:7878")])));
+        assert!(!same_origin(&hm(&[host, ("origin", "http://127.0.0.1:7878"), ("sec-fetch-site", "cross-site")])));
+    }
 }

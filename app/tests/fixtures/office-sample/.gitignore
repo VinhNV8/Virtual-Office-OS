@@ -1,2 +1,7 @@
 .vo/
 .claude/logs/
+# G11 1.7: log thô của lần chạy giữ trên đĩa, không commit ([backup] include_raw_logs = false)
+runs/**/RUN-*.log
+runs/**/RUN-*.stderr
+runs/**/RUN-*.profile.md
+runs/**/RUN-*.reverted/

@@ -43,6 +43,9 @@ pub fn parse_result(v: &Value) -> RunResult {
     let is_error = v["is_error"].as_bool().unwrap_or(true);
     let exit = if v["api_error_status"].as_u64() == Some(429) {
         RunExit::RateLimited
+    } else if is_error && (v["api_error"] == "connection_failed" || v["api_error_status"].as_u64().is_some_and(|s| [500, 502, 503, 504, 529].contains(&s))) {
+        // G11 1.5: lỗi mạng/API thoáng qua
+        RunExit::Transient
     } else if v["subtype"] == "error_max_turns" {
         RunExit::MaxTurns
     } else if is_error {
@@ -113,6 +116,17 @@ mod tests {
     }
 
     #[test]
+    fn transient_network_and_overload() {
+        // Dạng thật của RUN-20261221-151124 (rút gọn)
+        let net = r#"{"type":"result","subtype":"success","is_error":true,"api_error_status":null,"api_error":"connection_failed","num_turns":12,"result":"API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)"}"#;
+        assert_eq!(parse_stream(net).exit, RunExit::Transient);
+        let busy = r#"{"type":"result","subtype":"success","is_error":true,"api_error_status":529,"result":"Overloaded"}"#;
+        assert_eq!(parse_stream(busy).exit, RunExit::Transient);
+        let bad = r#"{"type":"result","subtype":"success","is_error":true,"api_error_status":400,"result":"bad request"}"#;
+        assert_eq!(parse_stream(bad).exit, RunExit::Error);
+    }
+
+    #[test]
     fn max_turns() {
         let r = parse_stream(&fixture("05-stream-maxturns.jsonl"));
         assert_eq!(r.exit, RunExit::MaxTurns);
@@ -127,6 +141,15 @@ mod tests {
         assert_eq!(r.input_tokens, 6 + 1249);
         assert_eq!(r.cache_read_tokens, 23666);
         assert!(r.session_id.len() > 10);
+    }
+
+    #[test]
+    fn mcp_stream_g9() {
+        // G9.0: stream thật có công cụ MCP; công cụ ngoài --allowedTools nằm trong denied_tools
+        let r = parse_stream(&fixture("07-stream-mcp.jsonl"));
+        assert_eq!(r.exit, RunExit::Ok);
+        assert_eq!(r.denied_tools, vec!["mcp__vo__room_secret"]);
+        assert_eq!(r.num_turns, 5);
     }
 
     #[test]

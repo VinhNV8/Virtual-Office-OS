@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kiến trúc Virtual Office OS</title>
+<meta name="claude:search" content="Sơ đồ kiến trúc của Virtual Office OS, một ứng dụng Rust (vo.exe) điều hành công ty nhân viên AI chạy bằng Claude. Trang vẽ các khối Web UI, Dispatcher, Runner, phòng dự án qua MCP và kho office/ bằng Markdown, kèm vòng đời task, thứ tự hàng đợi và bảng module. Giống một tài liệu system design hoặc sơ đồ C4.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#F5F6F8,#0d121c);--ink:light-dark(#101828,#e7eaf0);--mut:light-dark(#5F6B7A,#98a2b3);--card:light-dark(#ffffff,#161d2b);--line:light-dark(#D5DAE1,#2c3648);--brand:light-dark(#2E52CC,#86a2ff);--brand-l:light-dark(#EEF2FD,#1b2747);--side:#111827;--mono:"JetBrains Mono","Cascadia Mono",Consolas,monospace}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,"Segoe UI",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-inline:max(5vw,16px)}
+.in{max-width:1240px;margin:0 auto}
+header.band{background:var(--side);color:#fff;padding-bottom:28px}
+header p{color:#c4cad4;max-width:70ch;margin:10px 0 0}
+h1{font-size:clamp(32px,4.4vw,48px);line-height:1.05;margin:0;font-weight:700}
+h2{font-size:26px;line-height:1.15;margin:0 0 6px}
+p{margin:0 0 10px;max-width:70ch}
+.lead{color:var(--mut)}
+code{font-family:var(--mono);font-size:.88em;overflow-wrap:anywhere}
+.scroll{overflow-x:auto}
+nav{display:flex;gap:18px;margin-top:22px;flex-wrap:wrap}
+nav a{color:#fff;opacity:.85;font-size:15px}
+figure{margin:18px 0 0}
+figcaption{color:var(--mut);font-size:14px;margin-top:10px;max-width:80ch}
+svg{display:block;width:100%;height:auto;color:var(--ink);font-family:Inter,"Segoe UI",sans-serif}
+.main-fig{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px}
+.main-fig svg{min-width:900px}
+svg .b{fill:var(--card);stroke:var(--line);stroke-width:1.2}
+svg .f{fill:none;stroke:var(--line);stroke-width:1.4;stroke-dasharray:6 5}
+svg .acc{fill:var(--brand-l);stroke:var(--brand);stroke-width:2}
+svg .dk{fill:#111827;stroke:#111827}
+svg .data{fill:var(--brand-l);stroke:var(--brand);stroke-width:1.2}
+svg .chip{fill:var(--card);stroke:var(--line)}
+svg text{fill:currentColor;font-size:12px}
+svg .t{font-size:14px;font-weight:700}
+svg .m{fill:var(--mut)}
+svg .w{fill:#fff}
+svg .wm{fill:#c4cad4}
+svg .mono{font-family:var(--mono);font-size:11.5px}
+svg .br{fill:var(--brand)}
+svg .ln{stroke:currentColor;stroke-width:1.3;fill:none}
+svg .lb{stroke:var(--brand);stroke-width:2;fill:none}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:28px;align-items:start}
+.q{list-style:none;padding:0;margin:16px 0 0;display:grid;gap:10px}
+.q li{display:grid;grid-template-columns:7.5em minmax(0,1fr);gap:12px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px}
+.q b{color:var(--brand)}
+.q span{font-size:15px}
+.rules{margin:16px 0 0;padding-left:1.1em}
+.rules li{margin-bottom:6px;max-width:70ch}
+table{border-collapse:collapse;width:100%;margin-top:14px;background:var(--card);border-radius:10px;overflow:hidden}
+th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top;font-size:15px}
+th{font-size:14px;color:var(--mut);font-weight:600}
+td:first-child{font-weight:600;white-space:nowrap}
+.facts{display:flex;flex-wrap:wrap;gap:12px 36px;margin-top:22px}
+.facts div{font-size:14px;color:#c4cad4}
+.facts b{display:block;font-size:30px;color:#fff;line-height:1.1}
+.note{border-left:3px solid var(--brand);padding:8px 14px;background:var(--card);margin-top:18px;max-width:80ch}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 12px;padding-inline-start:8em;white-space:normal}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;color:var(--mut);font-weight:400}.q li{grid-template-columns:1fr}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band"><div class="in">
+<h1>Kiến trúc Virtual Office OS</h1>
+<p>Một tệp <code>vo.exe</code> viết bằng Rust điều hành cả công ty: CEO giao việc trên web, Dispatcher xếp hàng, Runner gọi <code>claude -p</code> cho từng nhân viên AI, và mọi kết quả nằm trong kho <code>office/</code> bằng Markdown có git.</p>
+<div class="facts">
+<div><b>1 tệp chạy</b>vo.exe, chạy offline</div>
+<div><b>9 vai trò</b>× 6 phòng ban</div>
+<div><b>4 lệnh</b>/plan /work /review /reply</div>
+<div><b>~11.500</b>dòng Rust, 28 tệp</div>
+</div>
+<nav class="scroll"><a href="#tong-the">Tổng thể</a><a href="#vong-doi">Vòng đời task</a><a href="#hang-doi">Hàng đợi</a><a href="#module">Module</a></nav>
+</div></header>
+
+<section class="band" id="tong-the"><div class="in">
+<h2>Mọi đường đều đi qua tệp trong office/</h2>
+<p class="lead">Không có cơ sở dữ liệu chính: SQLite chỉ là chỉ mục dựng lại từ tệp. Claude chỉ thấy thư mục <code>office/</code>, và Rust kiểm tra lại mọi tệp nó ghi.</p>
+<figure>
+<div class="main-fig scroll">
+<svg viewBox="0 0 1200 830" role="img" aria-label="Sơ đồ kiến trúc: CEO dùng web của vo.exe; Dispatcher giao việc cho Runner; Runner gọi claude -p; claude ghi tệp vào office/ và nhắn tin qua vo mcp; lõi Rust đọc, kiểm tra và chỉ mục office/.">
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="currentColor"/></marker>
+<marker id="ab" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="var(--brand)"/></marker>
+</defs>
+
+<!-- CEO -->
+<rect class="dk" x="40" y="55" width="200" height="70" rx="10"/>
+<text class="t w" x="140" y="85" text-anchor="middle">CEO</text>
+<text class="wm" x="140" y="106" text-anchor="middle">người thật duy nhất</text>
+<line class="ln" x1="240" y1="90" x2="318" y2="90" marker-end="url(#a)"/>
+<text x="279" y="81" text-anchor="middle">HTTP :7878</text>
+
+<!-- vo.toml -->
+<rect class="b" x="40" y="180" width="200" height="96" rx="10"/>
+<text class="t" x="56" y="206">vo.toml</text>
+<text class="m" x="56" y="228">vai trò: model, công cụ</text>
+<text class="m" x="56" y="246">vùng được ghi, ngân sách</text>
+<text class="m" x="56" y="264">giờ báo cáo, workers</text>
+<line class="ln" x1="240" y1="228" x2="298" y2="228" marker-end="url(#a)"/>
+<text x="269" y="219" text-anchor="middle">đọc</text>
+
+<!-- CLI -->
+<rect class="b" x="40" y="520" width="200" height="100" rx="10"/>
+<text class="t" x="56" y="546">Dòng lệnh vo</text>
+<text class="mono m" x="56" y="568">serve · validate</text>
+<text class="mono m" x="56" y="586">reindex · list · report</text>
+<text class="mono m" x="56" y="604">standup · backup · mcp</text>
+<line class="ln" x1="240" y1="570" x2="318" y2="570" marker-end="url(#a)"/>
+<text x="279" y="561" text-anchor="middle">gọi</text>
+
+<!-- vo.exe frame -->
+<rect class="f" x="300" y="20" width="580" height="600" rx="14"/>
+<text class="t" x="320" y="44">vo.exe · vo serve</text>
+
+<!-- Web -->
+<rect class="b" x="320" y="55" width="540" height="70" rx="10"/>
+<text class="t" x="340" y="83">Web UI · axum + askama</text>
+<text class="m" x="340" y="107">tổng quan · văn phòng · bảng việc · hộp thư · lần chạy · phòng dự án · báo cáo</text>
+
+<line class="ln" x1="405" y1="125" x2="405" y2="163" marker-end="url(#a)"/>
+<text x="412" y="149">POST form</text>
+<line class="ln" x1="590" y1="125" x2="590" y2="163" marker-end="url(#a)"/>
+<text x="597" y="149">▶ · Tạm dừng</text>
+
+<!-- Row 2 -->
+<rect class="b" x="320" y="165" width="170" height="82" rx="10"/>
+<text class="t" x="336" y="190">Thao tác CEO</text>
+<text class="mono m" x="336" y="211">ops · edit · git</text>
+<text class="m" x="336" y="231">duyệt, gỡ chặn, ghi DEC</text>
+
+<rect class="b" x="505" y="165" width="170" height="82" rx="10"/>
+<text class="t" x="521" y="190">Dispatcher</text>
+<text class="m" x="521" y="211">hàng đợi, 30 giây/lần</text>
+<text class="m" x="521" y="231">workers auto, tối đa 4</text>
+
+<rect class="b" x="690" y="165" width="170" height="82" rx="10"/>
+<text class="t" x="706" y="190">Việc theo lịch</text>
+<text class="m" x="706" y="211">báo cáo 18:00, thứ Sáu</text>
+<text class="m" x="706" y="231">họp đứng 08:30, backup</text>
+
+<line class="lb" x1="590" y1="247" x2="590" y2="278" marker-end="url(#ab)"/>
+<text class="br" x="597" y="268">giao việc</text>
+
+<!-- Runner -->
+<rect class="acc" x="320" y="280" width="540" height="120" rx="12"/>
+<text class="t br" x="340" y="305">Runner · 1 việc = 1 lần chạy</text>
+<rect class="b" x="340" y="320" width="160" height="64" rx="8"/>
+<text class="t" x="354" y="342">prepare</text>
+<text class="m" x="354" y="360">chọn lệnh, kiểm tra</text>
+<text class="m" x="354" y="376">todo → doing</text>
+<rect class="b" x="510" y="320" width="160" height="64" rx="8"/>
+<text class="t" x="524" y="342">execute</text>
+<text class="m" x="524" y="360">gọi claude, ghi .log</text>
+<text class="m" x="524" y="376">Dừng · timeout</text>
+<rect class="b" x="680" y="320" width="160" height="64" rx="8"/>
+<text class="t" x="694" y="342">finalize</text>
+<text class="m" x="694" y="360">guard: so trước/sau</text>
+<text class="m" x="694" y="376">sai phạm vi: hoàn tác</text>
+
+<line class="lb" x1="450" y1="400" x2="450" y2="428" marker-end="url(#ab)"/>
+<text class="br" x="457" y="420">nạp chủ đề vào hồ sơ</text>
+
+<!-- Room -->
+<rect class="b" x="320" y="430" width="540" height="80" rx="10"/>
+<text class="t" x="340" y="458">Phòng dự án · room.rs</text>
+<text class="m" x="340" y="480">luật gửi tin, ai đang được chờ, lượt /reply, task phát sinh</text>
+<text class="m" x="340" y="498">đang tắt trong vo.toml ([room] enabled = false)</text>
+
+<!-- Core row -->
+<rect class="b" x="320" y="530" width="262" height="72" rx="10"/>
+<text class="t" x="336" y="555">Lõi đọc · kiểm · ghi</text>
+<text class="mono m" x="336" y="574">store · model · rules</text>
+<text class="m" x="336" y="592">ghi an toàn: tệp tạm + đổi tên</text>
+
+<rect class="b" x="598" y="530" width="262" height="72" rx="10"/>
+<text class="t" x="614" y="555">Chỉ mục · index + watch</text>
+<text class="m" x="614" y="574">SQLite .vo/index.db</text>
+<text class="m" x="614" y="592">web đọc từ đây, tự dựng lại</text>
+
+<line class="ln" x1="451" y1="602" x2="451" y2="648" marker-end="url(#a)"/>
+<text x="458" y="636">ghi .md, commit git</text>
+<line class="ln" x1="729" y1="648" x2="729" y2="604" marker-end="url(#a)"/>
+<text x="736" y="636">tệp đổi</text>
+
+<!-- claude -->
+<rect class="acc" x="940" y="290" width="220" height="100" rx="12"/>
+<text class="t br" x="958" y="318">claude -p</text>
+<text x="958" y="340">1 tiến trình mỗi lần chạy</text>
+<text class="m" x="958" y="358">cwd office/, prompt qua stdin</text>
+<text class="m" x="958" y="376">công cụ theo vai trò</text>
+
+<line class="lb" x1="860" y1="335" x2="938" y2="335" marker-end="url(#ab)"/>
+<text class="br" x="899" y="326" text-anchor="middle">spawn</text>
+<line class="ln" x1="938" y1="365" x2="862" y2="365" marker-end="url(#a)"/>
+<text x="899" y="384" text-anchor="middle">stream-json</text>
+
+<!-- vo mcp -->
+<rect class="b" x="940" y="430" width="170" height="80" rx="10"/>
+<text class="t" x="956" y="456">vo mcp</text>
+<text class="m" x="956" y="476">tiến trình con, stdio</text>
+<text class="mono m" x="956" y="495">room_read · room_post</text>
+<line class="ln" x1="1025" y1="390" x2="1025" y2="428" marker-end="url(#a)"/>
+<text x="1032" y="414">MCP</text>
+<line class="ln" x1="938" y1="470" x2="862" y2="470" marker-end="url(#a)"/>
+<text x="899" y="461" text-anchor="middle">ghi tin</text>
+
+<line class="lb" x1="1138" y1="390" x2="1138" y2="648" marker-end="url(#ab)"/>
+<text class="br" x="1130" y="590" text-anchor="end">đọc, ghi .md</text>
+<text class="br" x="1130" y="608" text-anchor="end">trong vùng cho phép</text>
+
+<!-- office/ -->
+<rect class="data" x="40" y="650" width="1120" height="160" rx="14"/>
+<text class="t" x="60" y="677">office/ · kho git, mọi thứ là Markdown + YAML frontmatter</text>
+<g id="chips"></g>
+<rect class="chip" x="60" y="692" width="258" height="44" rx="8"/><text class="mono" x="74" y="719">inbox/REQ-*.md</text>
+<rect class="chip" x="330" y="692" width="258" height="44" rx="8"/><text class="mono" x="344" y="719">projects/P-*/tasks/T-*.md</text>
+<rect class="chip" x="600" y="692" width="258" height="44" rx="8"/><text class="mono" x="614" y="719">projects/P-*/outputs/T-*/</text>
+<rect class="chip" x="870" y="692" width="270" height="44" rx="8"/><text class="mono" x="884" y="719">runs/RUN-*.json · .log</text>
+<rect class="chip" x="60" y="748" width="258" height="44" rx="8"/><text class="mono" x="74" y="775">room/*.jsonl</text>
+<rect class="chip" x="330" y="748" width="258" height="44" rx="8"/><text class="mono" x="344" y="775">agents/roles · agents/depts</text>
+<rect class="chip" x="600" y="748" width="258" height="44" rx="8"/><text class="mono" x="614" y="775">memory · knowledge · company</text>
+<rect class="chip" x="870" y="748" width="270" height="44" rx="8"/><text class="mono" x="884" y="775">reports/ · .vo/index.db</text>
+</svg>
+</div>
+<figcaption>Đường xanh là vòng chính: Dispatcher giao việc, Runner gọi <code>claude -p</code>, Claude ghi tệp trong vùng của vai trò, rồi Runner so tệp trước và sau. Ghi sai vùng hoặc chuyển trạng thái sai luật thì Rust hoàn tác và chặn task.</figcaption>
+</figure>
+<div class="note">Mỗi lần chạy, Runner truyền cho Claude đúng các công cụ của vai trò (<code>--tools</code>, <code>--allowedTools</code>, <code>--permission-mode dontAsk</code>, <code>--strict-mcp-config</code>). Khi bật phòng dự án, Runner viết thêm một tệp cấu hình MCP riêng cho lần chạy đó để Claude khởi động <code>vo mcp</code>.</div>
+</div></section>
+
+<section class="band" id="vong-doi" style="background:var(--card)"><div class="in grid">
+<div>
+<h2>Task chỉ đi một chiều, trừ khi bị trả lại</h2>
+<p class="lead">Mỗi task là một tệp <code>T-xxxx.md</code>. Trường <code>status</code> quyết định lệnh nào chạy tiếp, và Rust kiểm tra ai được đổi trạng thái gì.</p>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 820 250" role="img" aria-label="Vòng đời task: todo sang doing do Dispatcher, doing sang review do người làm, review sang done do Reviewer; doing có thể sang waiting khi hỏi đồng nghiệp, hoặc blocked khi thiếu thông tin; CEO gỡ chặn đưa về todo." style="min-width:560px">
+<defs>
+<marker id="c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="currentColor"/></marker>
+<marker id="cb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="var(--brand)"/></marker>
+</defs>
+<rect class="b" x="30" y="40" width="120" height="44" rx="22"/><text class="t" x="90" y="67" text-anchor="middle">todo</text>
+<rect class="acc" x="250" y="40" width="120" height="44" rx="22"/><text class="t br" x="310" y="67" text-anchor="middle">doing</text>
+<rect class="b" x="470" y="40" width="120" height="44" rx="22"/><text class="t" x="530" y="67" text-anchor="middle">review</text>
+<rect class="dk" x="690" y="40" width="120" height="44" rx="22"/><text class="t w" x="750" y="67" text-anchor="middle">done</text>
+<rect class="b" x="140" y="170" width="120" height="44" rx="22"/><text class="t" x="200" y="197" text-anchor="middle">waiting</text>
+<rect class="b" x="470" y="170" width="120" height="44" rx="22"/><text class="t" x="530" y="197" text-anchor="middle">blocked</text>
+
+<line class="lb" x1="150" y1="62" x2="248" y2="62" marker-end="url(#cb)"/><text x="199" y="54" text-anchor="middle">Dispatcher</text>
+<line class="lb" x1="370" y1="62" x2="468" y2="62" marker-end="url(#cb)"/><text x="419" y="54" text-anchor="middle">người làm</text>
+<line class="lb" x1="590" y1="62" x2="688" y2="62" marker-end="url(#cb)"/><text x="639" y="54" text-anchor="middle">Reviewer</text>
+<path class="ln" d="M510,40 C510,6 330,6 330,38" marker-end="url(#c)"/><text x="420" y="18" text-anchor="middle">trả lại lần 1</text>
+<line class="ln" x1="292" y1="84" x2="222" y2="168" marker-end="url(#c)"/><text x="268" y="134">hỏi trong phòng</text>
+<line class="ln" x1="170" y1="170" x2="104" y2="86" marker-end="url(#c)"/><text x="126" y="134" text-anchor="end">có trả lời</text>
+<line class="ln" x1="335" y1="84" x2="480" y2="170" marker-end="url(#c)"/><text x="412" y="112" text-anchor="end">thiếu tin</text>
+<line class="ln" x1="530" y1="84" x2="530" y2="168" marker-end="url(#c)"/><text x="538" y="132">trả lại lần 2</text>
+<polyline class="ln" points="530,214 530,236 60,236 60,86" marker-end="url(#c)"/><text x="400" y="230" text-anchor="middle">CEO gỡ chặn</text>
+</svg>
+</div>
+<figcaption><code>waiting</code> chỉ hệ thống được ghi: task đang hỏi đồng nghiệp trong phòng dự án, có trả lời thì quay về <code>todo</code>. Chỉ Reviewer hoặc CEO được chuyển sang <code>done</code>.</figcaption>
+</figure>
+</div>
+
+<div id="hang-doi">
+<h2>Dispatcher chọn việc theo 4 nhóm</h2>
+<p class="lead">Mỗi 30 giây, nhóm trên chạy trước. Trong một nhóm: ưu tiên urgent → high → medium → low, rồi hạn gần hơn, rồi tạo trước.</p>
+<ol class="q">
+<li><b>Nhóm 0</b><span>Yêu cầu <code>new</code> / <code>planning</code> → PM chạy <code>/plan</code></span></li>
+<li><b>Nhóm 1</b><span>Chủ đề trong phòng đang chờ một người → <code>/reply</code></span></li>
+<li><b>Nhóm 2</b><span>Task <code>review</code> → Reviewer chạy <code>/review</code></span></li>
+<li><b>Nhóm 3</b><span>Task <code>todo</code> → vai trò phụ trách chạy <code>/work</code></span></li>
+</ol>
+<ul class="rules">
+<li>Hai việc chỉ chạy cùng lúc khi vùng ghi không trùng nhau: task khác nhau ghi vào <code>outputs/&lt;mã task&gt;/</code> riêng; PM chạy một mình; hai Reviewer chạy lần lượt vì cùng ghi <code>memory/lessons.md</code>.</li>
+<li>Lần chạy trước không tiến triển thì không tự chạy lại, chờ CEO xem.</li>
+<li>Bị giới hạn gói: tạm dừng 30 phút và giảm một nửa số việc chạy cùng lúc.</li>
+<li>App tắt đột ngột: khi mở lại, Rust khôi phục các lần chạy dở.</li>
+</ul>
+</div>
+</div></section>
+
+<section class="band" id="module"><div class="in">
+<h2>Module theo trách nhiệm</h2>
+<p class="lead">Mã nằm ở <code>app/src/</code>. Giao diện HTML và CSS được nhúng vào <code>vo.exe</code> lúc biên dịch.</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Lớp</th><th>Tệp</th><th>Việc</th></tr></thead>
+<tbody id="mods"></tbody>
+</table>
+</div>
+</div></section>
+
+<script>
+{
+const mods=[
+["Lõi dữ liệu","frontmatter · model · config · store","Tách YAML, kiểu dữ liệu kèm số dòng, đọc vo.toml, quét office/ và ghi an toàn"],
+["Luật","rules","Kiểm tra ID, tham chiếu, vòng phụ thuộc, trạng thái hợp lệ"],
+["Chỉ mục","index · watch","SQLite .vo/index.db; theo dõi office/, tệp đổi thì dựng lại"],
+["Thao tác CEO","ops · edit · git","Ghi .md, đổi 1 trường hoặc thêm 1 dòng Log, mỗi thao tác 1 commit ceo:"],
+["Chạy agent","runner · guard · claude_output · live","prepare, execute, finalize; chụp tệp trước/sau và hoàn tác; đọc kết quả và stream-json cho màn Live"],
+["Điều phối","dispatcher","Thứ tự hàng đợi, lý do chờ, chống chạy lại việc kẹt; vòng lặp nằm ở web/mod.rs"],
+["Phòng dự án","room · mcp · web/room","Nhật ký .jsonl, luật gửi tin, MCP server room_read/room_post, trang /room"],
+["Theo lịch","report · standup · backup","Báo cáo ngày/tuần không tốn token, họp đứng tự động, git bundle vào ../backups"],
+["Giao diện","web/mod · pages · data · fmt · office_view","Route axum, dữ liệu từng trang, đọc SQLite, Markdown, trang Văn phòng trực quan"],
+["Kiểm thử","bin/fake-claude · tests/","Claude giả theo kịch bản; test Runner, Dispatcher, CEO, web, phòng dự án, vận hành"]
+];
+const esc=s=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+document.getElementById('mods').innerHTML=mods.map(([a,b,c])=>`<tr><td>${esc(a)}</td><td><code>${esc(b)}</code></td><td>${esc(c)}</td></tr>`).join('');
+}
+</script>
+</body>
+</html>

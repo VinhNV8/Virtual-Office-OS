@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ id }}{% endblock %}
 {% block content %}
-<nav class="crumb" aria-label="Breadcrumb"><a href="/runs">Runs &amp; Token</a> / <span>{{ id }}</span></nav>
+<nav class="crumb" aria-label="Breadcrumb"><a href="/runs">Lượt chạy &amp; Token</a> / <span>{{ id }}</span></nav>
 <header class="page-h">
   <div>
     <div class="row gap10"><code class="id big">{{ id }}</code><span class="tag {{ exit_class }}" id="run-state">{{ exit_label }}</span></div>
@@ -10,7 +10,7 @@
   </div>
   {% if running %}
   <form method="post" action="/runs/{{ id }}/stop" class="actions">
-    <button class="btn danger" {% if stopping %}disabled{% endif %} data-confirm="Dừng {{ id }}? Tiến trình claude và mọi tiến trình con sẽ bị kill, task chuyển sang Bị chặn.">■ Dừng</button>
+    <button class="btn danger" {% if stopping %}disabled{% endif %} data-confirm="Dừng {{ id }}? Tiến trình claude và mọi tiến trình con sẽ bị kill, việc chuyển sang Bị chặn.">■ Dừng</button>
   </form>
   {% endif %}
 </header>
@@ -29,18 +29,20 @@
     <dl>
       <dt>Thời gian</dt><dd>{% if dur.is_empty() %}—{% else %}{{ dur }}{% endif %}</dd>
       <dt>Lượt</dt><dd>{{ turns }}</dd>
+      {% if !model.is_empty() %}<dt>Model</dt><dd><code>{{ model }}</code></dd>{% endif %}
       <dt>Token mới</dt><dd>{% if tokens.is_empty() %}—{% else %}{{ tokens }}{% endif %}</dd>
-      <dt>Đọc từ cache</dt><dd>{% if cache.is_empty() %}—{% else %}{{ cache }}{% endif %}</dd>
+      <dt>Đọc lại (cache)</dt><dd>{% if cache.is_empty() %}—{% else %}{{ cache }}{% endif %}</dd>
     </dl>
     {% if !violations.is_empty() %}
     <div class="prop-b"><span class="muted small">Vi phạm</span><ul class="small plain red">{% for v in violations %}<li>{{ v }}</li>{% endfor %}</ul></div>
-    <div class="prop-b"><span class="muted small">Đã hoàn tác {{ reverted.len() }} file · bản của agent lưu ở <code>{{ id }}.reverted/</code></span><ul class="small plain">{% for f in reverted %}<li><code>{{ f }}</code></li>{% endfor %}</ul></div>
+    <div class="prop-b"><span class="muted small">Đã hoàn tác {{ reverted.len() }} file · bản của nhân viên AI lưu ở <code>{{ id }}.reverted/</code></span><ul class="small plain">{% for f in reverted %}<li><code>{{ f }}</code></li>{% endfor %}</ul></div>
     {% endif %}
-    <div class="prop-b"><span class="muted small">File agent đã đổi</span>
+    <div class="prop-b"><span class="muted small">File nhân viên AI đã đổi</span>
       {% if changed.is_empty() %}<span class="small">{% if running %}Xem sau khi chạy xong{% else %}Không có{% endif %}</span>{% else %}<ul class="small plain">{% for f in changed %}<li><code>{{ f }}</code></li>{% endfor %}</ul>{% endif %}
     </div>
-    {% if !summary.is_empty() %}<div class="prop-b"><span class="muted small">Tóm tắt của agent</span><span class="small">{{ summary }}</span></div>{% endif %}
+    {% if !summary.is_empty() %}<div class="prop-b"><span class="muted small">Tóm tắt của nhân viên AI</span><span class="small">{{ summary }}</span></div>{% endif %}
     <div class="prop-b"><span class="muted small">File</span><a href="{{ log_href }}"><code class="small">{{ id }}.log</code></a>{% if !json_href.is_empty() %}<a href="{{ json_href }}"><code class="small">{{ id }}.json</code></a>{% endif %}</div>
   </aside>
 </div>
+{% if !room.is_empty() %}<div class="mt16">{{ room|safe }}</div>{% endif %}
 {% endblock %}

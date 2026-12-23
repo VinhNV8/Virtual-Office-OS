@@ -2,7 +2,7 @@
 {% block title %}Báo cáo{% endblock %}
 {% block content %}
 <header class="page-h">
-  <div><h1>Báo cáo</h1><span class="sub">Hệ thống tự viết báo cáo ngày lúc {{ daily_at }} và báo cáo tuần vào {{ weekly_on }} (khi đang mở <code>vo serve</code>). Số liệu lấy từ file, không dùng AI.</span></div>
+  <div><h1>Báo cáo</h1><span class="sub">Hệ thống tự viết báo cáo ngày lúc {{ daily_at }} và báo cáo tuần vào {{ weekly_on }} (khi văn phòng đang mở). Số liệu tính tự động, không tốn token.</span></div>
   <div class="row gap10">
     <form method="post" action="/reports/write"><input type="hidden" name="kind" value="daily"><button class="btn">Viết báo cáo hôm nay</button></form>
     <form method="post" action="/reports/write"><input type="hidden" name="kind" value="weekly"><button class="btn">Viết báo cáo tuần này</button></form>

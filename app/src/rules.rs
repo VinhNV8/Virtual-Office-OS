@@ -17,6 +17,9 @@ pub fn validate(o: &Office) -> Vec<Issue> {
     check_refs(o, &mut v);
     check_cycles(o, &mut v);
     check_states(o, &mut v);
+    check_room(o, &mut v);
+    check_proposals(o, &mut v);
+    check_rules_file(o, &mut v);
     v.sort();
     v.dedup();
     v
@@ -108,9 +111,24 @@ fn check_refs(o: &Office, v: &mut Vec<Issue>) {
             v.push(Issue::error(&r.path, r.lines.of("project"), format!("dự án `{}` không tồn tại", r.project)));
         }
     }
+    // G14: 1 yêu cầu chỉ thuộc 1 dự án; REQ ghi `project: P` thì P phải liệt kê REQ đó
+    let mut owner_of: HashMap<&str, &str> = HashMap::new();
     for p in &o.projects {
-        if !p.request.is_empty() && !reqs.contains(p.request.as_str()) {
-            v.push(Issue::error(&p.path, p.lines.of("request"), format!("yêu cầu `{}` không tồn tại", p.request)));
+        for r in &p.requests {
+            if !reqs.contains(r.as_str()) {
+                v.push(Issue::error(&p.path, p.requests_line(), format!("yêu cầu `{r}` không tồn tại")));
+            } else if let Some(first) = owner_of.get(r.as_str()).filter(|x| **x != p.id) {
+                v.push(Issue::error(&p.path, p.requests_line(), format!("yêu cầu `{r}` đã thuộc dự án {first}: 1 yêu cầu chỉ thuộc 1 dự án")));
+            } else {
+                owner_of.insert(r, &p.id);
+            }
+        }
+    }
+    for r in &o.requests {
+        if let Some(p) = projects.get(r.project.as_str())
+            && !p.requests.contains(&r.id)
+        {
+            v.push(Issue::error(&r.path, r.lines.of("project"), format!("`project: {}` nhưng `requests` của {} chưa có {}: thêm {} vào `requests` của dự án", p.id, p.id, r.id, r.id)));
         }
     }
     for t in &o.tasks {
@@ -130,6 +148,16 @@ fn check_refs(o: &Office, v: &mut Vec<Issue>) {
                 ));
             }
         }
+        // G14: đợt của task
+        if !t.request.is_empty() {
+            if !reqs.contains(t.request.as_str()) {
+                v.push(Issue::error(&t.path, t.lines.of("request"), format!("yêu cầu `{}` không tồn tại", t.request)));
+            } else if let Some(p) = projects.get(t.project.as_str())
+                && !p.requests.contains(&t.request)
+            {
+                v.push(Issue::error(&t.path, t.lines.of("request"), format!("`request: {}` không có trong `requests` của dự án {}", t.request, p.id)));
+            }
+        }
         if !t.owner.is_empty() && !agents.contains(&t.owner) {
             v.push(Issue::error(
                 &t.path,
@@ -142,6 +170,18 @@ fn check_refs(o: &Office, v: &mut Vec<Issue>) {
                 &t.path,
                 t.lines.of("dept"),
                 format!("`dept: {}` không phải phòng ban. Chọn: {}", t.dept, depts.join(", ")),
+            ));
+        }
+        // B6: repo code thật phải khai báo trong vo.toml (`[repos.<tên>]`)
+        if let Some(c) = &o.config
+            && !t.repo.is_empty()
+            && !c.repos.contains_key(&t.repo)
+        {
+            let names: Vec<&str> = c.repos.keys().map(String::as_str).collect();
+            v.push(Issue::error(
+                &t.path,
+                t.lines.of("repo"),
+                format!("`repo: {}` không có trong vo.toml. {}", t.repo, if names.is_empty() { "Chưa khai báo repo nào (`[repos.<tên>]`)".to_string() } else { format!("Chọn: {}", names.join(", ")) }),
             ));
         }
         for d in &t.depends_on {
@@ -231,6 +271,9 @@ fn check_states(o: &Office, v: &mut Vec<Issue>) {
         }
     }
     for p in &o.projects {
+        if p.ongoing && matches!(p.status, ProjectStatus::Done | ProjectStatus::Proposed) {
+            v.push(Issue::warning(&p.path, p.lines.of("status"), format!("dự án thường trực (`ongoing: true`) nên luôn `active`, đang là `{}`", p.status.as_str())));
+        }
         if p.status == ProjectStatus::Done {
             let open: Vec<&str> = o
                 .tasks
@@ -241,6 +284,111 @@ fn check_states(o: &Office, v: &mut Vec<Issue>) {
             if !open.is_empty() {
                 v.push(Issue::warning(&p.path, p.lines.of("status"), format!("dự án `done` nhưng còn task chưa xong: {}", open.join(", "))));
             }
+        }
+    }
+}
+
+/// Nhật ký phòng dự án (G9.2): mã tin trùng, chủ đề không có tin mở đầu, dự án / task / người nhận / loại tin không hợp lệ.
+/// Tin hỏng JSON đã được báo lúc đọc ([`crate::room::load`]).
+fn check_room(o: &Office, v: &mut Vec<Issue>) {
+    use crate::room::{KINDS, TARGETS};
+    let mut seen: HashMap<&str, (&str, usize)> = HashMap::new();
+    // Tin có `title` mở chủ đề (không dựa vào thứ tự: tin cùng giây ở file khác có thể đứng trước)
+    let opened: HashMap<&str, &str> = o.messages.iter().filter(|m| !m.title.is_empty()).map(|m| (m.thread.as_str(), m.project.as_str())).collect();
+    for m in &o.messages {
+        let err = |v: &mut Vec<Issue>, msg: String| v.push(Issue::error(&m.path, m.line, format!("tin {}: {msg}", m.id)));
+        if let Some((p, l)) = seen.insert(&m.id, (&m.path, m.line)) {
+            err(v, format!("mã tin trùng với {p}:{l}"));
+        }
+        if !KINDS.contains(&m.kind.as_str()) {
+            err(v, format!("`kind: {}` không hợp lệ. Chọn: {}", m.kind, KINDS.join(", ")));
+        }
+        match opened.get(m.thread.as_str()) {
+            None => err(v, format!("chủ đề {} chưa có tin mở đầu (tin mở chủ đề phải có `title`)", m.thread)),
+            Some(p) if *p != m.project => err(v, format!("chủ đề {} thuộc dự án {p}, tin này lại ghi dự án {}", m.thread, m.project)),
+            Some(_) => {}
+        }
+        if !o.projects.iter().any(|p| p.id == m.project) {
+            err(v, format!("không có dự án {}", m.project));
+        }
+        for t in [&m.task, &m.as_task].into_iter().filter(|t| !t.is_empty()) {
+            if !o.tasks.iter().any(|x| &x.id == t) {
+                err(v, format!("không có task {t}"));
+            }
+        }
+        // Task phát sinh bị hoàn tác (lượt PM vi phạm) thì tin vẫn còn: chỉ cảnh báo
+        for t in m.new_tasks.iter().filter(|t| !o.tasks.iter().any(|x| &x.id == *t)) {
+            v.push(Issue::warning(&m.path, m.line, format!("tin {}: task phát sinh {t} không còn (đã bị hoàn tác?)", m.id)));
+        }
+        for t in &m.to {
+            if !(TARGETS.contains(&t.as_str()) || is_id(t, "T-", 4)) {
+                err(v, format!("người nhận `{t}` không hợp lệ (pm, ceo, all hoặc T-xxxx)"));
+            }
+        }
+    }
+    // G9.3: `waiting` chỉ có nghĩa khi task còn câu hỏi chưa ai trả lời
+    let all = crate::room::threads(o);
+    for t in o.tasks.iter().filter(|t| t.status == TaskStatus::Waiting) {
+        if crate::room::blocking(&all, &t.id).is_empty() {
+            v.push(Issue::warning(&t.path, 1, "task `waiting` nhưng không còn câu hỏi nào đang chờ trả lời trong phòng dự án. CEO bấm Bỏ qua hoặc chuyển `todo`".to_string()));
+        }
+    }
+}
+
+/// Hộp đề xuất (B2.5): mã khớp tên file, không trùng; `source` là task có thật; `approved` phải có REQ có thật;
+/// vai trò, phòng ban hợp lệ.
+fn check_proposals(o: &Office, v: &mut Vec<Issue>) {
+    for p in &o.proposals {
+        if !p.id.is_empty() && p.id != file_stem(&p.path) {
+            v.push(Issue::error(&p.path, p.lines.of("id"), format!("`id: {}` không khớp tên file", p.id)));
+        }
+        if !p.id.is_empty() && !is_id(&p.id, "DX-", 4) {
+            v.push(Issue::error(&p.path, p.lines.of("id"), format!("`{}` sai dạng, cần `DX-0001`", p.id)));
+        }
+        if !p.source.is_empty() && !o.tasks.iter().any(|t| t.id == p.source) {
+            v.push(Issue::error(&p.path, p.lines.of("source"), format!("`source: {}`: task không tồn tại", p.source)));
+        }
+        if p.status == ProposalStatus::Approved && p.request.is_empty() && matches!(p.kind, ProposalKind::NoiBo | ProposalKind::CanDuyet) {
+            v.push(Issue::error(&p.path, p.lines.of("request"), "đề xuất `approved` phải ghi `request` (REQ tạo ra khi duyệt)"));
+        }
+        if crate::proposal::edits_file(p.kind) {
+            use crate::proposal::{MEASURED, MEASURING, UNDONE, WORSE};
+            if !["", MEASURING, MEASURED, WORSE, UNDONE].contains(&p.measure.as_str()) {
+                v.push(Issue::warning(&p.path, p.lines.of("measure"), format!("`measure: {}` lạ. Chọn: {MEASURING}, {MEASURED}, {WORSE}, {UNDONE}", p.measure)));
+            }
+            if p.file.is_empty() || p.find.trim().is_empty() || p.replace.trim().is_empty() {
+                v.push(Issue::error(&p.path, p.lines.of("file"), format!("đề xuất `{}` cần `file`, mục `## Tìm` và `## Thay bằng`", p.kind)));
+            }
+        }
+        if !p.request.is_empty() && !o.requests.iter().any(|r| r.id == p.request) {
+            v.push(Issue::error(&p.path, p.lines.of("request"), format!("yêu cầu `{}` không tồn tại", p.request)));
+        }
+        if let Some(c) = &o.config {
+            if !p.from.is_empty() && p.from != "system" && !c.agents.contains_key(&p.from) {
+                v.push(Issue::warning(&p.path, p.lines.of("from"), format!("`from: {}` không phải vai trò", p.from)));
+            }
+            if !p.dept.is_empty() && !c.depts.contains_key(&p.dept) {
+                v.push(Issue::warning(&p.path, p.lines.of("dept"), format!("`dept: {}` không phải phòng ban", p.dept)));
+            }
+        }
+    }
+    dup(o.proposals.iter().map(|p| (&p.id, &p.path, p.lines.of("id"))), v);
+}
+
+/// G15 bước B: `agents/kiem-tra.toml` (luật máy). Luật lỗi là lỗi (server bỏ qua luật đó). Vai trò / phòng lạ là cảnh báo.
+fn check_rules_file(o: &Office, v: &mut Vec<Issue>) {
+    let f = crate::checks::FILE;
+    let loaded = crate::checks::load(&o.root);
+    for p in &loaded.problems {
+        v.push(Issue::error(f, 1, p.clone()));
+    }
+    let Some(c) = &o.config else { return };
+    for r in &loaded.rules {
+        for a in r.vai_tro.iter().filter(|a| !c.agents.contains_key(*a)) {
+            v.push(Issue::warning(f, 1, format!("{}: `vai_tro` có `{a}`, không phải vai trò trong vo.toml", r.ma)));
+        }
+        for d in r.phong.iter().filter(|d| !c.depts.contains_key(*d)) {
+            v.push(Issue::warning(f, 1, format!("{}: `phong` có `{d}`, không phải phòng ban trong vo.toml", r.ma)));
         }
     }
 }

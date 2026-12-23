@@ -2,7 +2,7 @@
 {% block title %}Cần duyệt{% endblock %}
 {% block content %}
 <header class="page-h">
-  <div><h1>Cần bạn quyết định</h1><span class="sub">Mỗi quyết định được ghi vào file của REQ/task, thêm 1 mục DEC trong <code>memory/decisions.md</code> và 1 commit git.</span></div>
+  <div><h1>Cần bạn quyết định</h1><span class="sub">Mỗi quyết định được ghi vào hồ sơ của yêu cầu hoặc việc và vào sổ quyết định, có lịch sử để xem lại.</span></div>
 </header>
 
 {% if plans.is_empty() && blocked.is_empty() %}
@@ -19,19 +19,20 @@
   {% if p.project_id.is_empty() %}
   <p class="muted">PM chưa ghi dự án cho yêu cầu này. Bạn chỉ có thể yêu cầu sửa hoặc từ chối.</p>
   {% else %}
+  {% if p.extends %}<p class="small"><span class="tag st-review">Thêm đợt</span> PM thêm việc vào dự án đang có. Duyệt hay từ chối chỉ tác động các việc dưới đây, không đụng việc cũ của dự án.</p>{% endif %}
   <dl class="kv">
-    <dt>Dự án đề xuất</dt><dd><a href="{{ p.project_href }}"><code>{{ p.project_id }}</code> {{ p.project_title }}</a></dd>
+    <dt>{% if p.extends %}Vào dự án{% else %}Dự án đề xuất{% endif %}</dt><dd><a href="{{ p.project_href }}"><code>{{ p.project_id }}</code> {{ p.project_title }}</a></dd>
     <dt>Mục tiêu</dt><dd>{{ p.goal }}</dd>
-    <dt>Ngân sách</dt><dd>{{ p.budget }} token</dd>
+    <dt>Ngân sách</dt><dd>{% if p.extends %}{{ p.wave_budget }} token cho đợt này · cả dự án {{ p.budget }}{% else %}{{ p.budget }} token{% endif %}</dd>
     <dt>Hạn</dt><dd>{{ p.deadline }}</dd>
   </dl>
   <div class="tbl-wrap"><table class="tbl">
-    <thead><tr><th>Task</th><th>Việc</th><th>Người làm</th><th>Phụ thuộc</th><th>Ngân sách</th></tr></thead>
+    <thead><tr><th>Mã</th><th>Việc</th><th>Người làm</th><th>Phụ thuộc</th><th>Ngân sách</th></tr></thead>
     <tbody>
     {% for t in p.tasks %}
       <tr><td><a href="/tasks/{{ t.id }}"><code>{{ t.id }}</code></a></td><td>{{ t.title }}</td><td><span class="av sm" style="background: {{ t.owner_color }}"></span>{{ t.owner }}</td><td><code>{{ t.deps }}</code></td><td>{{ t.budget }}</td></tr>
     {% else %}
-      <tr><td colspan="5" class="empty">Dự án chưa có task</td></tr>
+      <tr><td colspan="5" class="empty">Dự án chưa có việc</td></tr>
     {% endfor %}
     </tbody>
   </table></div>
@@ -52,7 +53,7 @@
 {% for b in blocked %}
 <section class="card pad act-card" id="{{ b.id }}" aria-labelledby="h-{{ b.id }}">
   <div class="row between">
-    <span class="tag st-blocked">Task bị chặn</span>
+    <span class="tag st-blocked">Việc bị chặn</span>
     <span class="small muted">Dự án <a href="/projects?id={{ b.project_id }}">{{ b.project_id }}</a> · bị trả lại {{ b.attempts }}/{{ b.max_attempts }} lần</span>
   </div>
   <h2 id="h-{{ b.id }}"><a href="/tasks/{{ b.id }}"><code class="id">{{ b.id }}</code></a>{{ b.title }}</h2>

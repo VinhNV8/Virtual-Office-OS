@@ -1,20 +1,36 @@
 //! Virtual Office OS: lõi đọc, kiểm tra và index dữ liệu công ty trong `office/`.
 
+pub mod antigravity_output;
 pub mod backup;
+pub mod brain;
+pub mod chat;
+pub mod checks;
 pub mod claude_output;
+pub mod codex_output;
 pub mod config;
 pub mod dispatcher;
+pub mod doctor;
 pub mod edit;
 pub mod frontmatter;
 pub mod git;
 pub mod guard;
 pub mod index;
 pub mod live;
+pub mod lessons;
+pub mod lock;
+pub mod mcp;
+pub mod metrics;
 pub mod model;
+pub mod office_view;
 pub mod ops;
+pub mod proposal;
 pub mod report;
+pub mod repo;
+pub mod room;
 pub mod rules;
 pub mod runner;
+pub mod settings;
+pub mod standup;
 pub mod store;
 pub mod watch;
 pub mod wrapup;

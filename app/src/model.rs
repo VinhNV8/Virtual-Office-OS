@@ -58,11 +58,13 @@ macro_rules! str_enum {
     };
 }
 
-str_enum!(TaskStatus default Todo { Todo = "todo", Doing = "doing", Review = "review", Done = "done", Blocked = "blocked", Cancelled = "cancelled" });
+str_enum!(TaskStatus default Todo { Todo = "todo", Doing = "doing", Waiting = "waiting", Review = "review", Done = "done", Blocked = "blocked", Cancelled = "cancelled" });
 str_enum!(ProjectStatus default Proposed { Proposed = "proposed", Active = "active", Done = "done", Cancelled = "cancelled" });
 str_enum!(RequestStatus default New { New = "new", Planning = "planning", AwaitingApproval = "awaiting_approval", Approved = "approved", Rejected = "rejected", Done = "done" });
 str_enum!(Priority default Medium { Urgent = "urgent", High = "high", Medium = "medium", Low = "low" });
-str_enum!(RunExit default Error { Ok = "ok", Error = "error", Timeout = "timeout", Killed = "killed", RateLimited = "rate_limited", MaxTurns = "max_turns" });
+str_enum!(ProposalStatus default New { New = "new", Approved = "approved", Rejected = "rejected" });
+str_enum!(ProposalKind default CanDuyet { NoiBo = "noi_bo", CanDuyet = "can_duyet", SuaPrompt = "sua_prompt", LuatMay = "luat_may", DoiModel = "doi_model" });
+str_enum!(RunExit default Error { Ok = "ok", Error = "error", Timeout = "timeout", Killed = "killed", RateLimited = "rate_limited", MaxTurns = "max_turns", Transient = "transient" });
 
 /// Vai trò được phép xuất hiện trong `[...]` của dòng Log, ngoài các vai trò/phòng ban có file trong `agents/roles/`, `agents/depts/` (G7.5: thêm
 /// phòng ban chỉ cần thêm file, không sửa code).
@@ -93,7 +95,10 @@ pub struct Project {
     pub goal: String,
     pub deadline: String,
     pub budget_tokens: u64,
-    pub request: String,
+    /// G14: các yêu cầu (đợt) của dự án, theo thứ tự thêm vào. Đọc từ `requests: [..]`, hoặc `request:` cũ (1 yêu cầu).
+    pub requests: Vec<String>,
+    /// G14: dự án thường trực (vd Vận hành văn phòng): luôn `active`, Reviewer không đóng.
+    pub ongoing: bool,
     pub log: Vec<LogEntry>,
     /// `projects/P-001-slug`
     pub dir: String,
@@ -110,6 +115,14 @@ pub struct Task {
     pub owner: String,
     /// Phòng ban được phục vụ (bối cảnh). Rỗng = không nạp bối cảnh phòng ban.
     pub dept: String,
+    /// B6: repo code thật (`[repos.<repo>]` trong vo.toml). Rỗng = task chỉ làm trong office/.
+    pub repo: String,
+    /// B6: link PR draft Rust ghi sau khi CEO bấm Tạo PR draft. Rỗng = chưa tạo.
+    pub pr: String,
+    /// B6: Rust ghi khi CEO duyệt code không qua PR: mã commit merge vào `base`, hoặc `branch` (giữ nhánh, CEO tự merge).
+    pub merged: String,
+    /// G14: yêu cầu (đợt) sinh ra task này. Rỗng = task cũ hoặc do hệ thống tạo: không chặn theo đợt.
+    pub request: String,
     pub status: TaskStatus,
     pub priority: Priority,
     pub depends_on: Vec<String>,
@@ -125,8 +138,49 @@ pub struct Task {
     pub sections: Vec<String>,
     /// Nội dung mục `## Bàn giao` (G9.1), rỗng nếu chưa có.
     pub handoff: String,
+    /// Nội dung mục `## Đề xuất` (B2.5), rỗng nếu chưa có.
+    pub ideas: String,
     /// Tóm tắt lần chấm gần nhất trong `## Review`, vd `Lần 2 · 2026-12-03 10:41: Đạt 4, Không đạt 0`. Rỗng nếu chưa chấm.
     pub review_last: String,
+    pub log: Vec<LogEntry>,
+    pub path: String,
+    pub lines: Lines,
+}
+
+/// Đề xuất của nhân viên (B2.5): `proposals/DX-0001.md`. Rust tạo từ mục `## Đề xuất` của task đã xong.
+#[derive(Debug, Clone, Default)]
+pub struct Proposal {
+    pub id: String,
+    pub title: String,
+    pub status: ProposalStatus,
+    pub kind: ProposalKind,
+    /// Vai trò người đề xuất.
+    pub from: String,
+    pub dept: String,
+    /// Task chứa đề xuất.
+    pub source: String,
+    pub tokens: u64,
+    /// Rust tự duyệt (bậc 2).
+    pub auto: bool,
+    pub created: String,
+    /// REQ tạo ra khi duyệt.
+    pub request: String,
+    pub reason: String,
+    pub outcome: String,
+    pub kpi: String,
+    /// G15 bước C (`sua_prompt`, `doi_model`): file được sửa (`agents/roles/coder.md`, `vo.toml`)
+    pub file: String,
+    /// `doi_model`: vai trò đổi model
+    pub role: String,
+    /// Đo sau khi áp: rỗng | `dang_do` | `xong` | `kem_hon` | `hoan_tac`
+    pub measure: String,
+    /// Đạt ngay lần đầu lúc duyệt (28 ngày), `x/y`
+    pub baseline: String,
+    /// Lúc áp bản sửa (`YYYY-MM-DD HH:MM`): đo các việc xong sau mốc này
+    pub applied: String,
+    /// Mục `## Tìm` / `## Thay bằng` (nội dung khối mã, nguyên văn)
+    pub find: String,
+    pub replace: String,
     pub log: Vec<LogEntry>,
     pub path: String,
     pub lines: Lines,
@@ -163,8 +217,40 @@ pub struct Run {
     pub exit: String,
     #[serde(default)]
     pub summary: String,
+    /// G9.3: lượt `/reply` trả lời chủ đề này (`task` là task của người hỏi, token trừ vào task đó)
+    #[serde(default)]
+    pub thread: String,
+    /// G9.3: người được hỏi mà lượt `/reply` trả lời thay (`pm` hoặc `T-xxxx`)
+    #[serde(default)]
+    pub reply_for: String,
+    /// G12: bộ não của lần chạy (`claude`). Rỗng = bản ghi trước G12 (Claude)
+    #[serde(default)]
+    pub brain: String,
+    /// B6: lệnh test Rust chạy sau lần `/work` của task có `repo`. Không có = không chạy test
+    #[serde(default)]
+    pub test: Option<TestRecord>,
+    /// File guard hoàn tác vì ghi ngoài phạm vi (tương đối từ office/). G15: đếm vào "Lần chạy lỗi"
+    #[serde(default)]
+    pub reverted: Vec<String>,
+    /// Công cụ bị từ chối trong lần chạy (vd `Bash`). G15: đếm vào "Lần chạy lỗi"
+    #[serde(default)]
+    pub denied_tools: Vec<String>,
     #[serde(skip)]
     pub path: String,
+}
+
+/// B6: kết quả lệnh test của 1 lần chạy (trường `test` của RUN json).
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct TestRecord {
+    pub cmd: String,
+    pub passed: bool,
+    #[serde(default)]
+    pub code: Option<i32>,
+    #[serde(default)]
+    pub duration_ms: u64,
+    /// File kết quả đầy đủ, tương đối từ office/ (log thô, không commit)
+    #[serde(default)]
+    pub log: String,
 }
 
 /// Dòng Log: `- 2026-12-03 10:30 [engineering] Nội dung`.
@@ -183,6 +269,18 @@ pub struct Lines(pub Vec<(String, usize)>);
 impl Lines {
     pub fn of(&self, key: &str) -> usize {
         self.0.iter().find(|(k, _)| k == key).map(|(_, l)| *l).unwrap_or(1)
+    }
+}
+
+impl Project {
+    /// Dòng ghi yêu cầu (`requests`, hoặc `request` cũ).
+    pub fn requests_line(&self) -> usize {
+        if self.lines.0.iter().any(|(k, _)| k == "requests") { self.lines.of("requests") } else { self.lines.of("request") }
+    }
+
+    /// Yêu cầu đầu tiên (đợt mở dự án). Rỗng nếu dự án không do REQ nào tạo (vd giao ban).
+    pub fn first_request(&self) -> &str {
+        self.requests.first().map(String::as_str).unwrap_or("")
     }
 }
 
@@ -266,6 +364,16 @@ impl Fields<'_> {
                 false
             }
         }
+    }
+
+    /// Có trường `key` trong frontmatter không.
+    pub fn has(&self, key: &str) -> bool {
+        self.doc.fields.contains_key(key)
+    }
+
+    /// Bool tuỳ chọn: thiếu = `false`.
+    pub fn opt_bool(&mut self, key: &str) -> bool {
+        if self.has(key) { self.req_bool(key) } else { false }
     }
 
     pub fn str_list(&mut self, key: &str) -> Vec<String> {
@@ -353,11 +461,12 @@ pub fn criteria(doc: &Doc) -> (usize, usize) {
 }
 
 /// Đường dẫn trong mục `## Output`: mỗi dòng `- <đường dẫn>` (bỏ dấu `` ` ``, lấy phần trước khoảng trắng đầu tiên).
+/// G15 bước B: phần khai báo cho luật máy sau `: ` (`- outputs/a.md: 300–600 từ; ## A`) không thuộc đường dẫn.
 pub fn outputs(doc: &Doc) -> Vec<String> {
     section_lines(doc, "Output")
         .into_iter()
         .filter_map(|(_, l)| l.trim_start().strip_prefix("- "))
-        .filter_map(|l| l.trim().trim_start_matches('`').split(['`', ' ', '\t']).next().map(str::to_string))
+        .filter_map(|l| l.trim().trim_start_matches('`').split(['`', ' ', '\t']).next().map(|p| p.trim_end_matches(':').to_string()))
         .filter(|p| !p.is_empty())
         .collect()
 }
@@ -379,12 +488,34 @@ pub fn review_last(doc: &Doc) -> String {
     format!("{head}: Đạt {}, Không đạt {}", count("[Đạt]"), count("[Không đạt]"))
 }
 
-/// Các dòng (kèm số dòng) thuộc mục `## name`.
+/// Đầu khối mã (```` ``` ```` hoặc `~~~`, từ 3 ký tự): (ký tự, độ dài).
+pub fn fence_of(line: &str) -> Option<(char, usize)> {
+    let t = line.trim_start();
+    let c = t.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let n = t.chars().take_while(|x| *x == c).count();
+    (n >= 3).then_some((c, n))
+}
+
+/// Dòng đóng khối mã đang mở `open`: chỉ gồm ký tự đó, ít nhất cùng độ dài.
+pub fn closes_fence(line: &str, open: (char, usize)) -> bool {
+    let t = line.trim();
+    t.chars().count() >= open.1 && t.chars().all(|x| x == open.0)
+}
+
+/// Các dòng (kèm số dòng) thuộc mục `## name`. G15 bước C: dòng `## …` nằm trong khối mã không phải tiêu đề mục (đoạn "Tìm" của đề xuất
+/// sửa prompt thường chép cả tiêu đề của hồ sơ vai trò).
 fn section_lines<'a>(doc: &'a Doc, name: &str) -> Vec<(usize, &'a str)> {
     let mut inside = false;
+    let mut fence: Option<(char, usize)> = None;
     let mut out = vec![];
     for (i, l) in doc.body.lines().enumerate() {
-        if let Some(h) = l.strip_prefix("## ") {
+        match fence {
+            Some(f) if closes_fence(l, f) => fence = None,
+            Some(_) => {}
+            None => fence = fence_of(l),
+        }
+        let in_code = fence.is_some() || fence_of(l).is_some();
+        if let Some(h) = l.strip_prefix("## ").filter(|_| !in_code) {
             inside = h.trim() == name;
             continue;
         }
