@@ -20,6 +20,8 @@ pub struct Nav {
     pub office: String,
     pub decisions: usize,
     pub inbox_new: usize,
+    /// G17 Đợt 2: hội thoại đang mở mà tin cuối là của PM (chờ CEO trả lời)
+    pub chat_waiting: usize,
     pub tasks: usize,
     pub projects: usize,
     pub agents: usize,
@@ -157,6 +159,7 @@ impl Ctx {
             office: self.s.config().map(|c| c.office.name).unwrap_or_else(|| "Virtual Office".into()),
             decisions: self.decision_count(),
             inbox_new: self.requests.iter().filter(|r| matches!(r.status.as_str(), "new" | "planning" | "awaiting_approval")).count(),
+            chat_waiting: crate::chat::list(&self.s.0.root).iter().filter(|c| c.awaiting_ceo()).count(),
             tasks: self.tasks.iter().filter(|t| t.status != "cancelled").count(),
             projects: self.projects.iter().filter(|p| p.status != "cancelled").count(),
             agents: self.agents.len(),
@@ -1561,6 +1564,8 @@ pub struct ReqItem {
     pub project: String,
     pub href: String,
     pub can_plan: bool,
+    /// G17 Đợt 2: hội thoại đã tạo ra yêu cầu này (rỗng nếu giao bằng form)
+    pub chat: String,
 }
 
 #[derive(Template)]
@@ -1574,6 +1579,13 @@ struct InboxPage {
 
 pub fn inbox(s: &AppState) -> R {
     let c = Ctx::load(s)?;
+    let chats: HashMap<String, String> = crate::chat::list(&s.0.root)
+        .into_iter()
+        .filter_map(|ch| match ch.state() {
+            crate::chat::State::Assigned(r) => Some((r, ch.id)),
+            _ => None,
+        })
+        .collect();
     let reqs = c
         .requests
         .iter()
@@ -1591,6 +1603,7 @@ pub fn inbox(s: &AppState) -> R {
                 project: r.project_id.clone(),
                 href: file_href(&r.path),
                 can_plan: matches!(r.status.as_str(), "new" | "planning"),
+                chat: chats.get(&r.id).cloned().unwrap_or_default(),
             }
         })
         .collect();
@@ -1673,6 +1686,44 @@ struct DecisionsPage {
     issues: Vec<IssueItem>,
 }
 
+/// Thẻ duyệt kế hoạch của REQ `r` (trang Cần duyệt và hội thoại G17).
+fn plan_card(c: &Ctx, r: &data::RequestRow) -> PlanCard {
+    let p = c.projects.iter().find(|p| p.id == r.project_id).or_else(|| c.projects.iter().find(|p| p.requests.contains(&r.id)));
+    let (pl, pc) = fmt::priority(&r.priority);
+    // G14: chỉ các việc của đợt này; dự án đã có đợt khác thì là "thêm đợt"
+    let wave: Vec<&TaskRow> = p.map(|p| c.tasks.iter().filter(|t| t.project_id == p.id && wave_of(p, t) == r.id).collect()).unwrap_or_default();
+    let extends = p.is_some_and(|p| p.ongoing || p.requests.iter().any(|x| x != &r.id));
+    PlanCard {
+        extends,
+        wave_budget: fmt::tok(wave.iter().map(|t| t.budget_tokens).sum()),
+        req_id: r.id.clone(),
+        req_title: r.title.clone(),
+        req_href: file_href(&r.path),
+        pr_label: pl,
+        pr_class: pc,
+        project_id: p.map(|p| p.id.clone()).unwrap_or_default(),
+        project_title: p.map(|p| p.title.clone()).unwrap_or_default(),
+        project_href: p.map(|p| format!("/projects?id={}", p.id)).unwrap_or_default(),
+        goal: p.map(|p| p.goal.clone()).unwrap_or_default(),
+        budget: p.map(|p| fmt::tok(p.budget_tokens)).unwrap_or_default(),
+        deadline: p.map(|p| if p.deadline.is_empty() { "Không đặt".into() } else { fmt::date_vn(&p.deadline) }).unwrap_or_default(),
+        tasks: wave
+            .iter()
+            .map(|t| {
+                let (owner, _, color) = fmt::agent(&t.owner);
+                PlanTask {
+                    id: t.id.clone(),
+                    title: t.title.clone(),
+                    owner,
+                    owner_color: color,
+                    deps: if t.depends_on.is_empty() { "—".into() } else { t.depends_on.join(", ") },
+                    budget: fmt::tok(t.budget_tokens),
+                }
+            })
+            .collect(),
+    }
+}
+
 pub fn decisions(s: &AppState) -> R {
     let c = Ctx::load(s)?;
     let issues = s
@@ -1684,42 +1735,7 @@ pub fn decisions(s: &AppState) -> R {
         .requests
         .iter()
         .filter(|r| r.status == "awaiting_approval")
-        .map(|r| {
-            let p = c.projects.iter().find(|p| p.id == r.project_id).or_else(|| c.projects.iter().find(|p| p.requests.contains(&r.id)));
-            let (pl, pc) = fmt::priority(&r.priority);
-            // G14: chỉ các việc của đợt này; dự án đã có đợt khác thì là "thêm đợt"
-            let wave: Vec<&TaskRow> = p.map(|p| c.tasks.iter().filter(|t| t.project_id == p.id && wave_of(p, t) == r.id).collect()).unwrap_or_default();
-            let extends = p.is_some_and(|p| p.ongoing || p.requests.iter().any(|x| x != &r.id));
-            PlanCard {
-                extends,
-                wave_budget: fmt::tok(wave.iter().map(|t| t.budget_tokens).sum()),
-                req_id: r.id.clone(),
-                req_title: r.title.clone(),
-                req_href: file_href(&r.path),
-                pr_label: pl,
-                pr_class: pc,
-                project_id: p.map(|p| p.id.clone()).unwrap_or_default(),
-                project_title: p.map(|p| p.title.clone()).unwrap_or_default(),
-                project_href: p.map(|p| format!("/projects?id={}", p.id)).unwrap_or_default(),
-                goal: p.map(|p| p.goal.clone()).unwrap_or_default(),
-                budget: p.map(|p| fmt::tok(p.budget_tokens)).unwrap_or_default(),
-                deadline: p.map(|p| if p.deadline.is_empty() { "Không đặt".into() } else { fmt::date_vn(&p.deadline) }).unwrap_or_default(),
-                tasks: wave
-                    .iter()
-                    .map(|t| {
-                        let (owner, _, color) = fmt::agent(&t.owner);
-                        PlanTask {
-                            id: t.id.clone(),
-                            title: t.title.clone(),
-                            owner,
-                            owner_color: color,
-                            deps: if t.depends_on.is_empty() { "—".into() } else { t.depends_on.join(", ") },
-                            budget: fmt::tok(t.budget_tokens),
-                        }
-                    })
-                    .collect(),
-            }
-        })
+        .map(|r| plan_card(&c, r))
         .collect();
     let max_attempts = s.config().map(|c| c.dispatcher.max_attempts).unwrap_or(2);
     let blocked = c
@@ -1729,6 +1745,131 @@ pub fn decisions(s: &AppState) -> R {
         .map(|t| blocked_card(t, max_attempts, "/decisions".into()))
         .collect();
     Ok(DecisionsPage { plans, blocked, issues, nav: c.nav("decisions") }.render())
+}
+
+// ---------- G17 Đợt 2: theo dõi yêu cầu trong hội thoại ----------
+
+/// 1 mốc hiện xen giữa các tin ([`crate::chat::milestones`]).
+pub struct MilestoneItem {
+    /// `YYYY-MM-DD HH:MM`
+    pub ts: String,
+    pub kind: &'static str,
+    pub text: String,
+    pub href: String,
+    /// Mốc "bị chặn" và task vẫn còn bị chặn: link tới nút Gỡ chặn trên thẻ tiến độ
+    pub unblock: String,
+}
+
+pub struct FollowTask {
+    pub id: String,
+    pub title: String,
+    pub owner: String,
+    pub owner_color: &'static str,
+    pub status_label: &'static str,
+    pub status_class: &'static str,
+    /// Dòng Log cuối (cắt 80 ký tự) và giờ của nó
+    pub last: String,
+    pub last_ts: String,
+}
+
+pub struct FollowThread {
+    pub id: String,
+    pub title: String,
+    pub task: String,
+}
+
+/// Thẻ tiến độ cuối hội thoại đã giao (spec G17 mục 5.3) + mốc + thẻ duyệt kế hoạch (mục 5.4).
+pub struct ChatFollow {
+    pub req_id: String,
+    pub req_title: String,
+    pub req_href: String,
+    pub status_label: &'static str,
+    pub status_class: &'static str,
+    pub project_id: String,
+    pub project_title: String,
+    pub done_n: usize,
+    pub total: usize,
+    pub pct: i64,
+    pub tasks: Vec<FollowTask>,
+    pub blocked: Vec<BlockedCard>,
+    pub threads: Vec<FollowThread>,
+    pub plan: Option<PlanCard>,
+    pub done: bool,
+    pub milestones: Vec<MilestoneItem>,
+}
+
+/// Thanh bên của trang hội thoại, kèm phần theo dõi nếu hội thoại đã giao thành `req` lúc `since` (giờ tin `giao`).
+/// REQ chưa có trong index (vừa tạo, chưa dựng lại) thì chưa có phần theo dõi.
+pub(super) fn chat_follow(s: &AppState, assigned: Option<(&str, &str)>, back: &str) -> Result<(Nav, Option<ChatFollow>)> {
+    let c = Ctx::load(s)?;
+    let nav = c.nav("inbox");
+    let Some((req, since)) = assigned else { return Ok((nav, None)) };
+    let Some(r) = c.requests.iter().find(|r| r.id == req) else { return Ok((nav, None)) };
+    let p = c.projects.iter().find(|p| p.id == r.project_id).or_else(|| c.projects.iter().find(|p| p.requests.contains(&r.id)));
+    let wave: Vec<&TaskRow> = p.map(|p| c.tasks.iter().filter(|t| t.project_id == p.id && wave_of(p, t) == r.id).collect()).unwrap_or_default();
+    let ids: Vec<&str> = wave.iter().map(|t| t.id.as_str()).collect();
+    let mut refs: Vec<&str> = vec![r.id.as_str()];
+    if let Some(p) = p {
+        refs.push(&p.id);
+    }
+    refs.extend(&ids);
+    let mut ev = data::events(&c.c, &refs, 5000)?;
+    ev.reverse(); // cũ trước
+    let since = crate::chat::minute(since);
+    let evs: Vec<crate::chat::Ev> = ev.iter().map(|e| crate::chat::Ev { ts: &e.ts, actor: &e.actor, ref_id: &e.ref_id, message: &e.message }).collect();
+    let done = r.status == "done";
+    let project_id = p.map(|p| p.id.clone()).unwrap_or_default();
+    let milestones = crate::chat::milestones(&evs, &r.id, &project_id, &ids, &since, done)
+        .into_iter()
+        .map(|m| MilestoneItem {
+            href: ref_href(&c, &m.ref_id),
+            unblock: if m.kind == "blocked" && c.task(&m.ref_id).is_some_and(|t| t.status == "blocked") { format!("#ub-card-{}", m.ref_id) } else { String::new() },
+            ts: m.ts,
+            kind: m.kind,
+            text: m.text,
+        })
+        .collect();
+    let last_of = |id: &str| ev.iter().rev().find(|e| e.ref_id == id);
+    let live: Vec<&&TaskRow> = wave.iter().filter(|t| t.status != "cancelled").collect();
+    let done_n = live.iter().filter(|t| t.status == "done").count();
+    let max_attempts = s.config().map(|c| c.dispatcher.max_attempts).unwrap_or(2);
+    let (sl, sc) = fmt::status(&r.status);
+    let follow = ChatFollow {
+        req_id: r.id.clone(),
+        req_title: r.title.clone(),
+        req_href: file_href(&r.path),
+        status_label: sl,
+        status_class: sc,
+        project_title: p.map(|p| p.title.clone()).unwrap_or_default(),
+        project_id,
+        done_n,
+        total: live.len(),
+        pct: fmt::pct(done_n as i64, live.len() as i64),
+        tasks: wave
+            .iter()
+            .map(|t| {
+                let (owner, _, color) = fmt::agent(&t.owner);
+                let (l, cl) = fmt::status(&t.status);
+                let e = last_of(&t.id);
+                FollowTask {
+                    id: t.id.clone(),
+                    title: t.title.clone(),
+                    owner,
+                    owner_color: color,
+                    status_label: l,
+                    status_class: cl,
+                    last: e.map(|e| crate::chat::cut(&format!("[{}] {}", e.actor, e.message), 80)).unwrap_or_default(),
+                    last_ts: e.map(|e| e.ts.clone()).unwrap_or_default(),
+                }
+            })
+            .collect(),
+        blocked: wave.iter().filter(|t| t.status == "blocked").map(|t| blocked_card(t, max_attempts, back.to_string())).collect(),
+        threads: super::room::ceo_waiting_of(&c.c, &ids).into_iter().map(|t| FollowThread { id: t.id, title: t.title, task: t.task }).collect(),
+        plan: (r.status == "awaiting_approval").then(|| plan_card(&c, r)),
+        done,
+        milestones,
+    };
+    Ok((nav, Some(follow)))
 }
 
 // ---------- Giao việc mới ----------
@@ -1901,6 +2042,8 @@ struct RunPage {
     note: String,
     summary: String,
     events: Vec<crate::live::LiveEvent>,
+    /// Số sự kiện đã có (kể cả `delta` không hiện), để màn Live hỏi tiếp từ đó
+    next: usize,
     changed: Vec<String>,
     reverted: Vec<String>,
     violations: Vec<String>,
@@ -1945,6 +2088,9 @@ pub fn run(s: &AppState, id: &str) -> Result<Option<askama::Result<String>>> {
             std::fs::read_to_string(s.0.root.join(&log_rel)).unwrap_or_default().lines().flat_map(|l| brain.describe(l, 0, &root)).collect()
         }
     };
+    // G17 Đợt 2: mẩu chữ `delta` chỉ dùng cho màn Live; đoạn đủ (`text`) đã có sau đó
+    let next = events.len();
+    let events: Vec<crate::live::LiveEvent> = events.into_iter().filter(|e| e.kind != "delta").collect();
     let (target, agent, cmd) = match &h {
         Some(h) => (h.spec.target.clone(), h.spec.agent.clone(), h.spec.cmd.label().to_string()),
         None => (
@@ -1982,6 +2128,7 @@ pub fn run(s: &AppState, id: &str) -> Result<Option<askama::Result<String>>> {
         note,
         summary: json["summary"].as_str().unwrap_or("").to_string(),
         events,
+        next,
         changed: str_list(&json["changed"]),
         reverted: str_list(&json["reverted"]),
         violations: str_list(&json["violations"]),

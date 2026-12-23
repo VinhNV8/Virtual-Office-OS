@@ -176,6 +176,7 @@ pub const FIELDS: &[Field] = &[
     f!(Modules, "intake", "history_chars", "Độ dài hội thoại đưa vào prompt (ký tự)", "Dài hơn thì giữ tin đầu và các tin cuối.", int(1000, 200_000), |c| c.intake.history_chars.to_string()),
     f!(Modules, "intake", "timeout_secs", "Hết giờ sau (giây)", "", int(10, 3600), |c| c.intake.timeout_secs.to_string()),
     f!(Modules, "intake", "parallel", "Lượt trò chuyện chạy cùng lúc", "Không tính vào số việc chạy cùng lúc (workers).", int(1, 10), |c| c.intake.parallel.to_string()),
+    f!(Modules, "intake", "typing", "Chữ của PM hiện dần", "Chỉ khi PM chạy bằng Claude. Tắt = hiện cả đoạn khi viết xong.", Kind::Bool, |c| b(c.intake.typing)),
     f!(Modules, "codex", "bin", "File chạy Codex", "Biến môi trường VO_CODEX_BIN ghi đè.", TEXT, |c| c.codex.bin.clone()),
     f!(Modules, "codex", "timeout_minutes", "Hết giờ sau (phút)", "", int(1, 600), |c| c.codex.timeout_minutes.to_string()),
     f!(Modules, "codex", "sandbox", "Sandbox", "", Kind::Choice(&["workspace-write", "read-only"]), |c| c.codex.sandbox.clone()),

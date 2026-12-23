@@ -469,6 +469,7 @@ Việc tự động.
 ///   write       sửa `company/charter.md` (ngoài phạm vi)   chatwrite  tự ghi vào file chat (bị cấm)
 ///   hang        treo (test Dừng)              slow       chờ 1,5 giây rồi hỏi lại
 ///   ratelimit   bị giới hạn gói
+///   typing      có cờ `--include-partial-messages` thì in các dòng `stream_event` (mẩu chữ) trước đoạn đủ
 fn intake(prompt: &str, chat: &str) {
     let last = prompt.rsplit("### [ceo]").next().unwrap_or("");
     let scenario = last.lines().find_map(|l| l.trim().strip_prefix("fake:")).map(|s| s.trim().to_string()).unwrap_or_default();
@@ -478,6 +479,23 @@ fn intake(prompt: &str, chat: &str) {
         "draft" => {
             assistant(serde_json::json!([{"type":"text","text":"Tôi hiểu anh cần 1 landing page."}]), 20);
             result("Tôi hiểu anh cần 1 landing page bán khoá học.\n\n```yeu-cau\n{\"title\":\"Landing page khoá học\",\"priority\":\"high\",\"deadline\":\"\",\"outcome\":\"1 trang HTML có form đăng ký\",\"constraints\":[\"Tiếng Việt\",\"Không bịa số liệu\"],\"notes\":\"Giả định: không cần thanh toán\",\"needs_plan_approval\":true}\n```");
+        }
+        "typing" => {
+            // G17 Đợt 2: như mẫu thật 08-stream-partial.jsonl (`--include-partial-messages`): delta trước, đoạn đủ sau
+            let partial = std::env::args().any(|a| a == "--include-partial-messages");
+            let parts = ["Xin chào ", "CEO, ", "trang này ", "dành cho ai?"];
+            if partial {
+                let se = |event: serde_json::Value| emit(serde_json::json!({"type":"stream_event","event":event,"session_id":"fake","parent_tool_use_id":null}));
+                se(serde_json::json!({"type":"message_start","message":{"id":"msg_typing","role":"assistant","content":[],"usage":{"input_tokens":5,"output_tokens":1}}}));
+                se(serde_json::json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}));
+                for p in parts {
+                    se(serde_json::json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":p}}));
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+                se(serde_json::json!({"type":"content_block_stop","index":0}));
+            }
+            assistant(serde_json::json!([{"type":"text","text":parts.concat()}]), 20);
+            result(&parts.concat());
         }
         "baddraft" => result("Bản nháp:\n```yeu-cau\n{\"title\":\"Thiếu kết quả\",\"outcome\":\"\"}\n```"),
         "write" => {

@@ -1,6 +1,6 @@
 # G17 · Giao việc bằng trò chuyện
 
-> Trạng thái: **CEO đã chốt mục 7** (22/12/2026, trong phiên Claude Code). **Đợt 1 đang chạy** từ 23/12/2026 09:38 (main 73068c3, office 9da91c3). Chờ CEO thử thật và nghiệm thu. **Đợt 2 (A + B + D): CEO duyệt spec 23/12/2026, đang làm** trên nhánh `g17-dot2` (mục 5). CEO chọn hướng "Cách 1": mỗi lượt gửi lại toàn bộ lịch sử chat, không dùng `--resume`.
+> Trạng thái: **CEO đã chốt mục 7** (22/12/2026, trong phiên Claude Code). **Đợt 1 đang chạy** từ 23/12/2026 09:38 (main 73068c3, office 9da91c3). Chờ CEO thử thật và nghiệm thu. **Đợt 2 (A + B + D): CEO duyệt spec 23/12/2026, đã code xong và qua toàn bộ test** trên nhánh `g17-dot2` (mục 5), chưa merge. CEO chọn hướng "Cách 1": mỗi lượt gửi lại toàn bộ lịch sử chat, không dùng `--resume`.
 > Lý do: form Giao việc (`/inbox/new`) bắt CEO tự tách yêu cầu thành tên, kết quả, ràng buộc. Yêu cầu mơ hồ thì PM phải đoán, hoặc hỏi lại trong phòng dự án sau khi đã lập kế hoạch, nên mất thêm 1 vòng.
 > Chưa có DEC. Ghi DEC khi CEO nghiệm thu Đợt 1.
 
@@ -299,12 +299,12 @@ Trang vẫn tự tải lại khi file trong office đổi (`app.js`, như mọi 
 
 - [x] CEO chọn phạm vi A + B + D (23/12/2026)
 - [x] CEO duyệt spec Đợt 2 (mục 5, 23/12/2026)
-- [ ] Ghi mẫu stream thật `08-stream-partial.jsonl` (1 lần chạy nhỏ)
-- [ ] A1 dòng mốc (`chat::milestones`), A2 thẻ tiến độ
-- [ ] B thẻ duyệt kế hoạch (`plan_card.html` dùng chung với Cần duyệt)
-- [ ] D chữ hiện dần (`--include-partial-messages`, `delta`, `[intake] typing`)
-- [ ] 5.7 thanh bên, link từ `/inbox`
-- [ ] 5.8 test
+- [x] Ghi mẫu stream thật `08-stream-partial.jsonl` (haiku, khoảng $0,001)
+- [x] A1 dòng mốc (`chat::milestones`), A2 thẻ tiến độ (`pages::chat_follow`)
+- [x] B thẻ duyệt kế hoạch (`plan_card.html` dùng chung với Cần duyệt, `pages::plan_card`)
+- [x] D chữ hiện dần (`Brain::partial_flag`, `delta` trong `live.rs`, `app.js`, `[intake] typing`)
+- [x] 5.7 thanh bên (💬 số hội thoại chờ CEO), link "Hội thoại" ở `/inbox`
+- [x] 5.8 test: thêm 2 test đơn vị cho mốc, 1 cho mẫu stream, 1 cho cờ của từng bộ não, 2 test tích hợp (`follow_up_milestones_plan_card_and_progress`, `typing_streams_deltas_only_when_on`). Toàn bộ test cũ vẫn qua
 - [ ] Merge, đóng gói, triển khai, CEO nghiệm thu
 
 ### 8.1 Làm khác bản nháp
@@ -313,3 +313,13 @@ Trang vẫn tự tải lại khi file trong office đổi (`app.js`, như mọi 
 - **`Peer::owns` tính cả đúng đường dẫn trong vùng khoá**: vì `chat/` nằm ngoài mọi phạm vi ghi, `guard::allowed` luôn `false` với file chat. Không có sửa này thì lần chạy khác đang diễn ra sẽ bị đổ lỗi khi tin PM được ghi.
 - **Số lượt của PM tính cả lượt lỗi** (tin có mã lần chạy), vì mỗi lượt đều tốn token.
 - **Đang trả lời thì không gửi chen được**: `apply(CHAT-…)` từ chối khi có lần chạy trên hội thoại đó.
+
+**Đợt 2:**
+
+- **Mốc "Kế hoạch xong" ghi số việc và mã dự án**, không liệt kê từng task. Mốc link tới dự án.
+- **Bỏ mã ` (RUN-…)` khỏi mốc** cho dễ đọc. Mã lần chạy vẫn xem được trong trang task.
+- **Mốc "Lỗi quy trình" của dự án** (dòng `Hoàn tác` trong Log dự án) cũng hiện. Dòng `Hoàn tác` dài bị cắt ở 200 ký tự.
+- **Link "Hội thoại" ở `/inbox` tìm bằng file chat** (tin `giao` có `req`), không đọc mục Ghi chú của từng REQ. Kết quả như nhau, đỡ phải mở mọi file REQ.
+- **REQ `done` không liệt kê từng file Output trên thẻ.** Thẻ báo "Đã xong" và chỉ tới mục Output của từng việc (link trong bảng việc) và trang dự án.
+- **Trang lần chạy (`/runs/RUN-…`) không hiện các mẩu `delta`**, chỉ hiện đoạn đủ. `data-next` vẫn đếm cả mẩu, để màn Live hỏi tiếp đúng chỗ.
+- **Hồi quy trang Cần duyệt** kiểm bằng các test cũ (`ceo`, `waves`, `web`) và bằng các chuỗi chính trong test mới (`id="REQ-…"`, `back=/decisions`, nút Duyệt), không so cả trang HTML.

@@ -31,6 +31,15 @@
   var live = document.querySelector('[data-live]');
   if (live) {
     var next = +live.dataset.next || 0;
+    var row = function (kind, e) {
+      var li = document.createElement('li'); li.className = 'lv-' + kind;
+      var t = document.createElement('span'); t.className = 'lv-t'; t.textContent = e.t + 's';
+      var x = document.createElement('span'); x.className = 'lv-x'; x.textContent = e.text;
+      li.appendChild(t); li.appendChild(x); live.appendChild(li);
+      return x;
+    };
+    // G17 Đợt 2: `delta` = mẩu chữ đang viết, nối vào 1 dòng; `text` (đoạn đủ) đến sau thì thay dòng đó, không lặp chữ
+    var draft = null;
     var pollLive = function () {
       fetch('/api/runs/' + live.dataset.live + '?after=' + next, { cache: 'no-store' })
         .then(function (r) { return r.json(); })
@@ -38,10 +47,13 @@
           var atBottom = live.scrollTop + live.clientHeight >= live.scrollHeight - 20;
           var empty = live.querySelector('.empty'); if (empty && d.events.length) empty.remove();
           d.events.forEach(function (e) {
-            var li = document.createElement('li'); li.className = 'lv-' + e.kind;
-            var t = document.createElement('span'); t.className = 'lv-t'; t.textContent = e.t + 's';
-            var x = document.createElement('span'); x.className = 'lv-x'; x.textContent = e.text;
-            li.appendChild(t); li.appendChild(x); live.appendChild(li);
+            if (e.kind === 'delta') {
+              if (draft) draft.textContent += e.text; else { draft = row('text', e); draft.parentNode.classList.add('lv-draft'); }
+            } else if (e.kind === 'text' && draft) {
+              draft.textContent = e.text; draft.parentNode.classList.remove('lv-draft'); draft = null;
+            } else {
+              row(e.kind, e);
+            }
           });
           next = d.next;
           if (atBottom) live.scrollTop = live.scrollHeight;

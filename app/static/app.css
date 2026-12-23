@@ -511,3 +511,17 @@ textarea.mono { font: 12.5px/1.55 var(--mono); }
 .draft { border-color: #C7D7FE; background: #FBFCFF; }
 .chat-in textarea { width: 100%; resize: vertical; }
 @media (max-width: 700px) { .cm, .cm-typing { max-width: 100%; width: auto; } }
+/* G17 Đợt 2: mốc, thẻ duyệt và thẻ tiến độ trong hội thoại */
+.cm-ms { align-self: center; max-width: 90%; font-size: 12.5px; color: var(--muted); text-align: center; }
+.cm-ms a { color: inherit; text-decoration: underline dotted; }
+.cm-ms .ms-t { font-variant-numeric: tabular-nums; margin-right: 4px; }
+.ms-blocked, .ms-undo { color: #B42318; }
+.ms-done { color: #067647; font-weight: 600; }
+.ms-old { list-style: none; padding: 0; margin: 6px 0 0; display: flex; flex-direction: column; gap: 4px; }
+.cm-card { align-self: stretch; }
+.cm-card > .card { margin: 0; }
+.follow { display: flex; flex-direction: column; gap: 10px; }
+.follow h2 { margin: 0; }
+.follow .tbl td { vertical-align: top; }
+.lv-draft .lv-x::after { content: "▍"; opacity: .5; }
+.nav-a i.nav-chat { color: #FEC84B; margin-right: 6px; }

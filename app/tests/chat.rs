@@ -306,6 +306,142 @@ async fn disabled_and_cross_origin() {
     assert_eq!(st, StatusCode::NOT_FOUND);
 }
 
+/// Hội thoại CHAT-0001 đã giao thành REQ-0003 (fake PM gửi bản nháp, CEO bấm Giao việc).
+async fn assigned_chat(s: &AppState, root: &Path) {
+    post(s, "/chat/new", &[("text", "Làm landing page\nfake: draft")]).await;
+    idle(s).await;
+    let msg = chat::load(root, "CHAT-0001").unwrap().last_draft().unwrap().id.clone();
+    post(s, "/chat/CHAT-0001/giao", &[("msg", &msg), ("title", "Landing page"), ("priority", "medium"), ("outcome", "1 trang"), ("needs_plan_approval", "on")]).await;
+    assert_eq!(chat::load(root, "CHAT-0001").unwrap().state(), State::Assigned("REQ-0003".into()));
+}
+
+/// Ghi file như agent/dispatcher ghi (ngoài web), commit rồi dựng lại index.
+fn office_edit(s: &AppState, root: &Path, files: &[(&str, String)]) {
+    for (rel, text) in files {
+        w(root, rel, text);
+    }
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "agent"]);
+    s.refresh().unwrap();
+}
+
+const P3: &str = "projects/P-003-landing";
+
+fn p3_task(id: &str, status: &str, reason: &str, log: &str) -> String {
+    format!(
+        "---\nid: {id}\nproject: P-003\ntitle: Việc {id}\nowner: marketing\nrequest: REQ-0003\nstatus: {status}\npriority: medium\ndepends_on: []\nattempts: 2\nbudget_tokens: 300000\ncreated: 2026-12-23\ndeadline: \"\"\nblocked_reason: \"{reason}\"\n---\n## Mô tả\nx\n\n## Acceptance Criteria\n- [ ] x\n\n## Output\n- outputs/{id}.md\n\n## Log\n{log}"
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn follow_up_milestones_plan_card_and_progress() {
+    let (_t, root) = setup("ok", "");
+    let s = state(&root);
+    assigned_chat(&s, &root).await;
+    let now = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+
+    // Vừa giao: có thẻ tiến độ, chưa có kế hoạch; ô nhập không còn
+    let (_, _, page) = get(&s, "/chat/CHAT-0001").await;
+    assert!(page.contains("id=\"tien-do\"") && page.contains("PM chưa lập kế hoạch"), "{page}");
+    assert!(!page.contains("id=\"c-text\""));
+
+    // PM lập kế hoạch: P-003 với 2 việc, REQ chờ duyệt
+    let req = read(&root, "inbox/REQ-0003.md").replace("status: new", "status: awaiting_approval").replace("project: \"\"", "project: P-003")
+        + &format!("- {now} [dispatcher] Giao PM lập kế hoạch (RUN-1)\n");
+    let project = format!("---\nid: P-003\ntitle: Landing\nstatus: proposed\ngoal: \"x\"\ndeadline: \"\"\nbudget_tokens: 600000\nrequest: REQ-0003\n---\n## Phạm vi\n- x\n\n## Log\n- {now} [pm] Lập kế hoạch từ REQ-0003\n");
+    let created = format!("- {now} [pm] Tạo task\n");
+    office_edit(&s, &root, &[
+        ("inbox/REQ-0003.md", req),
+        (&format!("{P3}/project.md"), project),
+        (&format!("{P3}/tasks/T-0003.md"), p3_task("T-0003", "todo", "", &created)),
+        (&format!("{P3}/tasks/T-0004.md"), p3_task("T-0004", "todo", "", &created)),
+    ]);
+    let (_, _, page) = get(&s, "/chat/CHAT-0001").await;
+    for x in ["PM đang lập kế hoạch", "PM lập kế hoạch: P-003, 2 việc", "Duyệt kế hoạch", "name=\"back\" value=\"/chat/CHAT-0001\"", "Xong 0/2 việc"] {
+        assert!(page.contains(x), "trang chat thiếu {x:?}");
+    }
+    let (ms, card) = (page.find("PM lập kế hoạch: P-003").unwrap(), page.find("value=\"approve\"").unwrap());
+    assert!(ms < card && card < page.find("id=\"tien-do\"").unwrap(), "thẻ duyệt ngay sau mốc kế hoạch, trước thẻ tiến độ");
+    // Trang Cần duyệt vẫn có đúng thẻ đó, quay về /decisions
+    let (_, _, dec) = get(&s, "/decisions").await;
+    assert!(dec.contains("id=\"REQ-0003\"") && dec.contains("name=\"back\" value=\"/decisions\"") && dec.contains("value=\"approve\""), "{dec}");
+
+    // Yêu cầu sửa không ghi chú: báo lỗi, không đổi gì
+    let (_, loc, _) = post(&s, "/requests/REQ-0003/plan", &[("decision", "revise"), ("note", ""), ("back", "/chat/CHAT-0001")]).await;
+    assert_eq!(loc, "/chat/CHAT-0001");
+    assert!(read(&root, "inbox/REQ-0003.md").contains("status: awaiting_approval"));
+    let (_, _, page) = get(&s, "/chat/CHAT-0001").await;
+    assert!(page.contains("Cần ghi lý do"), "lời báo hiện trên trang chat");
+
+    // Duyệt từ chat → quay về chat, mốc CEO quyết, hết thẻ duyệt ở cả 2 trang
+    let (_, loc, _) = post(&s, "/requests/REQ-0003/plan", &[("decision", "approve"), ("note", ""), ("back", "/chat/CHAT-0001")]).await;
+    assert_eq!(loc, "/chat/CHAT-0001");
+    assert!(read(&root, "inbox/REQ-0003.md").contains("status: approved"));
+    let (_, _, page) = get(&s, "/chat/CHAT-0001").await;
+    assert!(page.contains("CEO: Duyệt kế hoạch") && !page.contains("value=\"approve\""), "{page}");
+    let (_, _, dec) = get(&s, "/decisions").await;
+    assert!(!dec.contains("id=\"REQ-0003\""));
+
+    // T-0003 bắt đầu rồi bị chặn: mốc + thẻ có lý do và nút Gỡ chặn quay về chat
+    let log = format!("{created}- {now} [dispatcher] Giao cho marketing (RUN-2)\n- {now} [marketing] Bắt đầu (RUN-2)\n- {now} [dispatcher] Chặn task: thiếu số liệu giá (RUN-3)\n");
+    office_edit(&s, &root, &[(&format!("{P3}/tasks/T-0003.md"), p3_task("T-0003", "blocked", "thiếu số liệu giá", &log))]);
+    let (_, _, page) = get(&s, "/chat/CHAT-0001").await;
+    for x in ["T-0003 bắt đầu · marketing", "T-0003 bị chặn: thiếu số liệu giá", "href=\"#ub-card-T-0003\"", "id=\"ub-card-T-0003\"", "action=\"/tasks/T-0003/action\"", "[dispatcher] Chặn task: thiếu số liệu giá"] {
+        assert!(page.contains(x), "trang chat thiếu {x:?}");
+    }
+    // Đúng 5 mốc: lập kế hoạch, kế hoạch xong, CEO duyệt, bắt đầu, bị chặn. Dòng của người làm không hiện
+    assert_eq!(page.matches("<li class=\"cm-ms").count(), 5, "{page}");
+    assert!(!page.contains("RUN-2)"), "mốc bỏ mã lần chạy");
+    let (_, loc, _) = post(&s, "/tasks/T-0003/action", &[("action", "unblock"), ("reset", "0"), ("note", ""), ("back", "/chat/CHAT-0001")]).await;
+    assert_eq!(loc, "/chat/CHAT-0001");
+    assert!(read(&root, &format!("{P3}/tasks/T-0003.md")).contains("status: todo"));
+
+    // Hội thoại chưa giao: không mốc, không thẻ
+    post(&s, "/chat/new", &[("text", "Việc khác")]).await;
+    idle(&s).await;
+    let (_, _, page) = get(&s, "/chat/CHAT-0002").await;
+    assert!(!page.contains("cm-ms") && !page.contains("id=\"tien-do\"") && page.contains("id=\"c-text\""));
+
+    // 5.7: thanh bên đếm hội thoại chờ CEO (CHAT-0002: PM vừa hỏi lại; CHAT-0001 đã giao thì không tính), /inbox có link Hội thoại
+    assert!(page.contains("title=\"1 hội thoại chờ bạn trả lời\""), "thanh bên");
+    let (_, _, inbox) = get(&s, "/inbox").await;
+    assert!(inbox.contains("href=\"/chat/CHAT-0001\">Hội thoại</a>") && inbox.matches(">Hội thoại</a>").count() == 1, "{inbox}");
+    post(&s, "/chat/CHAT-0002/dong", &[]).await;
+    let (_, _, page) = get(&s, "/inbox").await;
+    assert!(!page.contains("hội thoại chờ bạn trả lời"), "đóng rồi thì không đếm");
+}
+
+/// Lượt `/intake` kịch bản `typing`: trả (log thô, RUN json).
+async fn typing_turn(toml: &str) -> (String, serde_json::Value, chat::Message) {
+    let (_t, root) = setup("ok", toml);
+    let s = state(&root);
+    post(&s, "/chat/new", &[("text", "Làm landing page\nfake: typing")]).await;
+    idle(&s).await;
+    let m = last(&root, "CHAT-0001");
+    let base = format!("runs/{}-{}/{}", &m.run[4..8], &m.run[8..10], m.run);
+    let json = serde_json::from_str(&read(&root, &format!("{base}.json"))).unwrap();
+    // Trang lần chạy (đã xong) không hiện các mẩu `delta`, chỉ đoạn đủ
+    let (_, _, page) = get(&s, &format!("/runs/{}", m.run)).await;
+    assert!(page.contains("Xin chào CEO, trang này dành cho ai?") && !page.contains("lv-delta"), "{page}");
+    (read(&root, &format!("{base}.log")), json, m)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn typing_streams_deltas_only_when_on() {
+    let (log, json, m) = typing_turn("").await;
+    assert!(log.contains("--include-partial-messages") && log.contains("\"stream_event\""), "{log}");
+    let ev: Vec<_> = log.lines().flat_map(|l| vo::brain::Brain::Claude.describe(l, 0, "")).collect();
+    let deltas: String = ev.iter().filter(|e| e.kind == "delta").map(|e| e.text.as_str()).collect();
+    assert_eq!(deltas, "Xin chào CEO, trang này dành cho ai?");
+    assert_eq!(m.text, deltas, "tin PM là đoạn đủ, không lặp chữ");
+
+    let (log_off, json_off, _) = typing_turn("[intake]\ntyping = false\n").await;
+    assert!(!log_off.contains("--include-partial-messages") && !log_off.contains("\"stream_event\""), "{log_off}");
+    for k in ["input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens"] {
+        assert_eq!(json[k], json_off[k], "token {k} như khi tắt chữ hiện dần");
+    }
+}
+
 #[test]
 fn recover_unfinished_turn() {
     let (_t, root) = setup("ok", "");

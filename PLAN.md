@@ -721,7 +721,7 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 
 **Còn lại:**
 - [ ] Đợt 1 · `/chat`, lệnh `/intake`, thẻ bản nháp, `[intake]` trên trang Cài đặt. Triển khai 23/12/2026 09:38 (main 73068c3, office 9da91c3, bản cũ `bin/vo.exe.truoc-G17`). Xong hẳn khi CEO giao 1 việc thật qua chat (cần thêm `office/.claude/commands/intake.md`)
-- [ ] Đợt 2 · Dòng mốc + thẻ tiến độ, thẻ duyệt kế hoạch trong chat, chữ hiện dần (spec mục 5, CEO duyệt 23/12/2026, đang làm trên `g17-dot2`). Hỏi tiến độ PM (C) để sau
+- [ ] Đợt 2 · Dòng mốc + thẻ tiến độ, thẻ duyệt kế hoạch trong chat, chữ hiện dần (spec mục 5, CEO duyệt 23/12/2026, code xong trên `g17-dot2`, chưa merge). Hỏi tiến độ PM (C) để sau
 - [ ] Đợt 3 · Đính kèm file, gợi ý từ REQ cũ, chọn dự án trên thẻ
 
 ---

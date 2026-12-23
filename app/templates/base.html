@@ -22,7 +22,7 @@
     <a href="/" class="nav-a{% if nav.active == "dashboard" %} on{% endif %}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12l9-8 9 8"/><path d="M5 10v10h14V10"/></svg><span>Tổng quan</span></a>
     {% if nav.office_on %}<a href="/office" class="nav-a{% if nav.active == "office" %} on{% endif %}"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 12h18M12 3v18"/></svg><span>Văn phòng</span>{% if nav.office_jam > 0 %}<b class="badge-red" title="{{ nav.office_jam }} chỗ tắc mức Cao">{{ nav.office_jam }}</b>{% endif %}</a>{% endif %}
     <a href="/decisions" class="nav-a{% if nav.active == "decisions" %} on{% endif %}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 12l2 2 4-4"/><circle cx="12" cy="12" r="9"/></svg><span>Cần duyệt</span>{% if nav.decisions > 0 %}<b class="badge-warn">{{ nav.decisions }}</b>{% endif %}</a>
-    <a href="/inbox" class="nav-a{% if nav.active == "inbox" %} on{% endif %}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5h13L22 12v7H2v-7z"/></svg><span>Yêu cầu</span>{% if nav.inbox_new > 0 %}<i>{{ nav.inbox_new }}</i>{% endif %}</a>
+    <a href="/inbox" class="nav-a{% if nav.active == "inbox" %} on{% endif %}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5h13L22 12v7H2v-7z"/></svg><span>Yêu cầu</span>{% if nav.chat_waiting > 0 %}<i class="nav-chat" title="{{ nav.chat_waiting }} hội thoại chờ bạn trả lời">💬 {{ nav.chat_waiting }}</i>{% endif %}{% if nav.inbox_new > 0 %}<i>{{ nav.inbox_new }}</i>{% endif %}</a>
   </div>
 
   <div class="nav-group">

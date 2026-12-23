@@ -453,11 +453,13 @@ pub struct IntakeCfg {
     pub timeout_secs: u64,
     /// Số lượt trò chuyện chạy cùng lúc trên cả hệ thống (không tính vào `workers`).
     pub parallel: u32,
+    /// Đợt 2: chữ của PM hiện dần khi đang trả lời (Claude, `--include-partial-messages`).
+    pub typing: bool,
 }
 
 impl Default for IntakeCfg {
     fn default() -> Self {
-        IntakeCfg { enabled: true, model: String::new(), max_turns: 8, max_text: 4000, history_chars: 12000, timeout_secs: 180, parallel: 2 }
+        IntakeCfg { enabled: true, model: String::new(), max_turns: 8, max_text: 4000, history_chars: 12000, timeout_secs: 180, parallel: 2, typing: true }
     }
 }
 

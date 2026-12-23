@@ -28,9 +28,48 @@
     {% endif %}
   </ol>
 
+  {% match follow %}{% when Some with (f) %}
+  <section class="card pad follow" id="tien-do" aria-labelledby="h-follow">
+    <div class="row between">
+      <h2 id="h-follow"><a href="{{ f.req_href }}"><code class="id">{{ f.req_id }}</code></a>{{ f.req_title }}</h2>
+      <span class="tag {{ f.status_class }}">{{ f.status_label }}</span>
+    </div>
+    {% if f.done %}
+    <div class="alert ok"><b>Đã xong.</b> Kết quả nằm trong mục Output của từng việc bên dưới{% if !f.project_id.is_empty() %} và ở <a href="/projects?id={{ f.project_id }}">dự án {{ f.project_id }}</a>{% endif %}.</div>
+    {% endif %}
+    {% if f.project_id.is_empty() %}
+    <p class="small muted">PM chưa lập kế hoạch. Mốc và tiến độ sẽ hiện ở đây.</p>
+    {% else %}
+    <div class="row gap10 small"><span>Dự án <a href="/projects?id={{ f.project_id }}"><code>{{ f.project_id }}</code> {{ f.project_title }}</a></span><span>Xong {{ f.done_n }}/{{ f.total }} việc</span></div>
+    <div class="bar" role="progressbar" aria-valuenow="{{ f.pct }}" aria-valuemin="0" aria-valuemax="100"><div style="width: {{ f.pct }}%"></div></div>
+    {% if !f.tasks.is_empty() %}
+    <table class="tbl small">
+      <thead><tr><th>Việc</th><th>Người làm</th><th>Trạng thái</th><th>Mới nhất</th></tr></thead>
+      <tbody>
+      {% for t in f.tasks %}
+      <tr><td><a href="/tasks/{{ t.id }}"><code>{{ t.id }}</code></a> {{ t.title }}</td><td><span class="av sm" style="background: {{ t.owner_color }}"></span>{{ t.owner }}</td><td><span class="tag {{ t.status_class }}">{{ t.status_label }}</span></td><td class="muted">{{ t.last }}{% if !t.last_ts.is_empty() %} <span class="nowrap">· {{ t.last_ts }}</span>{% endif %}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+    {% endif %}
+    {% for th in f.threads %}
+    <div class="alert">Phòng dự án: <a href="/room/{{ th.id }}">{{ th.title }}</a> ({{ th.task }}) đang chờ bạn trả lời.</div>
+    {% endfor %}
+    {% for b in f.blocked %}
+    <div class="card pad act-card" id="ub-card-{{ b.id }}">
+      <div class="row between"><span class="tag st-blocked">Việc bị chặn</span><span class="small muted">bị trả lại {{ b.attempts }}/{{ b.max_attempts }} lần</span></div>
+      <h3><a href="/tasks/{{ b.id }}"><code class="id">{{ b.id }}</code></a>{{ b.title }}</h3>
+      <div class="alert"><strong><span class="av sm" style="background: {{ b.owner_color }}"></span>{{ b.owner }}:</strong> {{ b.reason }}</div>
+      {% include "unblock_form.html" %}
+    </div>
+    {% endfor %}
+  </section>
+  {% when None %}
   {% if !req.is_empty() %}
   <div class="alert ok">Đã giao thành <a href="/inbox#{{ req }}"><code>{{ req }}</code></a>. PM sẽ lập kế hoạch như mọi yêu cầu khác.</div>
   {% endif %}
+  {% endmatch %}
 
   {% match draft %}{% when Some with (d) %}
   <form method="post" action="/chat/{{ id }}/giao" class="card pad act-form draft">
