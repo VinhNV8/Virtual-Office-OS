@@ -698,7 +698,7 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 **Còn lại:**
 - [x] A · Số đo (22/12/2026, nhánh `g15-a-so-do`): `metrics.rs` (`role_quality`), bảng "Chất lượng theo vai trò (28 ngày)" trong báo cáo tuần, ô "Đạt ngay lần đầu" trên trang Nhân viên. Khớp đếm tay trên bản sao `office/` thật (31 task, 4 lần trả lại). Kết quả: spec mục 10.3
 - [x] B · Luật máy (22/12/2026, chạy từ 16:13: main 4820926, office 1d82e9a): `checks.rs`, chạy `agents/kiem-tra.toml` (K-001 → K-003) khi task sang `review`, trượt thì `[system] Kiểm tra máy: trả lại` như test đỏ B6. Đề xuất có phòng ban không có file trong `agents/depts/` bị bỏ. `vo validate` kiểm file luật. Kết quả: spec mục 10.4
-- [ ] C · Sửa prompt (code xong 22/12/2026 trên nhánh `g15-c-sua-prompt`, **chưa triển khai**): đề xuất `sua_prompt`, `luat_may` từ giao ban (không tự duyệt), Duyệt = Rust áp đúng 1 chỗ + DEC, đo 5 việc sau, `kem_hon` vào hộp Cần quyết định, nút Hoàn tác, dọn bài học (`Đã chuyển`), mục "Bài học còn hiệu lực" trong hồ sơ `/work`, gợi ý đổi model rẻ hơn (`doi_model`, tối đa 1/tuần). Kết quả: spec mục 10.5. Triển khai: merge, đóng gói, khởi động lại, rồi sửa office theo [specs/G15-tu-cai-thien/office-buoc-c.md](specs/G15-tu-cai-thien/office-buoc-c.md). Xong hẳn khi 1 đề xuất `sua_prompt` thật từ giao ban được duyệt và có số đo sau 5 việc
+- [x] C · Sửa prompt (22/12/2026, chạy từ 16:56: main 866597a, office 3b255c0): đề xuất `sua_prompt`, `luat_may` từ giao ban (không tự duyệt), Duyệt = Rust áp đúng 1 chỗ + DEC, đo 5 việc sau, `kem_hon` vào hộp Cần quyết định, nút Hoàn tác, dọn bài học (`Đã chuyển`), mục "Bài học còn hiệu lực" trong hồ sơ `/work`, gợi ý đổi model rẻ hơn (`doi_model`, tối đa 1/tuần). Kết quả: spec mục 10.5. Office đã sửa theo [specs/G15-tu-cai-thien/office-buoc-c.md](specs/G15-tu-cai-thien/office-buoc-c.md). Đề xuất thật đầu tiên: DX-0004 (`doi_model`, writer sonnet → haiku, CEO duyệt 17:02, DEC-0058, office ac48f64), đang đo 5 việc writer so với 11/12. Còn theo dõi: 1 đề xuất `sua_prompt` thật từ giao ban được duyệt và có số đo sau 5 việc
 - [ ] D · Code app (khi B6 có ≥ 5 task repo xong và đã thử PR thật): `[repos.vo]` chỉ `approve = "branch"`, vùng cấm `protected`
 
 ### G16 · Cấu hình trên giao diện
@@ -720,7 +720,7 @@ Mỗi giai đoạn có: **Mục tiêu → Việc cần làm → Tiêu chí xong 
 **Nguyên tắc:** hội thoại là file JSONL `chat/CHAT-xxxx.jsonl` chỉ ghi thêm; lượt PM (`/intake`) chỉ đọc, tin PM do Runner ghi sau guard; chỉ CEO bấm Giao việc mới tạo REQ (`create_request` như form).
 
 **Còn lại:**
-- [ ] Đợt 1 · `/chat`, lệnh `/intake`, thẻ bản nháp, `[intake]` trên trang Cài đặt. Code xong 23/12/2026, merge vào main 99f0506, **chưa triển khai** (cần thêm `office/.claude/commands/intake.md`)
+- [ ] Đợt 1 · `/chat`, lệnh `/intake`, thẻ bản nháp, `[intake]` trên trang Cài đặt. Triển khai 23/12/2026 09:38 (main 73068c3, office 9da91c3, bản cũ `bin/vo.exe.truoc-G17`). Xong hẳn khi CEO giao 1 việc thật qua chat (cần thêm `office/.claude/commands/intake.md`)
 - [ ] Đợt 2 · Trò chuyện tiếp sau khi giao (hỏi tiến độ, duyệt kế hoạch trong chat), hiện từng chữ
 - [ ] Đợt 3 · Đính kèm file, gợi ý từ REQ cũ, chọn dự án trên thẻ
 

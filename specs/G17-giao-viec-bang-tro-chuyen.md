@@ -1,6 +1,6 @@
 # G17 · Giao việc bằng trò chuyện
 
-> Trạng thái: **CEO đã chốt mục 7** (22/12/2026, trong phiên Claude Code). **Đợt 1 đã merge** vào main 99f0506 (23/12/2026), chưa triển khai. CEO chọn hướng "Cách 1": mỗi lượt gửi lại toàn bộ lịch sử chat, không dùng `--resume`.
+> Trạng thái: **CEO đã chốt mục 7** (22/12/2026, trong phiên Claude Code). **Đợt 1 đang chạy** từ 23/12/2026 09:38 (main 73068c3, office 9da91c3). Chờ CEO thử thật và nghiệm thu. CEO chọn hướng "Cách 1": mỗi lượt gửi lại toàn bộ lịch sử chat, không dùng `--resume`.
 > Lý do: form Giao việc (`/inbox/new`) bắt CEO tự tách yêu cầu thành tên, kết quả, ràng buộc. Yêu cầu mơ hồ thì PM phải đoán, hoặc hỏi lại trong phòng dự án sau khi đã lập kế hoạch, nên mất thêm 1 vòng.
 > Chưa có DEC. Ghi DEC khi CEO nghiệm thu Đợt 1.
 
@@ -200,9 +200,10 @@ Thêm vào bảng `FIELDS` của G16, tab **Mô-đun**, để sửa được tr�
 - [x] 4.6 giao diện (`web/chat.rs`, `chat.html`, `chat_list.html`)
 - [x] 4.7 cấu hình và tab Mô-đun
 - [x] 4.9 test: 10 test đơn vị (`chat.rs`), 7 test tích hợp (`tests/chat.rs`), toàn bộ test cũ vẫn qua
-- [ ] Thêm `office/.claude/commands/intake.md` vào office thật (chép từ `app/tests/fixtures/office-sample/.claude/commands/intake.md`), khi không có lần chạy nào
+- [x] Thêm `office/.claude/commands/intake.md` vào office thật (office 9da91c3)
 - [x] Merge vào main (99f0506, 23/12/2026)
-- [ ] Đóng gói `vo.exe`, khởi động lại, CEO thử 1 hội thoại thật, nghiệm thu, ghi DEC
+- [x] Đóng gói `vo.exe`, khởi động lại (23/12/2026 09:38, server PID 20928)
+- [ ] CEO thử 1 hội thoại thật, nghiệm thu, ghi DEC
 
 ### 8.1 Làm khác bản nháp
 
