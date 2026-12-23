@@ -494,6 +494,8 @@ pre.diff .hunk { color: var(--text3); }
 .alert.warn { background: #FFFAEB; border-color: #FEDF89; color: #7A2E0E; }
 textarea.mono { font: 12.5px/1.55 var(--mono); }
 .set-try .row input { flex: 1; }
+.set-checks { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 8px; }
+.set-checks .tag { margin-right: 4px; }
 @media (max-width: 900px) { .set-split { grid-template-columns: 1fr; } }
 
 /* G17: trò chuyện giao việc */

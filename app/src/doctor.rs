@@ -214,33 +214,50 @@ fn git(root: &Path) -> Vec<Check> {
 /// B6: mỗi `[repos.<tên>]` là git repo có nhánh `base`, có lệnh test; có `gh` để tạo PR draft.
 fn repos(root: &Path, cfg: Option<&Config>) -> Vec<Check> {
     let Some(c) = cfg.filter(|c| !c.repos.is_empty()) else { return vec![] };
-    let mut v = vec![];
-    for (name, rc) in &c.repos {
-        match crate::repo::check_repo(root, name, rc) {
-            Ok(d) if rc.test.trim().is_empty() => v.push(warn(
-                format!("Repo `{name}`: {} (nhánh {}), chưa có lệnh test", d.display(), rc.base),
-                format!("Thêm `test = \"…\"` vào [repos.{name}] để test đỏ tự trả lại coder"),
-            )),
-            Ok(d) => {
-                let how = match crate::repo::approve_mode(root, rc) {
-                    crate::repo::Approve::Merge => "merge trên máy",
-                    crate::repo::Approve::Pr => "PR draft trên GitHub",
-                    crate::repo::Approve::Branch => "giữ nhánh, CEO tự merge",
-                };
-                v.push(ok(format!("Repo `{name}`: {} (nhánh {}), test `{}`, duyệt code: {how}", d.display(), rc.base, rc.test)))
-            }
-            Err(e) => v.push(err(format!("Repo `{name}`: {e:#}"), "Sửa `path` / `base` trong vo.toml, hoặc `git init` + commit đầu tiên trong repo")),
-        }
-    }
+    let mut v: Vec<Check> = c.repos.iter().map(|(name, rc)| repo_check(root, name, rc)).collect();
     // `gh` chỉ cần khi có repo duyệt code bằng PR draft
-    let wants_pr = c.repos.values().any(|r| r.approve.trim() == "pr" || (r.approve.trim().is_empty() && crate::repo::has_remote(root, r)));
-    if !wants_pr {
-        return v;
+    if c.repos.values().any(|r| wants_pr(root, r)) {
+        v.push(gh_check());
     }
-    v.push(match crate::repo::gh_bin() {
+    v
+}
+
+/// 1 repo dùng được không: git repo, có nhánh `base`, có lệnh test, Duyệt code sẽ làm gì.
+fn repo_check(root: &Path, name: &str, rc: &crate::config::RepoCfg) -> Check {
+    match crate::repo::check_repo(root, name, rc) {
+        Ok(d) if rc.test.trim().is_empty() => warn(
+            format!("Repo `{name}`: {} (nhánh {}), chưa có lệnh test", d.display(), rc.base),
+            format!("Thêm `test = \"…\"` vào [repos.{name}] để test đỏ tự trả lại coder"),
+        ),
+        Ok(d) => {
+            let how = match crate::repo::approve_mode(root, rc) {
+                crate::repo::Approve::Merge => "merge trên máy",
+                crate::repo::Approve::Pr => "PR draft trên GitHub",
+                crate::repo::Approve::Branch => "giữ nhánh, CEO tự merge",
+            };
+            ok(format!("Repo `{name}`: {} (nhánh {}), test `{}`, duyệt code: {how}", d.display(), rc.base, rc.test))
+        }
+        Err(e) => err(format!("Repo `{name}`: {e:#}"), "Sửa `path` / `base` trong vo.toml, hoặc `git init` + commit đầu tiên trong repo"),
+    }
+}
+
+fn wants_pr(root: &Path, r: &crate::config::RepoCfg) -> bool {
+    r.approve.trim() == "pr" || (r.approve.trim().is_empty() && crate::repo::has_remote(root, r))
+}
+
+fn gh_check() -> Check {
+    match crate::repo::gh_bin() {
         Some(p) => ok(format!("GitHub CLI: {}", p.display())),
         None => warn("Không tìm thấy `gh` (GitHub CLI): nút Tạo PR draft sẽ báo lỗi", "Cài từ https://cli.github.com rồi chạy `gh auth login` 1 lần"),
-    });
+    }
+}
+
+/// G16 Đợt 3: nút Kiểm tra ở tab Repo của trang Cài đặt. Các bước repo của `vo doctor` cho 1 repo; không chạy lệnh test.
+pub fn check_one_repo(root: &Path, name: &str, rc: &crate::config::RepoCfg) -> Vec<Check> {
+    let mut v = vec![repo_check(root, name, rc)];
+    if wants_pr(root, rc) {
+        v.push(gh_check());
+    }
     v
 }
 

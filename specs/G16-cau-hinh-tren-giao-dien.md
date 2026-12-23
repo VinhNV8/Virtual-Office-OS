@@ -1,6 +1,6 @@
 # G16 · Cấu hình trên giao diện
 
-> Trạng thái: **CEO đã duyệt hướng làm** (22/12/2026, trong phiên Claude Code). **Đợt 1 đang chạy** (main aba6546). **Đợt 2 đang chạy** (main ac560c7). CEO đồng ý Đợt 2 ngày 22/12/2026, tức là bỏ dòng "Sửa prompt trực tiếp trên UI" khỏi danh sách ngoài phạm vi của PLAN.md mục 9.
+> Trạng thái: **CEO đã duyệt hướng làm** (22/12/2026, trong phiên Claude Code). **Đợt 1 đang chạy** (main aba6546). **Đợt 2 đang chạy** (main ac560c7). **Đợt 3 code xong** trên nhánh `g16-dot3` (23/12/2026), chưa merge. CEO đồng ý Đợt 2 ngày 22/12/2026, tức là bỏ dòng "Sửa prompt trực tiếp trên UI" khỏi danh sách ngoài phạm vi của PLAN.md mục 9.
 > Lý do: mọi thiết lập phải sửa tay trong `office/vo.toml`. Sửa tay lúc có agent đang chạy thì bộ kiểm tra phạm vi ghi (`guard.rs`) đổ lỗi cho agent và hoàn tác cả lần chạy. Việc này đã xảy ra ngày 22/12/2026 (RUN-20261222-122704, office 260315d).
 > Chưa có DEC. Ghi DEC khi CEO nghiệm thu Đợt 1.
 
@@ -131,6 +131,57 @@ Không ghi DEC cho mỗi lần sửa: commit git đã là bản ghi. Ô **Ghi ch
 - Web (`tests/settings.rs`): mở 2 tab; lưu vai trò đổi cả `vo.toml` lẫn prompt trong 1 commit; thêm, xoá; xoá `pm` hay vai trò còn việc bị chặn; tên và màu mới hiện trên trang khác; thử đường dẫn.
 - Runner: hồ sơ PM có mục Đội hiện có, không có vai trò đang tắt.
 
+## 4c. Đợt 3 (chi tiết): repo, luật máy, tài liệu
+
+CEO đồng ý làm ngày 23/12/2026.
+
+### 4c.1 Tab Repo (`?tab=repo`)
+
+- Dùng chung khung với tab Vai trò: danh sách `[repos.*]` bên trái, form bên phải, thêm, xoá. Repo không có file prompt.
+- Các ô: `path` (bắt buộc), `base` (bắt buộc), `test`, `test_timeout_minutes` (1–1440), `allowed_tools`, `remote`, `approve` (`merge`, `pr`, `branch`, trống = tự chọn).
+- **Thêm:** nhập tên, `path` và có thể sao chép từ repo khác. Repo không có `enabled`, nên repo mới dùng được ngay khi có task ghi `repo: <tên>`.
+- **Xoá:** bị chặn khi còn task chưa xong có `repo: <tên>`.
+- **Nút Kiểm tra:** chạy các bước repo của `vo doctor` cho repo đó:
+  - `path` là git repo;
+  - có nhánh `base`;
+  - có lệnh `test`;
+  - Duyệt code sẽ làm gì;
+  - có `gh` không, khi repo duyệt bằng PR.
+
+  Nút này không chạy lệnh test.
+
+### 4c.2 Tab Luật & tài liệu (`?tab=tai-lieu`)
+
+- **Danh sách:** `agents/kiem-tra.toml`, `company/*.md`, `knowledge/*.md`, gồm các file đang có, xếp theo tên.
+- **Chọn file:** chỉ nhận đúng 1 file trong danh sách (`?file=knowledge/brand.md`). Đường dẫn khác bị từ chối, nên không ghi ra ngoài 3 chỗ này được.
+- **Trình sửa:**
+  - Gồm 1 ô văn bản, ô ghi chú và 5 commit gần nhất của file.
+  - Lưu bằng `Ceo::save_files`, có kiểm tra base hash, thành 1 commit "CEO sửa <file>".
+  - Sửa lúc agent đang chạy vẫn an toàn.
+- **Kiểm tra trước khi ghi:** có lỗi thì không ghi gì và liệt kê lỗi.
+  - `kiem-tra.toml` phải qua đúng các kiểm tra của `checks::load`: đọc được TOML, `ma` đúng dạng và không trùng, `loai` đúng, `co_file` có `duong_dan`. Ngoài ra `vai_tro` và `phong` phải có trong `vo.toml`. Bình thường luật lỗi chỉ bị bỏ qua mà không ai biết; ở đây thì bị từ chối.
+  - File `.md` không được trống và không quá 256 KB.
+- **Cảnh báo:** khi có đề xuất G15 đang đo kết quả sửa file đó, như tab Vai trò.
+- **Thêm file:** thêm 1 file `.md` mới vào `company/` hoặc `knowledge/`. Tên theo dạng `[a-z0-9-]`, tối đa 40 ký tự, nội dung ban đầu là `# <tên>`.
+- **Không xoá trên web:** prompt và tài liệu khác nhắc tới các file này theo tên. Muốn xoá thì dùng git.
+
+### 4c.3 Test
+
+- **Đơn vị:**
+  - Form repo đọc được `vo.toml` mẫu, lưu không đổi gì thì ra 0 thay đổi.
+  - Thêm repo đặt `path` và không ghi `enabled`.
+  - Kiểm tra `kiem-tra.toml` từ văn bản báo đúng lỗi.
+  - Tên file mới sai thì bị từ chối.
+- **Web:**
+  - Mở tab Repo và tab Tài liệu.
+  - Lưu repo.
+  - Thêm repo, xoá repo, và xoá bị chặn khi còn task.
+  - Nút Kiểm tra hiện kết quả.
+  - Lưu 1 file `.md` thành 1 commit.
+  - `kiem-tra.toml` sai thì không ghi.
+  - Tạo file mới.
+  - Đường dẫn ngoài danh sách (`../vo.toml`, `agents/roles/pm.md`) bị từ chối.
+
 ## 5. Đợt 3–4 (phác)
 
 - **Đợt 3. Repo, luật máy, tài liệu.** Form `[repos.*]` với nút Kiểm tra. Trình sửa văn bản cho `agents/kiem-tra.toml`, `company/*.md`, `knowledge/*.md`, kiểm tra cú pháp trước khi ghi.
@@ -158,3 +209,15 @@ Không ghi DEC cho mỗi lần sửa: commit git đã là bản ghi. Ô **Ghi ch
   - Dòng `owner chỉ được là …` trong `agents/roles/pm.md` (mục 4b.3) giờ trỏ sang bảng "Đội hiện có", không còn liệt kê vai trò.
   - Cả 11 vai trò và 6 phòng ban đã có `description` (1 câu, tóm từ mục "Kỹ năng" / "Phục vụ việc gì" của file prompt).
   - Chưa xem lượt lập kế hoạch thật nào của PM có cột "Làm gì".
+- 23/12/2026: **Đợt 3 code xong** trên nhánh `g16-dot3` (worktree `vo-g16`), chưa merge. Gồm:
+  - `settings.rs`: `Group::Repos`, `REPO_ITEMS`, `add_entry` nhận các khoá ban đầu (`label` hoặc `path`), `doc_files`, `check_doc`, `new_doc`.
+  - `checks.rs`: `check_text` (lỗi của `load`, cộng `vai_tro` / `phong` không có trong `vo.toml`).
+  - `doctor.rs`: `check_one_repo` (tách từ phần repo của `vo doctor`).
+  - Tab Repo và tab Luật & tài liệu trên `/settings`.
+  - Form sửa vai trò, phòng ban, repo đổi ô ẩn `base` (mã băm `vo.toml`) thành `toml_base`, vì repo có khoá `base` (nhánh gốc) trùng tên.
+- Test: 15 test đơn vị trong `settings.rs`, 10 test web trong `tests/settings.rs`; cả bộ test qua.
+- Thử trên bản sao `office/` thật (server tạm cổng 7879, Điều phối tạm dừng):
+  - Mở form rồi lưu không đổi gì thì ra 0 commit, ở repo `sandbox`, 15 tài liệu, vai trò `pm`, `coder` và phòng `software`.
+  - `kiem-tra.toml` thật qua bước kiểm tra mới.
+  - Nút Kiểm tra báo `sandbox` OK.
+  - Chưa xem giao diện trên trình duyệt.
